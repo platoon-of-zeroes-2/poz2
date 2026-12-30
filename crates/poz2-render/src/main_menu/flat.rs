@@ -10,6 +10,7 @@ use bevy::text::LineBreak;
 use bevy::ui::FocusPolicy;
 
 use crate::lobby::LobbyLabelFit;
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::NoChrome;
 
 /// The sheet everything lies on.
@@ -52,7 +53,7 @@ pub(super) struct Mark;
 
 /// A flat button as wide as `width`; one of a set width shrinks its letters to fit.
 pub(crate) fn flat_button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     kind: impl Bundle,
     label: &str,
     look: Look,
@@ -77,7 +78,7 @@ pub(crate) fn flat_button(
         border: UiRect::all(Val::Px(if matches!(look, Look::Chip | Look::Primary) { 1.0 } else { 0.0 })),
         ..default()
     };
-    let flat = (NoChrome, BackgroundColor(Color::NONE), BorderColor(Color::NONE), FocusPolicy::Block);
+    let flat = (NoChrome, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), FocusPolicy::Block);
     parent.spawn((Button, FlatButton { look, lit: false }, kind, node, flat)).with_children(|b| {
         if nav {
             b.spawn((
@@ -92,17 +93,17 @@ pub(crate) fn flat_button(
                 },
                 BackgroundColor(Color::NONE),
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         }
         let mut letters = b.spawn((
             Text::new(label),
-            TextFont { font_size: size, ..default() },
+            TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(TEXT),
-            TextLayout::new_with_linebreak(LineBreak::NoWrap),
+            TextLayout::linebreak(LineBreak::NoWrap),
             FlatLabel,
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             role,
         ));
         if width != Val::Auto {
@@ -112,7 +113,7 @@ pub(crate) fn flat_button(
 }
 
 /// A matte card with a hairline round it.
-pub(super) fn flat_card(parent: &mut ChildBuilder<'_>, marker: impl Bundle, body: impl FnOnce(&mut ChildBuilder<'_>)) {
+pub(super) fn flat_card(parent: &mut ChildSpawnerCommands<'_>, marker: impl Bundle, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     let node = Node {
         width: Val::Percent(100.0),
         padding: UiRect::all(Val::Px(18.0)),
@@ -122,10 +123,10 @@ pub(super) fn flat_card(parent: &mut ChildBuilder<'_>, marker: impl Bundle, body
         flex_shrink: 0.0,
         ..default()
     };
-    parent.spawn((node, NoChrome, BackgroundColor(MATTE), BorderColor(HAIRLINE), marker)).with_children(body);
+    parent.spawn((node, NoChrome, BackgroundColor(MATTE), BorderColor::all(HAIRLINE), marker)).with_children(body);
 }
 
-pub(crate) fn hairline(parent: &mut ChildBuilder<'_>) {
+pub(crate) fn hairline(parent: &mut ChildSpawnerCommands<'_>) {
     parent.spawn((
         Node { width: Val::Percent(100.0), height: Val::Px(1.0), flex_shrink: 0.0, ..default() },
         BackgroundColor(HAIRLINE),
@@ -134,7 +135,7 @@ pub(crate) fn hairline(parent: &mut ChildBuilder<'_>) {
 
 /// Black that fades out to the right: the wallpaper stays readable under the rail's edge.
 pub(super) fn left_shade() -> Image {
-    use bevy::render::render_asset::RenderAssetUsages;
+    use bevy::asset::RenderAssetUsages;
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     const STEPS: u32 = 128;
     let pixels = (0..STEPS).flat_map(|x| {
@@ -164,7 +165,7 @@ pub(super) fn paint_flat_buttons(
             Look::Primary => (if over { MATTE_LIT } else { MATTE }, ACCENT),
         };
         fill.set_if_neq(BackgroundColor(body));
-        edge.set_if_neq(BorderColor(line));
+        edge.set_if_neq(BorderColor::all(line));
         let letters = match button.look {
             _ if *interaction == Interaction::Pressed => ACCENT,
             _ if lit => IVORY,

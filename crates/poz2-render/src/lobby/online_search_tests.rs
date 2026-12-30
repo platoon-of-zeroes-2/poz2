@@ -12,6 +12,7 @@ use crate::lobby::war_room::Rail;
 use crate::hud_scale::{HudScale, ui_scale_for};
 use crate::ui_chrome::Plate;
 use crate::ui_chrome_tests::{overlap, plate_of, rect_of, ui_app, with};
+use crate::ui_button::Interaction;
 use crate::ui_theme::{Paper, UiTheme, UiThemeId, UiThemePlugin};
 
 fn matchmaker() -> MatchmakerServer {
@@ -341,7 +342,7 @@ fn the_chosen_armies_are_marked_and_named() {
         let on = ["aef", "west_german"].contains(&code);
         let card = button_of(&mut app, kind);
         assert_eq!(plate_of(&app, card), None, "{code}: no plate, only the line");
-        let line = app.world().get::<BorderColor>(card).unwrap().0;
+        let line = app.world().get::<BorderColor>(card).unwrap().top;
         assert_eq!(line.alpha() > 0.9, on, "{code}: {line:?}");
     }
     // The riveted theme gives the steel its plates back, and another takes them off again.
@@ -370,7 +371,7 @@ fn a_bulletin_explains_itself_under_the_pointer() {
     use crate::lobby::war_room::{BOOK_HINT, WarCard};
     for (w, h) in SIZES {
         let mut app = war_room(w, h, full_search());
-        app.add_systems(PostUpdate, show_hints.after(bevy::ui::UiSystem::Stack));
+        app.add_systems(PostUpdate, show_hints.after(bevy::ui::UiSystems::Stack));
         settle(&mut app);
         assert!(with::<HintSheet>(&mut app).is_empty());
         let card = |app: &mut App, which| {
@@ -386,7 +387,7 @@ fn a_bulletin_explains_itself_under_the_pointer() {
             (0..4).for_each(|_| app.world_mut().run_schedule(PostUpdate));
             let sheet = with::<HintSheet>(&mut app)[0];
             let texts = app.world().get::<Children>(sheet).unwrap().iter();
-            let lines: Vec<String> = texts.map(|t| app.world().get::<Text>(*t).unwrap().0.clone()).collect();
+            let lines: Vec<String> = texts.map(|t| app.world().get::<Text>(t).unwrap().0.clone()).collect();
             assert!(lines.contains(&said.body), "{lines:?}");
             let (rect, control) = (rect_of(app.world(), sheet).unwrap(), rect_of(app.world(), e).unwrap());
             let screen = Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / app.world().resource::<UiScale>().0);

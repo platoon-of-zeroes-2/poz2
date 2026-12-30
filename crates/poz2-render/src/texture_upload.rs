@@ -13,10 +13,12 @@ use bevy::ecs::system::SystemParam;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_asset::{RenderAssets, prepare_assets};
-use bevy::render::render_resource::{Maintain, TextureViewDescriptor};
+use bevy::render::render_resource::{PollType, TextureViewDescriptor};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
-use bevy::render::{Render, RenderApp, RenderSet};
+use bevy::render::{Render, RenderApp, RenderSystems};
+
+use crate::engine_helpers::pixels;
 
 /// Most that waits in staging memory before it is copied over and freed.
 pub(crate) const FLUSH_BYTES: usize = 64 << 20;
@@ -59,7 +61,7 @@ impl Plugin for TextureUploadPlugin {
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render.insert_resource(ready.clone());
         // Before Bevy's own, which also forgets those whose last handle is gone.
-        render.add_systems(Render, take_ready.in_set(RenderSet::PrepareAssets).before(prepare_assets::<GpuImage>));
+        render.add_systems(Render, take_ready.in_set(RenderSystems::PrepareAssets).before(prepare_assets::<GpuImage>));
         app.insert_resource(ready);
     }
 }
@@ -120,20 +122,20 @@ impl TextureStore for DirectTextures<'_> {
         };
         // As `GpuImage::prepare_asset` does it.
         let texture =
-            card.device.create_texture_with_data(card.queue, &image.texture_descriptor, default(), &image.data);
+            card.device.create_texture_with_data(card.queue, &image.texture_descriptor, image.data_order, pixels(&image));
         let view = image.texture_view_descriptor.as_ref();
         let made = GpuImage {
             texture_view: texture.create_view(view.unwrap_or(&TextureViewDescriptor::default())),
-            texture_format: image.texture_descriptor.format,
             sampler: card.device.create_sampler(&sampler.as_wgpu()),
-            size: image.size(),
-            mip_level_count: image.texture_descriptor.mip_level_count,
+            texture_descriptor: image.texture_descriptor.clone(),
+            texture_view_descriptor: image.texture_view_descriptor.clone(),
+            had_data: true,
             texture,
         };
         // Bevy tells the renderer when the last of these handles is dropped, as with any other.
         let handle = self.images.reserve_handle();
         card.ready.0.lock().unwrap_or_else(PoisonError::into_inner).push((handle.id(), made));
-        self.waiting += image.data.len();
+        self.waiting += pixels(&image).len();
         drop(image);
         if self.waiting >= FLUSH_BYTES {
             self.flush();
@@ -147,7 +149,9 @@ impl DirectTextures<'_> {
     fn flush(&mut self) {
         if let Some(card) = self.card.as_ref().filter(|_| self.waiting > 0) {
             card.queue.submit([]);
-            card.device.poll(Maintain::Wait);
+            if let Err(e) = card.device.poll(PollType::wait_indefinitely()) {
+                warn!("the card did not take the textures in time: {e}");
+            }
         }
         self.waiting = 0;
     }
@@ -221,7 +225,7 @@ mod tests {
 
     fn put(world: &mut World, image: Image) -> Handle<Image> {
         let mut state = SystemState::<(ResMut<Assets<Image>>, TextureUpload)>::new(world);
-        let (mut images, upload) = state.get_mut(world);
+        let (mut images, upload) = state.get_mut(world).unwrap();
         upload.to_card(&mut images).put(image)
     }
 

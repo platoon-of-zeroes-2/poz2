@@ -6,6 +6,7 @@ use super::*;
 use crate::hud_scale::{HudScale, ui_scale_for};
 use crate::minimap::MinimapInteractive;
 use crate::observer_hud::tests::four_v_four;
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{cut_texts, overlap, rect_of, spawn_screen, ui_app, with};
 
 const SCREENS: [(f32, f32); 4] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
@@ -29,7 +30,7 @@ fn panel_app(w: f32, h: f32, scale: HudScale, sim: SimResource) -> App {
     (ctrl.team_overlay.pinned, ctrl.team_overlay.visible) = (true, true);
     app.insert_resource(sim)
         .insert_resource(ctrl)
-        .add_event::<crate::audio::GameSfx>()
+        .add_message::<crate::audio::GameSfx>()
         .add_systems(Update, (sync_m41_hud, paint_team_commanders, place_team_column).chain());
     spawn_screen(&mut app, |commands, icons| {
         crate::spawn_hud(commands, icons);

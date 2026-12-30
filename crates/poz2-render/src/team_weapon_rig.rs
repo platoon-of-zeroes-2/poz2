@@ -10,8 +10,8 @@
 //! carried whole. Set down, every gun stands on the ground under its own feet, slope and all.
 
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use poz2_art::{RgmModel, RgmSubmesh};
 use poz2_sim::{Squad, SquadId};
 
@@ -359,7 +359,7 @@ pub(crate) fn in_his_arms(kind: UnitArtKind, scale: f32) -> Transform {
                 scale: Vec3::splat(scale),
             };
             let ribs = Transform { translation: RIBS.translation, rotation: RIBS.rotation.normalize(), scale: Vec3::ONE };
-            Transform::from_matrix(ribs.compute_matrix().inverse() * held.compute_matrix())
+            Transform::from_matrix(ribs.to_matrix().inverse() * held.to_matrix())
         }
     }
 }
@@ -452,7 +452,7 @@ pub(crate) fn sync_carried_guns(
     }
     for (gun, stands, mut shown) in &mut guns {
         if let Some(Some(place)) = taken.get_mut(&gun.squad_id) {
-            *place = Transform::from_matrix(place.compute_matrix().inverse() * stands.compute_matrix());
+            *place = Transform::from_matrix(place.to_matrix().inverse() * stands.to_matrix());
         }
         let up = !carried.contains_key(&gun.squad_id);
         shown.set_if_neq(if up { Visibility::Inherited } else { Visibility::Hidden });
@@ -779,7 +779,7 @@ mod tests {
                 out.extend(corners.map(|i| at.transform_point3(Vec3::from_array(points[i]))));
             }
             for child in world.get::<Children>(node).into_iter().flatten() {
-                nodes.push((*child, at * world.get::<Transform>(*child).unwrap().compute_matrix()));
+                nodes.push((*child, at * world.get::<Transform>(*child).unwrap().to_matrix()));
             }
         }
         out
@@ -793,7 +793,7 @@ mod tests {
             .query::<(&SquadVisual, &Transform)>()
             .iter(&stage.world)
             .find(|(v, _)| v.squad_id == id)
-            .map(|(_, t)| t.compute_matrix())
+            .map(|(_, t)| t.to_matrix())
             .unwrap();
         type Any = Or<(With<HmgGunVisual>, With<CarriedGun>, With<crate::tripod_packing::PackingGun>)>;
         let shown: Vec<(Entity, Mat4)> = stage
@@ -801,7 +801,7 @@ mod tests {
             .query_filtered::<(Entity, &Transform, &Visibility), Any>()
             .iter(&stage.world)
             .filter(|(_, _, v)| **v != Visibility::Hidden)
-            .map(|(e, t, _)| (e, root * t.compute_matrix()))
+            .map(|(e, t, _)| (e, root * t.to_matrix()))
             .collect();
         assert_eq!(shown.len(), 1, "one gun, whole");
         let points = corners(stage, shown[0].0, shown[0].1);

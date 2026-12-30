@@ -1,7 +1,7 @@
 //! How water, wet ground, mud and snow answer the light, and where the sun's shadows
 //! start, measured in pictures the renderer draws (none is ever written to disk).
 
-use bevy::render::mesh::VertexAttributeValues;
+use bevy::mesh::VertexAttributeValues;
 
 use super::*;
 use crate::test_pictures::{Picture, Stage};
@@ -61,7 +61,7 @@ fn water_stage() -> Option<Stage> {
     let mut stage = Stage::new(PX, PX, |app| {
         app.add_plugins(Coh2TerrainPlugin);
     })?;
-    stage.app.world_mut().insert_resource(AmbientLight { color: Color::WHITE, brightness: 2_000.0 });
+    stage.app.world_mut().insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 2_000.0, ..default() });
     stage.look(Transform::from_xyz(0.0, 20.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y), 6.0, 6.0);
     Some(stage)
 }
@@ -184,7 +184,7 @@ fn m86_wet_banks_mud_and_snow_catch_the_sun_and_dry_earth_does_not() {
     }) else {
         return;
     };
-    stage.app.world_mut().insert_resource(AmbientLight { color: Color::WHITE, brightness: 60.0 });
+    stage.app.world_mut().insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 60.0, ..default() });
     stage.look(Transform::from_xyz(0.0, 60.0, 60.0).looking_at(Vec3::ZERO, Vec3::Y), 50.0, 34.0);
     let mut look = |name: &str, f: PreloadedTerrainPbr| {
         let [toward, away] = ground_in_the_sun(&mut stage, f);
@@ -215,7 +215,7 @@ fn m86_bright_specular_texels_gloss_and_matte_ones_stay_matte() {
     for s in [0.65, 0.75, 0.9] {
         assert!(matte_roughness_from_spc_luma(s) < was(s) - 0.005, "{s}");
     }
-    assert!(COH2_TERRAIN_WGSL.contains("var rough = clamp(0.97 - s * (0.20 + 0.18 * s), 0.68, 0.97);"));
+    assert!(COH2_TERRAIN_WESL.contains("var rough = clamp(0.97 - s * (0.20 + 0.18 * s), 0.68, 0.97);"));
 }
 
 // ----- Shadows -------------------------------------------------------------------
@@ -228,12 +228,12 @@ fn m86_shadows_begin_at_the_foot_of_things_and_never_speckle_the_ground() {
     const SIZE: UVec2 = UVec2::new(1920, 1088);
     const CRATE_M: f32 = 0.5;
     let Some(mut stage) = Stage::new(SIZE.x, SIZE.y, |app| {
-        app.insert_resource(bevy::pbr::DirectionalLightShadowMap { size: 2048 });
+        app.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
     }) else {
         return;
     };
     let world = stage.app.world_mut();
-    world.insert_resource(AmbientLight { color: Color::WHITE, brightness: 60.0 });
+    world.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 60.0, ..default() });
     let ground = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().size(400.0, 400.0).build());
     let cube = world.resource_mut::<Assets<Mesh>>().add(Cuboid::from_length(CRATE_M));
     let grey = StandardMaterial { base_color: Color::srgb(0.6, 0.6, 0.6), reflectance: 0.0, perceptual_roughness: 1.0, ..default() };
@@ -257,7 +257,7 @@ fn m86_shadows_begin_at_the_foot_of_things_and_never_speckle_the_ground() {
             let mut shoot = |shadows: bool, lean: f32, there: Visibility| {
                 let world = stage.app.world_mut();
                 let mut light = world.get_mut::<DirectionalLight>(sun).unwrap();
-                light.shadows_enabled = shadows;
+                light.shadow_maps_enabled = shadows;
                 (light.shadow_depth_bias, light.shadow_normal_bias) = sun_shadow_bias(elevation);
                 world.entity_mut(thing).insert(there);
                 *world.get_mut::<Transform>(floor).unwrap() =

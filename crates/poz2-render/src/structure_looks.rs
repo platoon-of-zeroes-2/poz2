@@ -715,7 +715,7 @@ pub(crate) fn keep_up(
         }
         dressed.look = look;
         for &part in children.into_iter().flatten().filter(|c| parts.contains(**c)) {
-            commands.entity(part).despawn_recursive();
+            commands.entity(part).despawn();
         }
         dressed.put_on(&mut commands, &lib, root);
     }
@@ -879,7 +879,7 @@ mod tests {
                 if material.normal_map_texture.is_none() || mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some() {
                     continue;
                 }
-                let of = |a| mesh.attribute(a).map_or(0, |v: &bevy::render::mesh::VertexAttributeValues| v.len());
+                let of = |a| mesh.attribute(a).map_or(0, |v: &bevy::mesh::VertexAttributeValues| v.len());
                 println!(
                     "{kind:?} part {i} looks {looks:b}: {} indices, {} points, {} normals, {} uvs, skirt {}, error {:?}",
                     mesh.indices().map_or(0, |i| i.len()),

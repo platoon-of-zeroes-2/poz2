@@ -11,6 +11,7 @@
 //!
 //! The squad card has its own rules ([`fixed_card_plan`]).
 
+use crate::ui_button::Button;
 use super::*;
 use super::retail_card_cells as table;
 
@@ -368,7 +369,7 @@ pub fn sync_cell_panels(
     mut badges: Query<(&TileCostText, &mut Text), Without<TileHotkeyText>>,
 ) {
     let open = panels.iter().find(|(_, node, kids)| {
-        node.display != Display::None && kids.iter().any(|kid| layers.contains(*kid))
+        node.display != Display::None && kids.iter().any(|kid| layers.contains(kid))
     });
     let mode = open.map(|(panel, ..)| panel.0);
     if mode != Some(CommandGridMode::SecondaryBuild) && ctrl.build_menu_page != 0 {
@@ -380,7 +381,7 @@ pub fn sync_cell_panels(
     let cells = CardCells::of(&sim.world, sim.local_player_id, &ctrl, mode);
     let (mut items, mut wishes, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
     let (mut page_tile, mut back_tile) = (None, None);
-    for tile in kids.iter().filter_map(|kid| layers.get(*kid).ok()).flatten() {
+    for tile in kids.iter().filter_map(|kid| layers.get(kid).ok()).flatten() {
         let Ok((action, node, _)) = tiles.get(*tile) else {
             continue;
         };
@@ -417,14 +418,14 @@ pub fn sync_cell_panels(
         if *action == GuiAction::BuildMenuPage {
             set_neq!(node.display, if slot.is_some() { Display::Flex } else { Display::None });
             for kid in kids.iter() {
-                if let Ok((_, mut text)) = badges.get_mut(*kid) {
+                if let Ok((_, mut text)) = badges.get_mut(kid) {
                     set_neq!(text.0, layout.page_label().to_string());
                 }
             }
         }
         put_tile_on_slot(&mut node, slot);
         for kid in kids.iter() {
-            if let Ok(mut letter) = letters.get_mut(*kid)
+            if let Ok(mut letter) = letters.get_mut(kid)
                 && letter.0 != slot
             {
                 letter.0 = slot;

@@ -27,6 +27,7 @@ use crate::observer_hud::{
     set_text, spawn_line, spawn_picture, viewer_seat_is_ai, viewer_seat_name,
 };
 use crate::player_names::SeatPilot;
+use crate::ui_button::{Button, Interaction};
 use crate::postgame::{clip_chars, faction_crest_symbol};
 
 /// Shows or hides the tab.
@@ -232,7 +233,7 @@ fn spawn_loadouts_tab(mut commands: Commands) {
                     ..default()
                 },
                 BackgroundColor(WINDOW_BG),
-                BorderColor(EDGE),
+                BorderColor::all(EDGE),
                 FocusPolicy::Block,
             ))
             .with_children(|window| {
@@ -259,7 +260,7 @@ fn spawn_loadouts_tab(mut commands: Commands) {
         });
 }
 
-fn spawn_title_row(window: &mut ChildBuilder<'_>) {
+fn spawn_title_row(window: &mut ChildSpawnerCommands<'_>) {
     window
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -270,7 +271,7 @@ fn spawn_title_row(window: &mut ChildBuilder<'_>) {
         .with_children(|title| {
             title.spawn((
                 Text::new("PLAYERS & LOADOUTS"),
-                TextFont { font_size: 18.0, ..default() },
+                TextFont { font_size: FontSize::Px(18.0), ..default() },
                 TextColor(TEXT),
                 crate::hud_panels::HudTitle,
             ));
@@ -286,15 +287,15 @@ fn spawn_title_row(window: &mut ChildBuilder<'_>) {
                         ..default()
                     },
                     BackgroundColor(CARD_BG),
-                    BorderColor(EDGE),
+                    BorderColor::all(EDGE),
                 ))
                 .with_children(|button| {
-                    button.spawn((Text::new("CLOSE [L]"), TextFont { font_size: 12.0, ..default() }, TextColor(TEXT)));
+                    button.spawn((Text::new("CLOSE [L]"), TextFont { font_size: FontSize::Px(12.0), ..default() }, TextColor(TEXT)));
                 });
         });
 }
 
-fn spawn_card(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
+fn spawn_card(column: &mut ChildSpawnerCommands<'_>, side: u8, slot: u8) {
     let cells = || Node { column_gap: Val::Px(5.0), ..default() };
     let cell = |height: f32| Node {
         width: Val::Px(CELL_W),
@@ -316,7 +317,7 @@ fn spawn_card(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
                 ..default()
             },
             BackgroundColor(CARD_BG),
-            BorderColor(DIM),
+            BorderColor::all(DIM),
         ))
         .with_children(|card| {
             card.spawn(Node { column_gap: Val::Px(6.0), align_items: AlignItems::Center, ..default() }).with_children(
@@ -357,10 +358,10 @@ fn spawn_card(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
 }
 
 /// Text that wraps inside `width`.
-fn wrapped(parent: &mut ChildBuilder<'_>, marker: CardText, size: f32, color: Color, width: f32) {
+fn wrapped(parent: &mut ChildSpawnerCommands<'_>, marker: CardText, size: f32, color: Color, width: f32) {
     parent.spawn((
         Text::default(),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
         Node { width: Val::Px(width), ..default() },
         marker,
@@ -439,7 +440,7 @@ fn paint_loadouts_tab(
         if node.display != want {
             node.display = want;
         }
-        border.set_if_neq(BorderColor(card.map_or(DIM, |c| c.color)));
+        border.set_if_neq(BorderColor::all(card.map_or(DIM, |c| c.color)));
     }
     for (at, mut text, mut color, mut node) in &mut tag_q {
         let pilot = card(at.0, at.1).map_or(SeatPilot::Own, |c| c.pilot);

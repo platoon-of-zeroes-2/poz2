@@ -13,7 +13,7 @@
 //! The main thread and the render thread work beside the pool. Loading runs in Bevy's other
 //! two pools (files, and long jobs), which stay as they were.
 
-use bevy::core::{TaskPoolOptions, TaskPoolPlugin};
+use bevy::app::{TaskPoolOptions, TaskPoolPlugin};
 
 /// The most workers that share a frame's systems with the main thread.
 const FRAME_WORKERS: usize = 2;

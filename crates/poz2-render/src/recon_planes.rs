@@ -321,7 +321,7 @@ pub(crate) fn sync_recon_calls(
             }
         };
         if v.route.is_home(t) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         (tf.translation, tf.rotation) = v.fly(world, sky, t, over);

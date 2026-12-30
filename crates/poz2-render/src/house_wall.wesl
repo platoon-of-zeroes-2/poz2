@@ -5,12 +5,12 @@
 // set's decal sheet, whose alpha says what shows there: nothing (a window or door opening),
 // the substance, or the sheet's own colour (trims, signs, broken plaster, grime).
 
-#import bevy_pbr::{
+import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-}
+};
 
 struct HouseWallParams {
     // How much of the sheet's colour shows: 1 on the outer face of a wall, 0 on the inner.
@@ -23,10 +23,10 @@ struct HouseWallParams {
     wear: f32,
 }
 
-@group(2) @binding(100) var<uniform> wall: HouseWallParams;
-@group(2) @binding(101) var sheet: texture_2d<f32>;
-@group(2) @binding(102) var sheet_sampler: sampler;
-@group(2) @binding(103) var sheet_normals: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wall: HouseWallParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var sheet: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var sheet_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var sheet_normals: texture_2d<f32>;
 
 // World directions in which `uv` grows across the surface, as the columns of a matrix with
 // the surface normal last. The sheet lies on the wall its own way round, so the tangents

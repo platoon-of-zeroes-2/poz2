@@ -22,6 +22,7 @@ use poz2_vfs::Vfs;
 
 use crate::VfsResource;
 use crate::lobby::widgets::{button, row, set_text, text};
+use crate::ui_button::Interaction;
 use crate::lobby::{
     BRASS, FIELD_BG, GO, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE,
     button_hover_style, set_display,
@@ -396,7 +397,7 @@ fn spawn_packer_screen(mut commands: Commands) {
                     ..default()
                 },
                 BackgroundColor(GUNMETAL_PANEL),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ));
         });
 }
@@ -443,7 +444,7 @@ struct PackTipText;
 
 /// The hidden tip, in the option's own row: as wide as the row and above it, so it stays in
 /// the window.
-pub(crate) fn spawn_pack_tip(row: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_pack_tip(row: &mut ChildSpawnerCommands<'_>) {
     row.spawn((
         PackTip,
         crate::ui_chrome::NoChrome,
@@ -459,14 +460,14 @@ pub(crate) fn spawn_pack_tip(row: &mut ChildBuilder<'_>) {
             ..default()
         },
         BackgroundColor(crate::gui::OPTIONS_SLATE.with_alpha(1.0)),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_child((
         PackTipText,
         Text::new(pack_tip(None, false)),
-        TextFont { font_size: 13.0, ..default() },
+        TextFont { font_size: FontSize::Px(13.0), ..default() },
         TextColor(PAPER),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
@@ -582,7 +583,7 @@ fn show_packer_screen(
         let (fill, border) = if *kind == PackerButton::Start { (GO, GO_EDGE) } else { (ROW_BG, BRASS) };
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     if let Step::Running(job) = &packer.step {
         let progress = job.progress();
@@ -601,15 +602,15 @@ fn show_packer_screen(
     if shown.as_ref() == Some(&page) {
         return;
     }
-    if let Ok(body) = bodies.get_single() {
-        commands.entity(body).despawn_descendants().with_children(|p| spawn_page(p, &page));
+    if let Ok(body) = bodies.single() {
+        commands.entity(body).despawn_children().with_children(|p| spawn_page(p, &page));
         *shown = Some(page);
     }
 }
 
-fn spawn_page(p: &mut ChildBuilder<'_>, page: &Page) {
+fn spawn_page(p: &mut ChildSpawnerCommands<'_>, page: &Page) {
     text(p, "COMPACT COH2 ASSETS", 22.0, MILITARY_BRASS, None, ());
-    let button = |r: &mut ChildBuilder<'_>, kind, label: &str, width| {
+    let button = |r: &mut ChildSpawnerCommands<'_>, kind, label: &str, width| {
         let (fill, edge) = if kind == PackerButton::Start { (GO, GO_EDGE) } else { (ROW_BG, BRASS) };
         button(r, kind, label, (), Val::Px(width), 40.0, 15.0, fill, edge);
     };
@@ -650,7 +651,7 @@ fn spawn_page(p: &mut ChildBuilder<'_>, page: &Page) {
                     ..default()
                 },
                 BackgroundColor(FIELD_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ))
             .with_children(|track| {
                 let fill = Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() };
@@ -682,6 +683,7 @@ fn spawn_page(p: &mut ChildBuilder<'_>, page: &Page) {
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::*;
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{rect_of, with};
     use poz2_vfs::asset_packer::write_archive;
     use poz2_vfs::{SgaArchive, SgaFileEntry, StorageType};
@@ -819,6 +821,7 @@ mod tests {
     use super::tests_support::{Folder, press, settle, wait_for_pack};
     use super::*;
     use crate::main_menu::{MainMenu, spawn_main_menu};
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{cut_texts, rect_of, ui_app, with};
     use poz2_vfs::steam::{COH2_PATH_FILE_NAME, saved_coh2_dir_from_profiles};
 

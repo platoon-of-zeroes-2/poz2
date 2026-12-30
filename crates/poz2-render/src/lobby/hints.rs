@@ -8,6 +8,7 @@ use super::widgets::text;
 use super::{BRASS, PANEL_BG, PAPER};
 use crate::player_cards::CARD_Z;
 use crate::ui_chrome::{Chrome, Plate};
+use crate::ui_button::Interaction;
 use crate::ui_theme::{DarkGround, Skin, ThemeRoot};
 
 /// Over the sheets and the Options window, under a player's card.
@@ -70,7 +71,7 @@ pub(crate) fn show_hints(
     mut commands: Commands,
     scale: Option<Res<UiScale>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    controls: Query<(Entity, &Hint, &Interaction, &ComputedNode, &GlobalTransform)>,
+    controls: Query<(Entity, &Hint, &Interaction, &ComputedNode, &UiGlobalTransform)>,
     sheets: Query<Entity, With<HintSheet>>,
     mut shown: Local<Option<(Entity, Hint)>>,
 ) {
@@ -82,11 +83,11 @@ pub(crate) fn show_hints(
     if *shown == want {
         return;
     }
-    sheets.iter().for_each(|e| commands.entity(e).despawn_recursive());
+    sheets.iter().for_each(|e| commands.entity(e).despawn());
     *shown = want;
-    let (Some((_, hint, _, node, at)), Ok(window)) = (on, windows.get_single()) else { return };
+    let (Some((_, hint, _, node, at)), Ok(window)) = (on, windows.single()) else { return };
     let k = node.inverse_scale_factor();
-    let control = Rect::from_center_size(at.translation().truncate() * k, node.size() * k);
+    let control = Rect::from_center_size(at.translation * k, node.size() * k);
     let screen = window.size() / scale.map_or(1.0, |s| s.0).max(0.01);
     commands
         .spawn((
@@ -94,9 +95,9 @@ pub(crate) fn show_hints(
             place(control, screen),
             (ThemeRoot, DarkGround, Skin::Tip, Chrome::Plate(Plate::Tooltip)),
             BackgroundColor(PANEL_BG),
-            BorderColor(BRASS),
+            BorderColor::all(BRASS),
             GlobalZIndex(HINT_Z),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ))
         .with_children(|p| {
             if !hint.title.is_empty() {

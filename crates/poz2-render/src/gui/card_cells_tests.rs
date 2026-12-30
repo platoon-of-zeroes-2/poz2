@@ -1,6 +1,7 @@
 //! Tests of [`super::card_cells`]: the generated table against the game files, and every army's
 //! cards against that table.
 
+use crate::ui_button::Button;
 use super::*;
 use super::card_cells::*;
 use super::retail_card_cells as table;
@@ -192,12 +193,12 @@ pub(super) struct Shown {
 /// Every tile of the card and of the upgrade column that `app` shows.
 pub(super) fn shown(app: &mut App) -> Vec<Shown> {
     let world = app.world_mut();
-    let mut tiles = world.query_filtered::<(Entity, &GuiAction, &Node, &Children, &Parent), With<Button>>();
+    let mut tiles = world.query_filtered::<(Entity, &GuiAction, &Node, &Children, &ChildOf), With<Button>>();
     tiles
         .iter(world)
         .filter(|(e, ..)| bunker_card_tests::laid_out(world, *e))
         .filter_map(|(_, action, node, kids, parent)| {
-            let holder = world.entity(parent.get());
+            let holder = world.entity(parent.parent());
             let place = if holder.contains::<SpecialUpgradeColumn>() || holder.contains::<HqSideUpgradeSlot>() {
                 Place::Column
             } else if holder.contains::<CellLayer>() || holder.contains::<FixedCardLayer>() {
@@ -209,8 +210,8 @@ pub(super) fn shown(app: &mut App) -> Vec<Shown> {
             } else {
                 return None;
             };
-            let key = kids.iter().find(|k| world.get::<TileHotkeyText>(**k).is_some());
-            let key = key.and_then(|k| world.get::<Text>(*k)).map(|t| t.0.clone()).unwrap_or_default();
+            let key = kids.iter().find(|k| world.get::<TileHotkeyText>(*k).is_some());
+            let key = key.and_then(|k| world.get::<Text>(k)).map(|t| t.0.clone()).unwrap_or_default();
             Some(Shown { action: *action, place, key })
         })
         .collect()

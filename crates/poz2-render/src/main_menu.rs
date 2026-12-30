@@ -43,6 +43,7 @@ use crate::lobby::{
     button_hover_style, handle_lobby_ui_and_network, open_loadout, set_display, unix_now,
 };
 use crate::menu_themes::{MenuThemes, MenuThemesPlugin, is_auto};
+use crate::ui_button::Interaction;
 use crate::party_and_ladder::{Sheet, SocialButton};
 
 /// Over the lobby (200), under every sheet.
@@ -125,7 +126,7 @@ impl Plugin for MainMenuPlugin {
             .init_resource::<LinkOpener>()
             .init_resource::<MenuCard>()
             .add_plugins(MenuThemesPlugin)
-            .add_systems(PostUpdate, paint_flat_buttons.before(bevy::ui::UiSystem::Prepare))
+            .add_systems(PostUpdate, paint_flat_buttons.before(bevy::ui::UiSystems::Prepare))
             .add_systems(Startup, (spawn_main_menu, spawn_search_bar, spawn_profile_setup, spawn_countdown_bar))
             .add_systems(
                 Update,
@@ -219,7 +220,7 @@ pub(crate) fn spawn_main_menu(mut commands: Commands, menu: Res<MainMenu>, mut i
         });
 }
 
-fn spawn_rail(root: &mut ChildBuilder<'_>) {
+fn spawn_rail(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         Node {
             width: RAIL_W,
@@ -232,7 +233,7 @@ fn spawn_rail(root: &mut ChildBuilder<'_>) {
             ..column(16.0)
         },
         BackgroundColor(MATTE),
-        BorderColor(HAIRLINE),
+        BorderColor::all(HAIRLINE),
     ))
     .with_children(|rail| {
         rail.spawn(column(6.0)).with_children(|title| {
@@ -252,8 +253,8 @@ fn spawn_rail(root: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_navigation(nav: &mut ChildBuilder<'_>) {
-    fn line(nav: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str) {
+fn spawn_navigation(nav: &mut ChildSpawnerCommands<'_>) {
+    fn line(nav: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str) {
         flat_button(nav, kind, label, Look::Nav, Val::Percent(100.0), NAV_H, 21.0, ());
     }
     line(nav, M78Button::OpenAutomatch, "AUTOMATCH");
@@ -266,7 +267,7 @@ fn spawn_navigation(nav: &mut ChildBuilder<'_>) {
 }
 
 /// `< Frozen Dawn >  Auto`, with the front over the name.
-fn spawn_theme_picker(foot: &mut ChildBuilder<'_>) {
+fn spawn_theme_picker(foot: &mut ChildSpawnerCommands<'_>) {
     foot.spawn(row(8.0)).with_children(|r| {
         flat_button(r, MenuButton::Theme(-1), "<", Look::Chip, Val::Px(30.0), 32.0, 15.0, ());
         r.spawn(Node {
@@ -285,7 +286,7 @@ fn spawn_theme_picker(foot: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_corner_chips(open: &mut ChildBuilder<'_>) {
+fn spawn_corner_chips(open: &mut ChildSpawnerCommands<'_>) {
     open.spawn(Node { justify_content: JustifyContent::FlexEnd, ..row(12.0) }).with_children(|r| {
         text(r, "", 14.0, IVORY, None, MenuText::Player);
         flat_button(r, MenuButton::Loadouts, "LOADOUTS", Look::Chip, Val::Auto, 38.0, 14.0, ());
@@ -295,7 +296,7 @@ fn spawn_corner_chips(open: &mut ChildBuilder<'_>) {
 }
 
 /// What stands beside the rail while there is something to say.
-fn spawn_cards(open: &mut ChildBuilder<'_>) {
+fn spawn_cards(open: &mut ChildSpawnerCommands<'_>) {
     open.spawn(Node {
         width: Val::Percent(100.0),
         max_width: Val::Px(620.0),
@@ -320,7 +321,7 @@ fn spawn_cards(open: &mut ChildBuilder<'_>) {
 
 /// Every way into a match that is not Automatch: alone, off the list, as the host or with a
 /// friend's code.
-fn spawn_custom_game(p: &mut ChildBuilder<'_>) {
+fn spawn_custom_game(p: &mut ChildSpawnerCommands<'_>) {
     text(p, "CUSTOM GAME", 20.0, IVORY, None, ());
     p.spawn(row(8.0)).with_children(|r| {
         flat_button(r, MenuButton::Skirmish, "SKIRMISH VS AI", Look::Primary, Val::Px(200.0), 42.0, 15.0, ());
@@ -370,7 +371,7 @@ pub(crate) fn handle_menu_buttons(
     mut online: ResMut<OnlineState>,
     mut rejoin: ResMut<RejoinState>,
     bridge: Option<Res<crate::SessionPeerBridge>>,
-    mut exit: EventWriter<AppExit>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !lobby.open {
         return;
@@ -402,7 +403,7 @@ pub(crate) fn handle_menu_buttons(
             MenuButton::Quit => {
                 let risk = leave_risk(Some(&lobby), Some(&online), bridge.as_deref());
                 if ask_before_leaving(&mut lobby, risk, LeaveVia::Desktop) {
-                    exit.send(AppExit::Success);
+                    exit.write(AppExit::Success);
                 }
             }
         }
@@ -478,7 +479,7 @@ pub(crate) fn sync_main_menu(
     for (interaction, mut node, mut bg, mut edge) in &mut home {
         let (fill, border) = button_hover_style(ROW_BG, BRASS, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
         set_display(&mut node, lobby.session_view.is_none());
     }
     if !shown {
@@ -545,6 +546,7 @@ mod tests {
     use crate::lobby::profile_setup::ProfileSetupRoot;
     use super::flat::{ACCENT, FlatLabel, Mark};
     use super::whats_new::{CommunityLink, LinkNote};
+    use crate::ui_button::{Button, Interaction};
     use crate::ui_chrome::{Chrome, NoChrome};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -566,7 +568,7 @@ mod tests {
             .init_resource::<RejoinState>()
             .init_resource::<SessionPeerBridge>()
             .insert_resource(LinkOpener(Box::new(|_| Ok(()))))
-            .add_event::<AppExit>()
+            .add_message::<AppExit>()
             .add_systems(Startup, (spawn_main_menu, spawn_search_bar, crate::lobby::friends_ui::spawn_dock))
             .add_systems(
                 Update,
@@ -584,7 +586,7 @@ mod tests {
                 )
                     .chain(),
             )
-            .add_systems(PostUpdate, paint_flat_buttons.before(bevy::ui::UiSystem::Prepare));
+            .add_systems(PostUpdate, paint_flat_buttons.before(bevy::ui::UiSystems::Prepare));
         settle(&mut app);
         app
     }
@@ -645,7 +647,7 @@ mod tests {
             for (_, other) in &labels[i + 1..] {
                 assert!(!overlap(*rect, *other), "{w}x{h} {what}: '{line}' overlaps {other:?}");
             }
-            let caption = app.world().get::<Parent>(*e).is_some_and(|p| app.world().get::<Button>(p.get()).is_some());
+            let caption = app.world().get::<ChildOf>(*e).is_some_and(|p| app.world().get::<Button>(p.parent()).is_some());
             assert!(caption || boxes.iter().all(|b| !overlap(*rect, *b)), "{w}x{h} {what}: '{line}' on a button");
         }
         assert_eq!(cut_texts(app), Vec::<String>::new(), "{w}x{h} {what}");
@@ -732,7 +734,7 @@ mod tests {
         let quit = with::<MenuButton>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&MenuButton::Quit)).unwrap();
         app.world_mut().entity_mut(quit).insert(Interaction::Pressed);
         app.world_mut().run_schedule(Update);
-        assert_eq!(app.world().resource::<Events<AppExit>>().len(), 1);
+        assert_eq!(app.world().resource::<Messages<AppExit>>().len(), 1);
     }
 
     /// The banner disappears with its match, and the menu steps aside when a match starts.
@@ -879,8 +881,8 @@ mod tests {
             let world = app.world();
             assert!(world.get::<NoChrome>(e).is_some() && world.get::<Chrome>(e).is_none(), "no plate");
             if world.get::<FlatButton>(e).unwrap().look == Look::Nav {
-                let label = world.get::<Children>(e).unwrap().iter().find(|c| world.get::<FlatLabel>(**c).is_some());
-                lines.push((world.get::<Text>(*label.unwrap()).unwrap().0.clone(), e));
+                let label = world.get::<Children>(e).unwrap().iter().find(|c| world.get::<FlatLabel>(*c).is_some());
+                lines.push((world.get::<Text>(label.unwrap()).unwrap().0.clone(), e));
             }
         }
         lines.sort_by(|a, b| {
@@ -892,8 +894,8 @@ mod tests {
         let marked = |app: &App| -> Vec<usize> {
             let mark = |e: Entity| {
                 let world = app.world();
-                let mark = world.get::<Children>(e).unwrap().iter().find(|c| world.get::<Mark>(**c).is_some()).unwrap();
-                world.get::<BackgroundColor>(*mark).unwrap().0 == ACCENT
+                let mark = world.get::<Children>(e).unwrap().iter().find(|c| world.get::<Mark>(*c).is_some()).unwrap();
+                world.get::<BackgroundColor>(mark).unwrap().0 == ACCENT
             };
             (0..lines.len()).filter(|i| mark(lines[*i].1)).collect()
         };

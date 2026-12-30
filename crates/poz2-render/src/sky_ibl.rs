@@ -13,7 +13,7 @@
 //!   `_dif.dds` (irradiance) and `_spc.dds` (8-mip radiance). Retail files are 128²
 //!   `A32B32G32R32F` six-face cubemaps; they are uploaded as `Rgba16Float` (filterable on
 //!   every wgpu backend, unlike `Rgba32Float`) cube textures with their mip chains, scaled
-//!   by `ambient_scale` and turned by `ambient_light_rotation`. The flat `AmbientLight`
+//!   by `ambient_scale` and turned by `ambient_light_rotation`. The flat `GlobalAmbientLight`
 //!   stays as a low floor so the cubemap carries the sky-above / ground-below tint.
 //! * **Soldier fill light**: retail's separate infantry key light (`soldier_light_*`),
 //!   a soft, warm, non-shadowing directional light at 9-16% of the sun, so uniforms and
@@ -38,14 +38,15 @@
 //! cubemaps with `z` negated (they are left-handed), which is exactly retail's own axis,
 //! so the DDS faces upload untouched.
 
-use bevy::core_pipeline::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::pbr::environment_map::EnvironmentMapLight;
-use bevy::pbr::{NotShadowCaster, NotShadowReceiver};
+use bevy::light::EnvironmentMapLight;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
@@ -525,7 +526,7 @@ impl SkyIblConfig {
         RETAIL_IBL_PER_SCALE * self.effective_ambient_scale()
     }
 
-    /// The flat `AmbientLight` floor kept under the cubemaps: a share of the flat
+    /// The flat `GlobalAmbientLight` floor kept under the cubemaps: a share of the flat
     /// ambient, raised gently on low-ambient maps as sky bounce into the shade.
     pub fn flat_ambient_with_ibl(&self) -> f32 {
         let share = FLAT_AMBIENT_SHARE_WITH_IBL + LOW_AMBIENT_FLAT_SHARE_BOOST * self.low_ambient_lift();
@@ -564,7 +565,7 @@ impl SkyIblConfig {
             DirectionalLight {
                 color: warm,
                 illuminance: sun_lux * self.soldier_fill_ratio(),
-                shadows_enabled: false,
+                shadow_maps_enabled: false,
                 ..default()
             },
             Transform::from_translation(dir * FILL_LIGHT_DISTANCE_M).looking_at(Vec3::ZERO, Vec3::Y),
@@ -790,7 +791,7 @@ pub fn cubemap_image(cube: &DdsCubemap) -> Image {
         data.extend_from_slice(&f32_to_f16_bits(v.max(0.0)).to_le_bytes());
     }
     let mut image = Image {
-        data,
+        data: Some(data),
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         ..default()
     };
@@ -1030,7 +1031,7 @@ pub fn apply_sky_ibl(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut cameras: Query<(Entity, &mut Camera), (With<RtsCamera>, With<Camera3d>)>,
+    cameras: Query<Entity, (With<RtsCamera>, With<Camera3d>)>,
     domes: Query<Entity, With<SkyDome>>,
     fills: Query<Entity, With<SoldierFillLight>>,
     mut applied_to_camera: Local<bool>,
@@ -1044,10 +1045,10 @@ pub fn apply_sky_ibl(
     let cfg = cfg.with_snow_of(atmo.as_deref());
 
     for e in &domes {
-        commands.entity(e).despawn_recursive();
+        commands.entity(e).despawn();
     }
     for e in &fills {
-        commands.entity(e).despawn_recursive();
+        commands.entity(e).despawn();
     }
 
     let (fill, fill_tf) = cfg.soldier_fill_light();
@@ -1089,11 +1090,9 @@ pub fn apply_sky_ibl(
         }
     }
 
-    for (cam, mut camera) in &mut cameras {
-        if !camera.hdr {
-            camera.hdr = true;
-        }
+    for cam in &cameras {
         let mut ec = commands.entity(cam);
+        ec.insert(Hdr);
         match env_handles.as_ref() {
             Some((dif, spc)) => {
                 ec.insert(EnvironmentMapLight {
@@ -1101,6 +1100,7 @@ pub fn apply_sky_ibl(
                     specular_map: spc.clone(),
                     intensity: cfg.ibl_intensity(),
                     rotation: cfg.ambient_rotation(),
+                    ..default()
                 });
             }
             None => {
@@ -1134,7 +1134,7 @@ pub fn calibrate_sun_shadows(
     mut suns: Query<(&mut DirectionalLight, &Transform), (Changed<Transform>, Without<SoldierFillLight>)>,
 ) {
     for (mut light, tf) in &mut suns {
-        if !light.shadows_enabled {
+        if !light.shadow_maps_enabled {
             continue;
         }
         // The light shines along its forward axis; the sun sits the other way.
@@ -1150,7 +1150,7 @@ pub fn calibrate_sun_shadows(
 
 /// Keep the flat ambient at its low floor while the cubemaps light the scene.
 /// `apply_map_atmosphere` resets it to the full flat value on every atmosphere change.
-pub fn hold_flat_ambient_floor(state: Res<SkyIblState>, mut ambient: ResMut<AmbientLight>) {
+pub fn hold_flat_ambient_floor(state: Res<SkyIblState>, mut ambient: ResMut<GlobalAmbientLight>) {
     if !state.ibl_active {
         return;
     }
@@ -1215,8 +1215,8 @@ mod tests {
                 );
                 // Layer-major face data with every mip: 8 bytes per texel.
                 let texels: usize = (0..mips).map(|m| ((128usize >> m).max(1)).pow(2)).sum();
-                assert_eq!(img.data.len(), texels * 6 * 8, "{name} payload");
-                assert!(img.data.iter().any(|&b| b != 0), "{name}: non-zero radiance");
+                assert_eq!(crate::engine_helpers::pixels(&img).len(), texels * 6 * 8, "{name} payload");
+                assert!(crate::engine_helpers::pixels(&img).iter().any(|&b| b != 0), "{name}: non-zero radiance");
             }
         }
     }
@@ -1255,7 +1255,7 @@ mod tests {
             for p in &parts {
                 let (w, h, rgba) = p.texture.as_ref().expect("dome texture");
                 assert_eq!(rgba.len(), (*w * *h * 4) as usize);
-                let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos)) =
+                let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
                     p.mesh.attribute(Mesh::ATTRIBUTE_POSITION)
                 else {
                     panic!("{sky}: positions");
@@ -1295,7 +1295,7 @@ mod tests {
         }
         let camera = stage.look(Transform::from_xyz(0.0, 0.0, 5.0), 8.0, 1.0);
         // As the battlefield's camera: without HDR Bevy leaves the sections of the grade out.
-        stage.app.world_mut().get_mut::<Camera>(camera).unwrap().hdr = true;
+        stage.app.world_mut().entity_mut(camera).insert(Hdr);
         let mut drawn = |curve: Tonemapping, grade: ColorGrading| {
             stage.app.world_mut().entity_mut(camera).insert((curve, grade));
             let picture = stage.shoot();
@@ -1350,7 +1350,7 @@ mod tests {
     fn soldier_fill_and_post_stay_in_their_calibrated_ranges() {
         let l = SkyIblConfig::langres_default();
         let (fill, tf) = l.soldier_fill_light();
-        assert!(!fill.shadows_enabled, "fill never casts shadows");
+        assert!(!fill.shadow_maps_enabled, "fill never casts shadows");
         let sun = RETAIL_SUN_LUX_PER_INTENSITY * l.sun_diffuse_intensity;
         let share = fill.illuminance / sun;
         assert!((0.13..=0.21).contains(&share), "fill share {share}");
@@ -1616,13 +1616,13 @@ mod tests {
         let dir = crate::retail_sun_direction(340.0, 32.0);
         let sun = world
             .spawn((
-                DirectionalLight { shadows_enabled: true, ..default() },
+                DirectionalLight { shadow_maps_enabled: true, ..default() },
                 Transform::from_translation(dir * 280.0).looking_at(Vec3::ZERO, Vec3::Y),
             ))
             .id();
         let fill = world
             .spawn((
-                DirectionalLight { shadows_enabled: true, ..default() },
+                DirectionalLight { shadow_maps_enabled: true, ..default() },
                 Transform::from_translation(dir * 280.0).looking_at(Vec3::ZERO, Vec3::Y),
                 SoldierFillLight,
             ))
@@ -1720,7 +1720,7 @@ mod tests {
 
     // ----- Milestone 51b: wartime grade -------------------------------------------
 
-    /// Bevy 0.15's sectional grade (`tonemapping_shared.wgsl` `sectional_color_grading`,
+    /// Bevy's sectional grade (`tonemapping.wesl` `sectional_color_grading`,
     /// including its shadow/highlight blend at the lower midtone edge) followed by the
     /// post saturation; white balance, the tone curve itself and the exposure that makes up
     /// for it are left out.

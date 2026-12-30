@@ -208,7 +208,7 @@ fn a_shallow_groove_holds_a_drift_and_a_shallow_pond_ice() {
     assert!(ice.is_frozen(groove) && !ice.is_drawn(groove), "the groove is frozen under its snow");
 
     let snow = build_ice_snow_mesh(&ice, |_| IceCellLook::Solid);
-    let Some(bevy::render::mesh::VertexAttributeValues::Float32x4(colours)) = snow.attribute(Mesh::ATTRIBUTE_COLOR) else {
+    let Some(bevy::mesh::VertexAttributeValues::Float32x4(colours)) = snow.attribute(Mesh::ATTRIBUTE_COLOR) else {
         panic!("colours")
     };
     let drift: Vec<(f32, f32)> =

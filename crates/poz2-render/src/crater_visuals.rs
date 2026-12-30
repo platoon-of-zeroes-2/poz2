@@ -12,7 +12,7 @@ use crate::{
     CombatVfxState, M43VfxAssets, MapScopedEntity, PuffSpec, SharedAssets, SimResource, SimWorld, SmokeTone,
     TerrainCraterDeform, crater_offset_at, crater_only_burns, incendiary_fire_under, spawn_volumetric_puff,
 };
-use bevy::pbr::NotShadowCaster;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS;
 use poz2_sim::{CoverLevel, DynamicCrater};
@@ -141,7 +141,7 @@ pub(crate) fn sync_crater_visuals(
         let stays = live.get(&c.id).is_some_and(|now| *now == c)
             && !(moved && (crater_look(world, dug, c) != v.look || unseated(&v.seat, &seat(c, v.look))));
         if !stays || !have.insert(c.id) {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
         }
     }
     for c in craters.iter().filter(|c| !have.contains(&c.id)) {
@@ -442,7 +442,7 @@ pub(crate) fn sync_plane_wrecks(
         place(plane, plane_seat(world, dug, &plane, &pieces), 0.0);
     }
     for entity in gone {
-        commands.entity(entity).despawn_recursive();
+        commands.entity(entity).despawn();
     }
     for (at, burning, left) in puffs {
         let jitter = Vec3::new(vfx.next_f32() - 0.5, 0.0, vfx.next_f32() - 0.5) * 2.0;
@@ -475,7 +475,7 @@ mod tests {
     use crate::gui::{CoverTier, cover_tier_from_level, squad_cover_shield, squad_cover_tier};
     use crate::terrain::{self, TerrainOverlayKind, TerrainOverlaySurface};
     use crate::{FogPov, TerrainSurface, dig_shell_craters_into_terrain, formation_slot_cover_level};
-    use bevy::render::mesh::VertexAttributeValues as V;
+    use bevy::mesh::VertexAttributeValues as V;
     use bevy::time::TimeUpdateStrategy;
     use poz2_sim::commanders::anti_aircraft::PLANE_CRASH_PIT_DEPTH_M;
     use poz2_sim::indirect::craters::{MAX_CRATERS, heavy_crater_size, shell_crater_size};
@@ -532,7 +532,7 @@ mod tests {
 
     fn ground(app: &mut App) -> Ground {
         let world = app.world_mut();
-        let id = world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).id();
+        let id = world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).unwrap().id();
         let mesh = world.resource::<Assets<Mesh>>().get(id).unwrap();
         let (Some(V::Float32x3(p)), Some(V::Float32x3(n)), Some(V::Float32x4(c))) = (
             mesh.attribute(Mesh::ATTRIBUTE_POSITION),
@@ -634,7 +634,7 @@ mod tests {
         // The clods lie on the rim as it is drawn, and stay on it when more shells dig there.
         for _ in 0..2 {
             let world = app.world_mut();
-            let v = world.query::<&ShellCraterVisual>().single(world);
+            let v = world.query::<&ShellCraterVisual>().single(world).unwrap();
             let (clods, seat, radius) = (rim_clods(&v.crater), v.seat.clone(), v.crater.radius);
             assert!(clods.len() > 30 && clods.len() == seat.len());
             for (clod, y) in clods.iter().zip(&seat) {

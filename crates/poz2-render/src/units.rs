@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::mesh::skinning::SkinnedMeshInverseBindposes;
-use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use poz2_art::{BlueprintArtIndex, MeshPartKind, RgmBone, RgmModel, RgmSubmesh, RgtTexture};
 use poz2_sim::{AttendantKind, BuildingKind, Faction, FieldDefenseKind, SquadRole, TeamId};
@@ -4666,7 +4666,7 @@ struct Bolt(Vec<Image>);
 impl TextureStore for Bolt {
     fn put(&mut self, image: Image) -> Handle<Image> {
         self.0.push(image);
-        Handle::weak_from_u128(self.0.len() as u128 - 1)
+        crate::handle_from_u128(self.0.len() as u128 - 1)
     }
 }
 
@@ -4727,7 +4727,7 @@ impl UnitRenderLibrary {
     ) {
         let made: Vec<Handle<Image>> = coat.images.into_iter().map(|image| images.put(image)).collect();
         let real = |h: Option<Handle<Image>>| {
-            let place = made.iter().enumerate().map(|(i, _)| Handle::<Image>::weak_from_u128(i as u128));
+            let place = made.iter().enumerate().map(|(i, _)| crate::handle_from_u128::<Image>(i as u128));
             h.and_then(|h| Some(made[place.into_iter().position(|p| p == h)?].clone()))
         };
         let src = self.coat_src.get(&kind).cloned().unwrap_or_default();
@@ -5441,7 +5441,7 @@ impl UnitGpuTextures {
         make_each(jobs, |(job, files)| run_unit_tex_job(&job, &files), |out| {
             match out {
                 UnitTexOut::Color(path, img, cutout, paint, freed) => {
-                    gpu_bytes[0] += img.data.len();
+                    gpu_bytes[0] += crate::engine_helpers::pixels(&img).len();
                     freed_bytes += freed;
                     lib.color.insert(path, (images.put(img), cutout, paint));
                 }
@@ -5453,11 +5453,11 @@ impl UnitGpuTextures {
                 } => {
                     freed_bytes += freed;
                     for ((spec, gloss), orm) in orms {
-                        gpu_bytes[2] += orm.data.len();
+                        gpu_bytes[2] += crate::engine_helpers::pixels(&orm).len();
                         lib.orm
                             .insert((normal.clone(), spec, gloss), images.put(orm));
                     }
-                    gpu_bytes[1] += image.data.len();
+                    gpu_bytes[1] += crate::engine_helpers::pixels(&image).len();
                     lib.normal.insert(normal, images.put(image));
                 }
             }
@@ -7719,7 +7719,7 @@ mod pbr_tests {
             .unwrap();
         let n0 = (orm.texture_descriptor.size.width * orm.texture_descriptor.size.height) as usize;
         let mean = |c: usize| {
-            orm.data[..n0 * 4]
+            crate::engine_helpers::pixels(orm)[..n0 * 4]
                 .as_chunks::<4>().0.iter()
                 .map(|p| f64::from(p[c]))
                 .sum::<f64>()
@@ -10917,7 +10917,7 @@ pub fn spawn_garrison_window_soldier(
         .spawn((garrison_window_body_transform(lean), Visibility::Inherited))
         .id();
     if !crate::anim::spawn_skinned_soldier_parts(commands, member, squad_id, slot, rig.body, unit_lib) {
-        commands.entity(member).despawn_recursive();
+        commands.entity(member).despawn();
         return None;
     }
     commands.entity(root).add_child(member);
@@ -12402,7 +12402,7 @@ mod m47_rubble_tests {
                 m.path
             );
             for p in &m.parts {
-                let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos)) =
+                let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
                     p.mesh.attribute(Mesh::ATTRIBUTE_POSITION)
                 else {
                     panic!("positions");
@@ -12637,7 +12637,7 @@ mod m55_units_tests {
             assert!(!fx.is_retail(layer));
             let img = images.get(&fx.get(layer).expect("image")).expect("uploaded");
             assert_eq!(img.texture_descriptor.size.width, 64);
-            let data = &img.data;
+            let data = crate::engine_helpers::pixels(img);
             // Opaque in the middle (or on the ring), clear in the corner.
             let alpha_max = data.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap();
             assert!(alpha_max > 200, "{layer:?} alpha {alpha_max}");

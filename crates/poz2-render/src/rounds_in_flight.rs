@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, VertexAttributeValues};
+use bevy::mesh::{Indices, VertexAttributeValues};
 use poz2_sim::{ActiveGrenade, GrenadePayload, KitImpact, SIM_DT, SimWorld, SquadRole};
 
 use crate::battle_fx::{self, ExplosionFxAssets, ExplosionFxSprite};
@@ -195,7 +195,7 @@ fn spawn_round_body(
     let root = commands.spawn((tf, if visible { Visibility::Inherited } else { Visibility::Hidden })).id();
     let (mesh, mat, len) = round_mesh(shared, ordnance, plan);
     let head =
-        commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, bevy::pbr::NotShadowCaster)).id();
+        commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, bevy::light::NotShadowCaster)).id();
     commands.entity(root).add_child(head);
     if let Some(size) = base_glow(plan) {
         spawn_base_glow(commands, shared, root, size, len);
@@ -217,8 +217,8 @@ fn spawn_base_glow(commands: &mut Commands, shared: &SharedAssets, root: Entity,
             MeshMaterial3d(shared.mat_round_glow.clone()),
             // `vfx_sphere_mesh` is a metre across: half of it hides in the base.
             Transform::from_xyz(0.0, 0.0, len * 0.5 + size.z * 0.25).with_scale(size),
-            bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
+            bevy::light::NotShadowCaster,
+            bevy::light::NotShadowReceiver,
         ))
         .id();
     commands.entity(root).add_child(glow);
@@ -314,7 +314,7 @@ pub(crate) fn sync_shell_trails(
     let mut seen = HashSet::new();
     for (ent, mut trail, mut tf, mut vis, parts) in &mut trails {
         let Some(g) = world.grenades.iter().find(|g| g.id == trail.grenade_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         seen.insert(g.id);
@@ -324,7 +324,7 @@ pub(crate) fn sync_shell_trails(
             // Down, with a delayed fuse still running: the steel stays (the first of its parts),
             // its glow and its streak were the flight's.
             for part in parts.iter().flat_map(|c| c.iter().skip(1)) {
-                commands.entity(*part).despawn_recursive();
+                commands.entity(part).despawn();
             }
         }
         let (at, visible) = round_in_view(world, viewer, g, &plan, fuse_left);
@@ -659,7 +659,7 @@ fn spawn_tube_report(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_muzzle_flash.clone()),
             Transform::from_translation(muzzle).with_scale(Vec3::splat(report.flash_m * 0.6)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: dir * 7.0,
                 age: 0.0,

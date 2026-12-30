@@ -97,7 +97,7 @@ fn issue132_the_shell_in_the_air_is_steel_with_a_tracer_and_the_dart_burns() {
 
 #[test]
 fn issue132_the_shell_is_blunt() {
-    use bevy::render::mesh::VertexAttributeValues as V;
+    use bevy::mesh::VertexAttributeValues as V;
     let mesh = crate::munition_meshes::blunt_shell_mesh(1.0);
     let Some(V::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("positions") };
     let widest = |from: f32, to: f32| {

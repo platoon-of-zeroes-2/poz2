@@ -8,18 +8,19 @@
 use bevy::prelude::*;
 
 use super::flat::{ACCENT, FAINT, IVORY, Look, TEXT, flat_button, hairline};
+use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.97.0";
+const RELEASE: &str = "v0.98.0";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Game-Native UI & Themes", "Borderless War Room, Custom Lobby, Loadouts, Encyclopedia, and three live UI themes."),
-    ("Aerial Map Veto Modal", "Strike maps from a visual grid of aerial previews with crimson cross-out stamps."),
-    ("Friend Direct Messages", "Message accepted friends directly in the Friends drawer with unread counts and history."),
-    ("In-App Update Banner", "See live download progress, speed, and a clean Restart to Apply prompt on launch."),
-    ("Map Icons, Rotation & Walls", "Unified CoH2 minimap/TacMap symbols and camera rotation, plus tall walls block shots."),
+    ("Bevy 0.20.1 & wgpu 30 Engine", "Upgraded the 3D renderer from Bevy 0.15 to 0.20.1 with wgpu/naga 30 and WESL shaders."),
+    ("GPU Memory Leak Fix", "Dynamic mesh updates now release old GPU buffers natively without workarounds."),
+    ("Faster Shaders & Stability", "Loading prewarms battlefield pipelines and logs graphics device errors cleanly."),
+    ("Modern UI & Text Engine", "Upgraded layout and typography to Taffy 0.14 and Parley/Fontique 0.11."),
+    ("100% Match & Replay Compatible", "Same v0.97.0 simulation hash, netcode, UI themes, and multiplayer crossplay."),
 ];
 
 /// One button of the link strip.
@@ -71,7 +72,7 @@ impl Default for LinkOpener {
 #[derive(Component)]
 pub(crate) struct LinkNote;
 
-pub(super) fn spawn_whats_new(p: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_whats_new(p: &mut ChildSpawnerCommands<'_>) {
     p.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..row(12.0) }).with_children(|head| {
         text(head, "WHAT'S NEW", 20.0, IVORY, None, ());
         text(head, RELEASE, 14.0, FAINT, None, ());

@@ -180,7 +180,7 @@ fn a_quality_never_has_more_fire_than_its_budget() {
         let mut r = Range::new();
         r.quality(quality);
         r.run(0.1);
-        let one = r.ecs.query::<&FlameStream>().single(&r.ecs).clone();
+        let one = r.ecs.query::<&FlameStream>().single(&r.ecs).unwrap().clone();
         for _ in 0..30 {
             r.ecs.spawn(one.clone());
         }

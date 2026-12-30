@@ -208,7 +208,7 @@ impl Listener {
         let mut lasts = Vec::new();
         for (p, s, e, timed) in q.iter(&world) {
             let from = self.bank.names.get(&p.0.id()).cloned().unwrap_or_else(|| "?".into());
-            self.heard.push(Heard { at: self.clock, from, gain: e.map_or(s.volume.get(), |e| e.gain) });
+            self.heard.push(Heard { at: self.clock, from, gain: e.map_or(s.volume.to_linear(), |e| e.gain) });
             lasts.push(timed.map(|t| t.life));
         }
         lasts

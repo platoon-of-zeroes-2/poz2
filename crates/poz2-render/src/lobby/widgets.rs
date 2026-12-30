@@ -1,5 +1,6 @@
 //! The steel buttons and labels the online screens and the main menu are built from.
 
+use crate::ui_button::Button;
 use bevy::prelude::*;
 use bevy::text::LineBreak;
 use bevy::ui::FocusPolicy;
@@ -9,7 +10,7 @@ use super::{BUTTON_TEXT, LobbyLabelFit};
 /// A label carrying `role` (`()` for a fixed one). With a `width` it stays on one line and is
 /// clipped there; without, it wraps.
 pub(crate) fn text(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     text: &str,
     size: f32,
     color: Color,
@@ -22,12 +23,12 @@ pub(crate) fn text(
     }
     parent.spawn((
         Text::new(text),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        TextLayout::new_with_linebreak(if width.is_some() { LineBreak::NoWrap } else { LineBreak::WordBoundary }),
+        TextLayout::linebreak(if width.is_some() { LineBreak::NoWrap } else { LineBreak::WordBoundary }),
         node,
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         role,
     ));
 }
@@ -35,7 +36,7 @@ pub(crate) fn text(
 /// A riveted button of `kind` whose caption carries `role` and shrinks to fit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     kind: impl Bundle,
     label: &str,
     role: impl Bundle,
@@ -51,7 +52,7 @@ pub(crate) fn button(
 /// [`button`] with a height that need not be in pixels.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn button_as_high(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     kind: impl Bundle,
     label: &str,
     role: impl Bundle,
@@ -77,18 +78,18 @@ pub(crate) fn button_as_high(
                 ..default()
             },
             BackgroundColor(bg),
-            BorderColor(edge),
+            BorderColor::all(edge),
             FocusPolicy::Block,
         ))
         .with_children(|inner| {
             inner.spawn((
                 Text::new(label),
-                TextFont { font_size: size, ..default() },
+                TextFont { font_size: FontSize::Px(size), ..default() },
                 TextColor(BUTTON_TEXT),
-                TextLayout::new_with_linebreak(LineBreak::NoWrap),
+                TextLayout::linebreak(LineBreak::NoWrap),
                 LobbyLabelFit { base: size },
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 role,
             ));
         });

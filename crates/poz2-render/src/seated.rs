@@ -11,7 +11,7 @@
 //!
 //! [`take_skirt`] cuts the skirt out of a part when it is uploaded. Wherever that part is
 //! drawn, [`seat_parts`] hangs the skirt on it, and [`dress_skirts`] gives it the ground's
-//! own material (the `COH2_SEATED` variant of `coh2_terrain.wgsl`) with whatever is painted
+//! own material (the `COH2_SEATED` variant of `coh2_terrain.wesl`) with whatever is painted
 //! on the ground there ([`PaintPatches`]).
 
 use std::collections::HashMap;
@@ -20,20 +20,21 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
-use bevy::render::mesh::skinning::SkinnedMesh;
-use bevy::render::mesh::{MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::skinning::SkinnedMesh;
+use bevy::mesh::{MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderRef, SpecializedMeshPipelineError, TextureDimension,
+    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureDimension,
     TextureFormat,
 };
-use bevy::render::view::NoFrustumCulling;
-use bevy::transform::TransformSystem;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::shader::ShaderRef;
+use bevy::transform::TransformSystems;
 use poz2_art::RgmSubmesh;
 
 use crate::TerrainSurface;
 use crate::terrain::{self, Coh2TerrainExt, Coh2TerrainGpuParams, Coh2TerrainMaterial};
 
-/// Shader def that switches `coh2_terrain.wgsl` to the foot of a structure.
+/// Shader def that switches `coh2_terrain.wesl` to the foot of a structure.
 const SEATED_SHADER_DEF: &str = "COH2_SEATED";
 /// Relief of 1 in the relief map: the ground's shade runs from 0.45 to 1.05.
 const RELIEF_SPAN: f32 = 1.25;
@@ -62,8 +63,8 @@ pub(crate) fn hang_skirts(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                (take_ground, seat_parts).chain().before(TransformSystem::TransformPropagate),
-                dress_skirts.after(TransformSystem::TransformPropagate),
+                (take_ground, seat_parts).chain().before(TransformSystems::Propagate),
+                dress_skirts.after(TransformSystems::Propagate).before(bevy::asset::AssetEventSystems),
             ),
         );
 }
@@ -277,7 +278,7 @@ pub(crate) fn skirt_mesh(skirt: RgmSubmesh) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, skirt.normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, skirt.uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, shares);
-    mesh.insert_indices(bevy::render::mesh::Indices::U32(skirt.indices));
+    mesh.insert_indices(bevy::mesh::Indices::U32(skirt.indices));
     mesh
 }
 
@@ -363,7 +364,7 @@ pub(crate) fn seat_parts(
         match (skirt, seated.and_then(|s| Some((s.0, skirts.get_mut(s.0).ok()?)))) {
             (None, None) => {}
             (None, Some((worn, _))) => {
-                commands.entity(worn).despawn_recursive();
+                commands.entity(worn).despawn();
                 commands.entity(part).remove::<Seated>();
             }
             (Some(skirt), Some((_, (mut worn, mut mesh)))) => {
@@ -449,7 +450,7 @@ pub(crate) fn dress_skirts(
 #[cfg(test)]
 pub(crate) mod tests {
     use bevy::ecs::system::RunSystemOnce;
-    use bevy::render::mesh::skinning::SkinnedMeshInverseBindposes;
+    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
     use poz2_art::MeshPartKind;
     use poz2_map::ScenarioMap;
     use poz2_vfs::Vfs;
@@ -724,7 +725,7 @@ pub(crate) mod tests {
         assert!(worn(&mut app, part).is_none());
         app.world_mut().entity_mut(part).insert(Mesh3d(part_mesh));
         assert!(worn(&mut app, part).is_some());
-        app.world_mut().entity_mut(root).despawn_recursive();
+        app.world_mut().entity_mut(root).despawn();
         app.update();
         let world = app.world_mut();
         assert_eq!(world.query::<&Skirt>().iter(world).count(), 0);
@@ -737,7 +738,7 @@ pub(crate) mod tests {
     /// it yet, in an app with the plugins `more` adds.
     pub(crate) fn real_ground(vfs: &Vfs, name: &str, width: u32, height: u32, more: impl FnOnce(&mut App)) -> Option<(Stage, ScenarioMap)> {
         let mut stage = Stage::new(width, height, |app| {
-            app.add_plugins((terrain::Coh2TerrainPlugin, SeatedPlugin));
+            app.add_plugins((terrain::Coh2TerrainPlugin, SeatedPlugin, crate::ground_sheets::GroundSheetsPlugin));
             more(app);
         })?;
         let map = ScenarioMap::load_from_vfs(vfs, name).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -747,7 +748,7 @@ pub(crate) mod tests {
         let material = terrain::create_terrain_pbr_material(pbr, &mut world.resource_mut::<Assets<Image>>());
         let material = world.resource_mut::<Assets<Coh2TerrainMaterial>>().add(material);
         world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::IDENTITY, TerrainSurface));
-        world.insert_resource(AmbientLight { color: Color::srgb(0.72, 0.76, 0.84), brightness: 300.0 });
+        world.insert_resource(GlobalAmbientLight { color: Color::srgb(0.72, 0.76, 0.84), brightness: 300.0, ..default() });
         world.spawn((
             DirectionalLight { illuminance: 6_000.0, color: Color::srgb(0.95, 0.89, 0.78), ..default() },
             Transform::from_xyz(140.0, 210.0, 105.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -795,9 +796,9 @@ pub(crate) mod tests {
         stage.look(above, VIEW_M, VIEW_M);
         // A bank is lit by its own slope. Light from everywhere leaves the colours alone.
         let world = stage.app.world_mut();
-        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world);
+        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world).unwrap();
         world.despawn(sun);
-        world.resource_mut::<AmbientLight>().brightness = 5_000.0;
+        world.resource_mut::<GlobalAmbientLight>().brightness = 5_000.0;
         let bare = stage.shoot();
         let pixel = |p: Vec3| {
             let at = |d: f32| ((d / VIEW_M + 0.5) * PX as f32) as i32;
@@ -815,7 +816,7 @@ pub(crate) mod tests {
                 .filter_map(pixel)
                 .map(|(x, y)| (0..3).map(|c| (bare.at(x, y)[c] - seated.at(x, y)[c]).abs()).max().unwrap())
                 .collect();
-            stage.app.world_mut().entity_mut(root).despawn_recursive();
+            stage.app.world_mut().entity_mut(root).despawn();
             off.sort_unstable();
             assert!(off.len() > 50, "{kind:?}: {} points of earth", off.len());
             (off[off.len() / 2], off[off.len() * 9 / 10])

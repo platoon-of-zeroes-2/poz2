@@ -194,7 +194,7 @@ fn online_app(online: OnlineState, state: LobbyState) -> App {
         .init_resource::<SessionPeerBridge>()
         .init_resource::<PlayerCardRegistry>()
         .init_resource::<MatchFoundAlert>()
-        .add_event::<KeyboardInput>()
+        .add_message::<KeyboardInput>()
         .add_systems(Update, poll_online);
     app
 }
@@ -748,7 +748,7 @@ fn no_steel_plate_lies_behind_the_custom_matches() {
             .into_iter()
             .find(|e| rect_of(app.world(), *e).is_some_and(|r| r.width() > 0.0))
             .expect("the open window has its slate");
-        let frame = app.world().get::<Parent>(slate).unwrap().get();
+        let frame = app.world().get::<ChildOf>(slate).unwrap().parent();
         assert_eq!(app.world().get::<Chrome>(frame), Some(&Chrome::Plate(Plate::Window)), "the riveted frame");
         let rect = |e| rect_of(app.world(), e).expect("on screen");
         let (outer, sheet) = (rect(frame), rect(slate));
@@ -763,11 +763,11 @@ fn no_steel_plate_lies_behind_the_custom_matches() {
             if rect_of(app.world(), text).is_none() {
                 continue;
             }
-            let mut up = app.world().get::<Parent>(text).map(|p| p.get());
+            let mut up = app.world().get::<ChildOf>(text).map(|p| p.parent());
             while let Some(e) = up.filter(|e| !world_has(&app, *e)) {
                 let plate = app.world().get::<ChromePaint>(e).and_then(|p| p.plate);
                 assert!(!matches!(plate, Some(Plate::Window | Plate::Panel)), "{w}x{h}: {plate:?} behind the text");
-                up = app.world().get::<Parent>(e).map(|p| p.get());
+                up = app.world().get::<ChildOf>(e).map(|p| p.parent());
             }
             written += usize::from(up.is_some());
         }

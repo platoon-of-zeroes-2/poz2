@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy::render::mesh::VertexAttributeValues;
-use bevy::render::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::mesh::VertexAttributeValues;
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use poz2_map::ScenarioMap;
 use poz2_sim::{ArmyStatsDb, BaseModuleState, BuildingKind, Faction, MatchSetup, SimWorld};
 use poz2_vfs::Vfs;
@@ -70,6 +70,8 @@ pub(crate) fn client_with(vfs: &Vfs, kinds: &[UnitArtKind]) -> App {
                 crate::sync_base_perimeters,
             ),
         );
+    // As the game's own visibility plugin has it.
+    app.world_mut().register_required_components::<Mesh3d, Visibility>();
     let (lib, _) = upload(app.world_mut(), vfs, kinds);
     app.insert_resource(lib);
     app
@@ -88,7 +90,7 @@ pub(crate) fn show(app: &mut App, sim: SimWorld) {
         .iter(world)
         .collect();
     for root in old {
-        world.entity_mut(root).despawn_recursive();
+        world.entity_mut(root).despawn();
     }
     app.insert_resource(crate::m21_render_clarity_tests::sim_with(sim, FogPov::ObserverAll));
     app.update();

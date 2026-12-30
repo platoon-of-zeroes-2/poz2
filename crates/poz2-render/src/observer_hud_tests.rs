@@ -326,7 +326,7 @@ fn caster_app(w: f32, h: f32, sim: SimResource) -> App {
 }
 
 fn caster_shown(app: &mut App) -> bool {
-    app.world_mut().query_filtered::<&Node, With<CasterRoot>>().single(app.world()).display != Display::None
+    app.world_mut().query_filtered::<&Node, With<CasterRoot>>().single(app.world()).unwrap().display != Display::None
 }
 
 fn chips(app: &mut App) -> Vec<(HudChip, Display)> {
@@ -342,7 +342,8 @@ pub(crate) fn press(app: &mut App, keys: &[KeyCode]) {
     use bevy::input::keyboard::{Key, KeyboardInput};
     for state in [ButtonState::Pressed, ButtonState::Released] {
         for key_code in keys {
-            app.world_mut().send_event(KeyboardInput {
+            app.world_mut().write_message(KeyboardInput {
+                text: None,
                 key_code: *key_code,
                 logical_key: Key::Character("x".into()),
                 state,
@@ -400,7 +401,7 @@ fn the_overlay_fits_beside_the_replay_bar_at_every_size() {
         assert_eq!(texts.iter().filter(|t| t.contains("lost Conscript")).count(), FEED_LINES, "{what}");
         let roster = app.world_mut().query_filtered::<&Visibility, With<crate::qol::UnitBarRoot>>();
         let mut roster = roster;
-        assert_eq!(*roster.single(app.world()), Visibility::Hidden, "{what}: it makes room for the second team");
+        assert_eq!(*roster.single(app.world()).unwrap(), Visibility::Hidden, "{what}: it makes room for the second team");
     }
 }
 
@@ -455,7 +456,7 @@ fn it_opens_by_itself_in_a_replay_and_never_for_a_player() {
     }
     assert_eq!(chips(&mut app), [(HudChip::Loadouts, Display::None), (HudChip::Caster, Display::None)]);
     let mut roster = app.world_mut().query_filtered::<&Visibility, With<crate::qol::UnitBarRoot>>();
-    assert_eq!(*roster.single(app.world()), Visibility::Inherited, "the unit cards are back");
+    assert_eq!(*roster.single(app.world()).unwrap(), Visibility::Inherited, "the unit cards are back");
 }
 
 /// Whoever plays has no chip in the corner, and opens and closes the loadouts with `L` all the

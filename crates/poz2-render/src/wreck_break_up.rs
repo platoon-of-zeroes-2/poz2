@@ -75,7 +75,7 @@ pub(crate) fn break_up_wrecks(
     turrets: Query<(Entity, &SeatedTurret)>,
     scorches: Query<(Entity, &WreckScorch)>,
     thrown: Query<(Entity, &ThrownPart)>,
-    placed: Query<(&Transform, Option<&Parent>)>,
+    placed: Query<(&Transform, Option<&ChildOf>)>,
 ) {
     let world = &sim.world;
     let viewer = crate::pov_team(sim.fog_pov);
@@ -112,7 +112,7 @@ pub(crate) fn break_up_wrecks(
             };
             commands
                 .entity(ent)
-                .remove_parent()
+                .remove::<ChildOf>()
                 .remove::<SeatedTurret>()
                 .insert((from, knocked_off, part(BrokenPart::Loose, from.scale), MapScopedEntity));
         }
@@ -120,7 +120,7 @@ pub(crate) fn break_up_wrecks(
             let from = on_the_field(&placed, ent);
             commands
                 .entity(ent)
-                .remove_parent()
+                .remove::<ChildOf>()
                 .remove::<WreckScorch>()
                 .insert((from, part(BrokenPart::Scorch, from.scale), MapScopedEntity));
         }
@@ -132,11 +132,11 @@ pub(crate) fn break_up_wrecks(
 }
 
 /// Where `ent` stands on the battlefield, out of its parents' frames.
-fn on_the_field(placed: &Query<(&Transform, Option<&Parent>)>, ent: Entity) -> Transform {
-    let (mut at, mut up) = placed.get(ent).map_or((Transform::IDENTITY, None), |(tf, p)| (*tf, p.map(|p| p.get())));
+fn on_the_field(placed: &Query<(&Transform, Option<&ChildOf>)>, ent: Entity) -> Transform {
+    let (mut at, mut up) = placed.get(ent).map_or((Transform::IDENTITY, None), |(tf, p)| (*tf, p.map(|p| p.parent())));
     while let Some((tf, p)) = up.and_then(|e| placed.get(e).ok()) {
         at = *tf * at;
-        up = p.map(|p| p.get());
+        up = p.map(ChildOf::parent);
     }
     at
 }
@@ -152,7 +152,7 @@ pub(crate) fn sink_broken_wrecks(
         let was = sunk(wreck.age);
         wreck.age += dt;
         if wreck.age >= BREAK_UP_SECS {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         let now = sunk(wreck.age);

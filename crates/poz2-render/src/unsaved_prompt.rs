@@ -11,6 +11,7 @@ use bevy::ui::FocusPolicy;
 
 use crate::lobby::{BRASS, GO, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_EDGE, button_hover_style};
 use crate::ui_theme::{DarkGround, ThemedButton};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::NoChrome;
 
 /// The window a prompt belongs to.
@@ -37,7 +38,7 @@ pub(crate) struct UnsavedPromptCard;
 
 const SLATE: Color = crate::gui::OPTIONS_SLATE;
 
-pub(crate) fn spawn_unsaved_prompt(root: &mut ChildBuilder<'_>, window: UnsavedIn) {
+pub(crate) fn spawn_unsaved_prompt(root: &mut ChildSpawnerCommands<'_>, window: UnsavedIn) {
     root.spawn((
         UnsavedPromptRoot,
         window,
@@ -69,11 +70,11 @@ pub(crate) fn spawn_unsaved_prompt(root: &mut ChildBuilder<'_>, window: UnsavedI
                     ..default()
                 },
                 BackgroundColor(SLATE),
-                BorderColor(BRASS.with_alpha(0.45)),
+                BorderColor::all(BRASS.with_alpha(0.45)),
             ))
             .with_children(|card| {
                 let mut line = |words: &str, size: f32, color: Color| {
-                    card.spawn((Text::new(words), TextFont { font_size: size, ..default() }, TextColor(color)));
+                    card.spawn((Text::new(words), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color)));
                 };
                 line("Unsaved changes", 18.0, BRASS);
                 line("Save your changes before closing, or go back to how it was?", 13.0, MUTED);
@@ -91,7 +92,7 @@ pub(crate) fn spawn_unsaved_prompt(root: &mut ChildBuilder<'_>, window: UnsavedI
     });
 }
 
-fn spawn_choice(parent: &mut ChildBuilder<'_>, window: UnsavedIn, choice: UnsavedChoice, label: &str) {
+fn spawn_choice(parent: &mut ChildSpawnerCommands<'_>, window: UnsavedIn, choice: UnsavedChoice, label: &str) {
     parent
         .spawn((
             Button,
@@ -108,15 +109,15 @@ fn spawn_choice(parent: &mut ChildBuilder<'_>, window: UnsavedIn, choice: Unsave
                 ..default()
             },
             BackgroundColor(ROW_BG),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
         ))
         .with_child((
             Text::new(label),
-            TextFont { font_size: 14.0, ..default() },
+            TextFont { font_size: FontSize::Px(14.0), ..default() },
             TextColor(PAPER),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
 }
 
@@ -159,7 +160,7 @@ impl UnsavedPrompt<'_, '_> {
             let (body, line) = if *choice == UnsavedChoice::Save { (GO, GO_EDGE) } else { (ROW_BG, STEEL_EDGE) };
             let (body, line) = button_hover_style(body, line, *interaction);
             fill.set_if_neq(BackgroundColor(body));
-            edge.set_if_neq(BorderColor(line));
+            edge.set_if_neq(BorderColor::all(line));
         }
     }
 }

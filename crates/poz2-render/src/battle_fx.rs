@@ -597,8 +597,8 @@ pub(crate) fn spawn_fx_sprite(commands: &mut Commands, fx: &ExplosionFxAssets, p
         Mesh3d(mesh),
         MeshMaterial3d(mat),
         tf,
-        bevy::pbr::NotShadowCaster,
-        bevy::pbr::NotShadowReceiver,
+        bevy::light::NotShadowCaster,
+        bevy::light::NotShadowReceiver,
         sprite,
         MapScopedEntity,
     ));
@@ -649,7 +649,7 @@ pub(crate) fn spawn_explosion_fx(
             Mesh3d(if i % 3 == 0 { shared.stone_meshes[i % LUMPS].clone() } else { shared.clod_meshes[i % LUMPS].clone() }),
             MeshMaterial3d(if i % 3 == 0 { shared.mat_tank_wreck.clone() } else { shared.mat_dirt_clod.clone() }),
             Transform::from_translation(ground + Vec3::Y * 0.5).with_scale(Vec3::splat(0.3)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * out, (8.0 + 10.0 * vfx.next_f32()) * s.sqrt(), a.sin() * out),
                 age: 0.0,
@@ -701,7 +701,7 @@ pub(crate) fn animate_explosion_fx_sprites(
         let mut pos = tf.translation;
         let (alive, size, alpha) = step_fx_sprite(&mut sprite, &mut pos, dt);
         if !alive {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         tf.translation = pos;
@@ -874,8 +874,8 @@ pub(crate) fn attach_rocket_flame(
                 Transform::from_translation(tail_local + back * inv * (flame_m * ROCKET_FLAME_CENTRE))
                     .with_rotation(turn)
                     .with_scale(Vec3::new(across(Vec3::X), across(Vec3::Y), across(Vec3::Z))),
-                bevy::pbr::NotShadowCaster,
-                bevy::pbr::NotShadowReceiver,
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
             ))
             .id();
         commands.entity(root).add_child(card);
@@ -940,8 +940,8 @@ pub(crate) fn attach_shell_trail(commands: &mut Commands, fx: &ExplosionFxAssets
             Transform::from_translation(Vec3::Z * (len_m * 0.5 + 0.2))
                 .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
                 .with_scale(Vec3::new(0.18, len_m, 1.0)),
-            bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
+            bevy::light::NotShadowCaster,
+            bevy::light::NotShadowReceiver,
             ShellTrailStreak,
         ))
         .id();
@@ -966,8 +966,8 @@ pub(crate) fn attach_round_glow(commands: &mut Commands, fx: &ExplosionFxAssets,
                 Transform::from_translation(Vec3::Z * size.y * 0.5)
                     .with_rotation(Quat::from_rotation_z(roll) * Quat::from_rotation_x(FRAC_PI_2))
                     .with_scale(size.extend(1.0)),
-                bevy::pbr::NotShadowCaster,
-                bevy::pbr::NotShadowReceiver,
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
                 ShellTrailStreak,
             ))
             .id();
@@ -1599,7 +1599,7 @@ pub(crate) fn sync_directional_strikes(
         o.age += dt;
         let u = o.age / o.flight.max(0.01);
         if u >= 1.0 {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         let p = strike_ordnance_pos(&o, u);
@@ -1624,7 +1624,7 @@ pub(crate) fn sync_directional_strikes(
                 v.t += dt;
                 v.gone_secs += dt;
                 if v.gone_secs > STRIKE_EXIT_SECS {
-                    commands.entity(ent).despawn_recursive();
+                    commands.entity(ent).despawn();
                     continue;
                 }
             }
@@ -1818,7 +1818,7 @@ pub(crate) fn sync_loiter_strikes(
         let t = live.map_or(v.t + dt, |l| l.elapsed_secs + lead);
         let done = live.and_then(|l| l.planes.get(v.index)).is_none_or(|p| t >= p.leave_secs);
         if (done && v.pilot.is_gone(t)) || v.pilot.is_ahead_of(t) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         v.t = t;
@@ -2139,7 +2139,7 @@ pub(crate) fn spawn_tank_cookoff(
             color: Color::srgb(1.0, 0.55, 0.2),
             intensity: 0.0,
             range: 22.0,
-            shadows_enabled: false,
+            shadow_maps_enabled: false,
             ..default()
         },
         Transform::from_translation(ground + Vec3::Y * 1.8),
@@ -2160,7 +2160,7 @@ pub(crate) fn animate_tank_destruction(
     for (ent, mut l, mut light) in &mut lights {
         l.age += dt;
         if l.age >= l.life {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         light.intensity = tank_fire_lumens(l.peak_lumens, l.age, l.life);
@@ -2500,8 +2500,8 @@ pub(crate) fn spawn_building_fire_sprite(commands: &mut Commands, fx: &BuildingF
         Mesh3d(mesh),
         MeshMaterial3d(mat),
         Transform::from_translation(pos).with_scale(Vec3::new(size.x, size.y, 1.0)),
-        bevy::pbr::NotShadowCaster,
-        bevy::pbr::NotShadowReceiver,
+        bevy::light::NotShadowCaster,
+        bevy::light::NotShadowReceiver,
         BillboardParticle { roll, spin },
         sprite,
         MapScopedEntity,
@@ -2629,7 +2629,7 @@ pub(crate) fn animate_building_fire_sprites(
         let mut pos = tf.translation;
         let (alive, size, alpha) = step_building_fire_sprite(&mut sprite, &mut pos, dt);
         if !alive {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         tf.translation = pos;
@@ -3255,14 +3255,14 @@ impl FxCardGeometry {
 
     pub fn into_mesh(self) -> Mesh {
         let mut mesh = Mesh::new(
-            bevy::render::mesh::PrimitiveTopology::TriangleList,
-            bevy::render::render_asset::RenderAssetUsages::default(),
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
         );
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; self.positions.len()]);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.5f32, 0.5]; self.positions.len()]);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
-        mesh.insert_indices(bevy::render::mesh::Indices::U32(self.indices));
+        mesh.insert_indices(bevy::mesh::Indices::U32(self.indices));
         mesh
     }
 }

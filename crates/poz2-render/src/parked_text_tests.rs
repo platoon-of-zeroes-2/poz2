@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::*;
 use bevy::render::{ExtractSchedule, RenderApp};
 use bevy::text::TextLayoutInfo;
-use bevy::ui::{CalculatedClip, ExtractedUiItem, ExtractedUiNodes};
+use bevy::ui::CalculatedClip;
+use bevy::ui_render::{ExtractedUiItem, ExtractedUiNodes};
 use bevy::window::{PrimaryWindow, WindowResized};
 
 use crate::gui::{OptionsModalRoot, UiIconBank};
@@ -45,9 +46,8 @@ fn texts_under(world: &World, root: Entity) -> Vec<Entity> {
 /// What keeps the text from being drawn whole, if anything.
 fn fault(world: &World, e: Entity) -> Option<String> {
     let line = &world.get::<Text>(e)?.0;
-    // Logical pixels, as the text layout counts them.
-    let node = world.get::<ComputedNode>(e)?;
-    let size = node.size() * node.inverse_scale_factor();
+    // Physical pixels, as the text layout counts them.
+    let size = world.get::<ComputedNode>(e)?.size();
     let layout = world.get::<TextLayoutInfo>(e)?;
     let color = world.get::<TextColor>(e)?.0;
     let bad = layout.glyphs.is_empty()
@@ -106,7 +106,7 @@ fn every_screen_hidden_through_a_scale_change_opens_with_all_its_text() {
         let scale = app.world().resource::<UiScale>().0;
         let window = with::<PrimaryWindow>(&mut app)[0];
         app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(after.0, after.1);
-        app.world_mut().send_event(WindowResized { window, width: after.0, height: after.1 });
+        app.world_mut().write_message(WindowResized { window, width: after.0, height: after.1 });
         for _ in 0..5 {
             app.update();
         }
@@ -161,10 +161,12 @@ fn stage(w: u32, h: u32) -> Option<(Stage, Runs)> {
         let count = move |nodes: Res<ExtractedUiNodes>| {
             let mut seen = seen.lock().unwrap();
             seen.clear();
-            for node in nodes.uinodes.values() {
-                if matches!(&node.item, ExtractedUiItem::Glyphs { range, .. } if !range.is_empty()) {
-                    let of = seen.entry(node.main_entity.id()).or_default();
-                    if node.color.luminance() < 0.01 { of.0 += 1 } else { of.1 += 1 }
+            for (text, (_, runs)) in &nodes.uinodes {
+                for run in runs.values() {
+                    let ExtractedUiItem::Glyphs { glyphs } = &run.item else { continue };
+                    let Some(first) = glyphs.first() else { continue };
+                    let of = seen.entry(text.id()).or_default();
+                    if first.color.luminance() < 0.01 { of.0 += 1 } else { of.1 += 1 }
                 }
             }
         };
@@ -219,10 +221,10 @@ fn options_and_hotkeys_are_readable_in_a_real_picture_at_4k() {
             for e in texts_under(world, root) {
                 assert_eq!(fault(world, e), None);
                 let line = &world.get::<Text>(e).unwrap().0;
-                let center = world.get::<GlobalTransform>(e).unwrap().translation().truncate();
+                let center = world.get::<UiGlobalTransform>(e).unwrap().translation;
                 let mut area = Rect::from_center_size(center, world.get::<ComputedNode>(e).unwrap().size());
                 if let Some(clip) = world.get::<CalculatedClip>(e) {
-                    area = area.intersect(clip.clip);
+                    area = area.intersect(crate::engine_helpers::clip_box(clip));
                 }
                 let area = area.intersect(Rect::from_corners(Vec2::ZERO, SCREEN.as_vec2()));
                 // Scrolled out of view, or all but.

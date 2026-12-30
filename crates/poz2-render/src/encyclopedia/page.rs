@@ -10,6 +10,7 @@ use poz2_sim::Faction;
 use crate::gui::{KIT_FALLBACK_ICON, UiIconBank};
 use crate::lobby::widgets::{row, text};
 use crate::lobby::{BRASS, GO_EDGE, MUTED, PAPER};
+use crate::ui_button::Interaction;
 use crate::ui_theme::{DarkGround, Face, Skin, ThemedButton, sheet};
 
 use super::catalog::{Article, Catalog, CommanderEntry, EntryId};
@@ -64,21 +65,21 @@ impl Page<'_> {
         self.size(room.min(40.0), floating - lost) as usize
     }
 
-    fn choice(&self, p: &mut ChildBuilder, kind: BookButton, label: &str, height: f32, size: f32) {
+    fn choice(&self, p: &mut ChildSpawnerCommands, kind: BookButton, label: &str, height: f32, size: f32) {
         tab(p, kind, self.book.is_on(kind), label, height, size);
     }
 
-    pub(super) fn picture(&self, p: &mut ChildBuilder, name: &str, width: f32, height: f32) {
+    pub(super) fn picture(&self, p: &mut ChildSpawnerCommands, name: &str, width: f32, height: f32) {
         picture(p, self.icons, name, width, height);
     }
 
     /// The icon of an ability or an upgrade, or the stock one for a picture the game lacks.
-    pub(super) fn icon(&self, p: &mut ChildBuilder, name: &str, size: f32) {
+    pub(super) fn icon(&self, p: &mut ChildSpawnerCommands, name: &str, size: f32) {
         let known = self.icons.is_some_and(|bank| bank.get(name).is_some());
         self.picture(p, if known { name } else { KIT_FALLBACK_ICON }, size, size);
     }
 
-    fn entry_icon(&self, p: &mut ChildBuilder, id: EntryId, size: f32) {
+    fn entry_icon(&self, p: &mut ChildSpawnerCommands, id: EntryId, size: f32) {
         match id {
             EntryId::Ability(_) | EntryId::Upgrade(_) | EntryId::Construction(_) => self.icon(p, self.catalog.icon(id), size),
             _ => self.picture(p, self.catalog.icon(id), size, size),
@@ -86,16 +87,16 @@ impl Page<'_> {
     }
 
     /// A picture in a thin outline.
-    pub(super) fn framed(&self, p: &mut ChildBuilder, name: &str, width: f32, height: f32) {
+    pub(super) fn framed(&self, p: &mut ChildSpawnerCommands, name: &str, width: f32, height: f32) {
         if self.icons.is_none_or(|bank| bank.get(name).is_none()) {
             return;
         }
         let node = Node { border: UiRect::all(Val::Px(1.0)), flex_shrink: 0.0, ..default() };
-        p.spawn((Skin::Frame, node, BackgroundColor(Color::NONE), BorderColor(Color::NONE)))
+        p.spawn((Skin::Frame, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE)))
             .with_children(|frame| self.picture(frame, name, width, height));
     }
 
-    pub(super) fn spawn(&self, p: &mut ChildBuilder, offset: f32) {
+    pub(super) fn spawn(&self, p: &mut ChildSpawnerCommands, offset: f32) {
         self.header(p);
         p.spawn(Node {
             flex_direction: FlexDirection::Row,
@@ -123,11 +124,11 @@ impl Page<'_> {
         });
     }
 
-    fn dossier(&self, paper: &mut ChildBuilder, offset: f32) {
+    fn dossier(&self, paper: &mut ChildSpawnerCommands, offset: f32) {
         paper
             .spawn((
                 DetailCard,
-                ScrollPosition { offset_y: offset, ..default() },
+                ScrollPosition(Vec2::new(0.0, offset)),
                 Node {
                     flex_grow: 1.0,
                     flex_basis: Val::Px(0.0),
@@ -143,7 +144,7 @@ impl Page<'_> {
             });
     }
 
-    fn header(&self, p: &mut ChildBuilder) {
+    fn header(&self, p: &mut ChildSpawnerCommands) {
         // The way out stays in sight in the narrowest window.
         let whole = |px: f32| px * self.squeeze();
         let (height, size) = (self.size(46.0, 34.0), self.size(whole(21.5), 17.0));
@@ -164,7 +165,7 @@ impl Page<'_> {
     // ----------------------------------------------------------------------------- roster
 
     /// A shield for every army there is, then whole sides of them.
-    fn nations(&self, p: &mut ChildBuilder) {
+    fn nations(&self, p: &mut ChildSpawnerCommands) {
         let shield = self.size(50.0, 38.0);
         // As many as there are armies: they wrap.
         p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), ..row(4.0) }).with_children(|r| {
@@ -191,7 +192,7 @@ impl Page<'_> {
         });
     }
 
-    fn search(&self, p: &mut ChildBuilder) {
+    fn search(&self, p: &mut ChildSpawnerCommands) {
         let typed = self.book.view.search.as_str();
         p.spawn(row(4.0)).with_children(|r| {
             // Its colours are `paint_search`'s, and so it is no `Button`: those are the theme's.
@@ -213,7 +214,7 @@ impl Page<'_> {
                     ..default()
                 },
                 BackgroundColor(super::FIELD_REST.0),
-                BorderColor(super::FIELD_REST.1),
+                BorderColor::all(super::FIELD_REST.1),
                 FocusPolicy::Block,
             ))
             .with_children(|field| {
@@ -224,7 +225,7 @@ impl Page<'_> {
                     column_gap: Val::Px(1.0),
                     ..default()
                 };
-                field.spawn((content, PickingBehavior::IGNORE)).with_children(|content| {
+                field.spawn((content, Pickable::IGNORE)).with_children(|content| {
                     if !typed.is_empty() {
                         line(content, typed, 15.0, PAPER, Face::Body);
                     }
@@ -232,7 +233,7 @@ impl Page<'_> {
                         SearchCaret,
                         Node { width: Val::Px(2.0), height: Val::Px(20.0), flex_shrink: 0.0, ..default() },
                         BackgroundColor(Color::NONE),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                     if typed.is_empty() {
                         line(content, SEARCH_PROMPT, 14.0, MUTED, Face::Body);
@@ -243,7 +244,7 @@ impl Page<'_> {
         });
     }
 
-    fn filters(&self, list: &mut ChildBuilder) {
+    fn filters(&self, list: &mut ChildSpawnerCommands) {
         let view = &self.book.view;
         if view.searches() {
             text(list, "Every army and category is searched.", 14.0, MUTED, None, ());
@@ -269,7 +270,7 @@ impl Page<'_> {
         }
     }
 
-    fn list(&self, list: &mut ChildBuilder) {
+    fn list(&self, list: &mut ChildSpawnerCommands) {
         let view = &self.book.view;
         let mixed = view.searches() || view.nations.count() > 1;
         list.spawn(Node { flex_grow: 1.0, ..column(1.0) }).with_children(|rows| {
@@ -306,7 +307,7 @@ impl Page<'_> {
     // ------------------------------------------------------------------------------ sheet
 
     /// Over the sheet: how a unit is looked at, and where the numbers are from.
-    fn ways(&self, p: &mut ChildBuilder) {
+    fn ways(&self, p: &mut ChildSpawnerCommands) {
         let (height, size) = (self.size(38.0, 32.0), self.size(20.0, 17.0));
         p.spawn((DarkGround, Node { flex_shrink: 0.0, padding: UiRect::bottom(Val::Px(self.size(10.0, 6.0))), ..row(4.0) })).with_children(|r| {
             let compares = self.book.pinned.is_some();
@@ -329,7 +330,7 @@ impl Page<'_> {
         });
     }
 
-    fn card(&self, card: &mut ChildBuilder) {
+    fn card(&self, card: &mut ChildSpawnerCommands) {
         let Some(id) = self.entry else {
             text(card, "Nothing here goes by that name.", 18.0, MUTED, None, ());
             return;
@@ -349,7 +350,7 @@ impl Page<'_> {
     }
 
     /// A line that opens `id`'s own entry.
-    fn link(&self, p: &mut ChildBuilder, id: EntryId, width: Val, inside: f32) {
+    fn link(&self, p: &mut ChildSpawnerCommands, id: EntryId, width: Val, inside: f32) {
         press_box(p, CardButton(BookButton::Jump(id)), ThemedButton::Entry, PLAIN, list_line(width, 36.0), |r| {
             self.entry_icon(r, id, 28.0);
             line(r, &clip_words(self.catalog.name(id), self.letters(26.0, inside)), 17.0, PAPER, Face::Strong);
@@ -359,7 +360,7 @@ impl Page<'_> {
         });
     }
 
-    pub(super) fn links(&self, p: &mut ChildBuilder, title: &str, ids: &[EntryId]) {
+    pub(super) fn links(&self, p: &mut ChildSpawnerCommands, title: &str, ids: &[EntryId]) {
         if ids.is_empty() {
             return;
         }
@@ -368,7 +369,7 @@ impl Page<'_> {
     }
 
     /// The name of what the sheet is about beside its picture, and whose it is.
-    fn title(&self, card: &mut ChildBuilder, picture: impl FnOnce(&mut ChildBuilder), army: Faction, name: &str, kind: &str, brief: &str) {
+    fn title(&self, card: &mut ChildSpawnerCommands, picture: impl FnOnce(&mut ChildSpawnerCommands), army: Faction, name: &str, kind: &str, brief: &str) {
         card.spawn(Node { align_items: AlignItems::FlexStart, ..row(20.0) }).with_children(|r| {
             picture(r);
             r.spawn(Node { row_gap: Val::Px(6.0), ..wrapping() }).with_children(|c| {
@@ -383,10 +384,10 @@ impl Page<'_> {
         });
     }
 
-    fn commander(&self, card: &mut ChildBuilder, entry: &CommanderEntry) {
+    fn commander(&self, card: &mut ChildSpawnerCommands, entry: &CommanderEntry) {
         let commander = entry.commander;
         let px = self.size(112.0, 76.0);
-        let portrait = |r: &mut ChildBuilder| self.framed(r, commander.portrait_icon, px, px);
+        let portrait = |r: &mut ChildSpawnerCommands| self.framed(r, commander.portrait_icon, px, px);
         self.title(card, portrait, commander.faction, commander.name, commander.faction.display_name(), "");
         heading(card, "COMMAND POINT LADDER");
         for id in &entry.ladder {
@@ -421,14 +422,14 @@ impl Page<'_> {
     }
 
     /// `words`, in the game's pictures when they are a price.
-    fn value(&self, p: &mut ChildBuilder, words: &str, size: f32) {
+    fn value(&self, p: &mut ChildSpawnerCommands, words: &str, size: f32) {
         match priced(words) {
             Some(cost) => price(p, self.icons, cost, size, PAPER),
             None => _ = p.spawn(wrapping()).with_children(|c| text(c, words, size, PAPER, None, Face::Strong)),
         }
     }
 
-    fn article(&self, card: &mut ChildBuilder, category: Category, article: &Article) {
+    fn article(&self, card: &mut ChildSpawnerCommands, category: Category, article: &Article) {
         let vet = article.facts.iter().find(|(label, _)| *label == VETERANCY).map(|(_, rank)| format!(" \u{b7} {rank}"));
         let kind = format!("{} \u{b7} {}{}", article.army.display_name(), article.sort, vet.unwrap_or_default());
         let px = self.size(84.0, 64.0);

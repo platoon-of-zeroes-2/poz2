@@ -141,7 +141,7 @@ pub(crate) fn spawn_snap(commands: &mut Commands, shared: &SharedAssets, foot: V
             Transform::from_translation(foot + out * (0.4 + roll(1) * 1.6) + ahead * roll(2) * 2.0 + Vec3::Y * (2.0 + roll(3) * 2.5))
                 .with_rotation(Quat::from_euler(EulerRot::XYZ, a, a * 2.0, roll(1) * TAU))
                 .with_scale(Vec3::new(0.34, 0.05, 0.22)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             DebrisChunk {
                 vel: out * (0.8 + roll(2) * 1.6) + ahead * 1.4 + Vec3::Y * (1.0 + roll(1) * 2.0),
                 spin: Vec3::new(5.0 + roll(0) * 4.0, 3.0, 6.0 * roll(3)),
@@ -163,7 +163,7 @@ fn spawn_landing(commands: &mut Commands, shared: &SharedAssets, foot: Vec3, pus
             Mesh3d(shared.puff_mesh.clone()),
             MeshMaterial3d(shared.mat_shell_dust.clone()),
             Transform::from_xyz(on.x, height_at(on.x, on.y) + 0.35, on.y).with_scale(Vec3::splat(0.8)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             BillboardParticle::new(k as f32 * 1.7, 0.6),
             CombatVfxParticle {
                 vel: Vec3::new(drift.x, 0.7 + (k % 3) as f32 * 0.2, drift.y),
@@ -194,7 +194,7 @@ pub(crate) fn animate_falling_trees(
         let before = tree.age;
         tree.age += dt;
         if tree.gone(tree.age) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         // Nothing moves while it lies there: leave its transform alone.

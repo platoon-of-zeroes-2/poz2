@@ -2,8 +2,8 @@
 //! and retail `.rgm` shells where they exist.
 
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use poz2_vfs::Vfs;
 
 /// Retail on-map howitzer shell (`aef_artillery_203mm_b4`, 118 vertices, textured): the
@@ -407,7 +407,7 @@ mod tests {
     /// part, every vertex coloured and every normal pointing outward.
     #[test]
     fn bug481_heavy_shell_is_a_smooth_brass_and_olive_round() {
-        use bevy::render::mesh::VertexAttributeValues as V;
+        use bevy::mesh::VertexAttributeValues as V;
         let len = DRAWN_HEAVY_SHELL_LEN_M;
         let mesh = build_munition_meshes(None).heavy_shell;
         let tris = mesh.indices().unwrap().len() / 3;
@@ -469,7 +469,7 @@ mod tests {
             (&built.heavy_shell, DRAWN_HEAVY_SHELL_LEN_M),
             (&built.mortar_shell, DRAWN_MORTAR_SHELL_LEN_M),
         ] {
-            let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
                 panic!("positions");
             };
             let (zmin, zmax) = p.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v[2]), b.max(v[2])));

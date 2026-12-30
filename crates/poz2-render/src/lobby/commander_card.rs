@@ -1,6 +1,7 @@
 //! Hovering a commander in the lobby shows the in-match commander card (BUG-294).
 
 use super::*;
+use crate::ui_button::Interaction;
 use crate::gui::{CommanderCardHost, CommanderCardParts};
 
 /// Above every lobby sheet, under the loading screen.
@@ -16,11 +17,11 @@ pub(super) fn spawn_lobby_commander_card(commands: &mut Commands) {
         .spawn((
             crate::gui::commander_card_node(),
             BackgroundColor(crate::gui::COMMANDER_CARD_BG),
-            BorderColor(crate::gui::COMMANDER_CARD_EDGE),
+            BorderColor::all(crate::gui::COMMANDER_CARD_EDGE),
             ZIndex(LOBBY_COMMANDER_CARD_Z),
             GlobalZIndex(LOBBY_COMMANDER_CARD_Z),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             LobbyCommanderCard,
             Chrome::Plate(Plate::Tooltip),
         ))
@@ -68,7 +69,7 @@ pub fn sync_lobby_commander_card(
     mut parts: CommanderCardParts,
     mut shown: Local<Option<(u32, String)>>,
 ) {
-    let Ok(mut card) = card_q.get_single_mut() else { return };
+    let Ok(mut card) = card_q.single_mut() else { return };
     let hovered = (lobby.open && lobby.loadout_context.is_none() && !loadout_drag::drag_open(&lobby))
         .then(|| {
             hover_q
@@ -93,7 +94,7 @@ pub fn sync_lobby_commander_card(
         return;
     };
     let low = windows
-        .get_single()
+        .single()
         .ok()
         .and_then(|w| w.cursor_position().map(|c| c.y > w.height() * 0.5))
         .unwrap_or(true);

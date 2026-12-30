@@ -18,9 +18,9 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::window::PrimaryWindow;
+use bevy::window::{CursorOptions, PrimaryWindow};
 use poz2_art::rgt::RgtTexture;
 use poz2_vfs::{Vfs, normalize_vfs_path};
 
@@ -880,10 +880,10 @@ fn draw_retail_cursor(
     bank: Option<Res<RetailCursorBank>>,
     state: Res<RetailCursorState>,
     capture: Option<Res<crate::CaptureSuiteState>>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut cursor_q: Query<(Entity, &mut Node, &mut ImageNode, &mut Visibility), With<RetailCursorImage>>,
 ) {
-    let Ok(mut window) = windows.get_single_mut() else {
+    let Ok((window, mut options)) = windows.single_mut() else {
         return;
     };
     let position = window.cursor_position();
@@ -897,10 +897,10 @@ fn draw_retail_cursor(
         _ => None,
     };
     let want_os_visible = draw.is_none();
-    if window.cursor_options.visible != want_os_visible {
-        window.cursor_options.visible = want_os_visible;
+    if options.visible != want_os_visible {
+        options.visible = want_os_visible;
     }
-    let existing = cursor_q.get_single_mut().ok();
+    let existing = cursor_q.single_mut().ok();
     let Some((pos, anim)) = draw else {
         if let Some((_, _, _, mut vis)) = existing {
             vis.set_if_neq(Visibility::Hidden);
@@ -947,7 +947,7 @@ fn draw_retail_cursor(
                 },
                 GlobalZIndex(CURSOR_Z),
                 ZIndex(CURSOR_Z),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 Visibility::Visible,
                 RetailCursorImage,
             ));

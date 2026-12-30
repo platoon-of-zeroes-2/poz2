@@ -306,7 +306,7 @@ fn spawn_column(mut commands: Commands) {
             },
             ZIndex(209),
             GlobalZIndex(209),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ))
         .with_children(|column| {
             let lines = [ColumnLine::Toast, ColumnLine::Banner].into_iter();
@@ -314,9 +314,9 @@ fn spawn_column(mut commands: Commands) {
                 column.spawn((
                     line,
                     Text::new(""),
-                    TextFont { font_size: if line == ColumnLine::Banner { 20.0 } else { 14.0 }, ..default() },
+                    TextFont { font_size: FontSize::Px(if line == ColumnLine::Banner { 20.0 } else { 14.0 }), ..default() },
                     TextColor(MODS_IVORY),
-                    TextLayout::new_with_justify(JustifyText::Center),
+                    TextLayout::justify(Justify::Center),
                     Node {
                         max_width: Val::Px(620.0),
                         padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
@@ -324,7 +324,7 @@ fn spawn_column(mut commands: Commands) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.05, 0.07, 0.10, 0.88)),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
         });
@@ -685,6 +685,6 @@ mod tests {
         app.world_mut().resource_mut::<LobbyState>().open = true;
         app.update();
         let mut column = app.world_mut().query_filtered::<&Node, With<ModColumn>>();
-        assert_eq!(column.single(app.world()).display, Display::None);
+        assert_eq!(column.single(app.world()).unwrap().display, Display::None);
     }
 }

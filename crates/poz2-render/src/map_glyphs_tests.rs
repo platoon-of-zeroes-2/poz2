@@ -201,7 +201,7 @@ fn a_squad_wears_its_own_retail_symbol() {
 
 #[test]
 fn thin_art_is_drawn_bolder_and_solid_art_as_it_is() {
-    let of = |thin| SymbolArt::of(36, 36, &art(thin).data).expect("art");
+    let of = |thin| SymbolArt::of(36, 36, crate::engine_helpers::pixels(&art(thin))).expect("art");
     let row = |a: &SymbolArt| (0..36).filter(|x| a.ink[17 * 36 + x] > 0.9).count();
     assert_eq!(row(&of(true)), 3, "one texel to either side");
     assert_eq!(row(&of(false)), 10);

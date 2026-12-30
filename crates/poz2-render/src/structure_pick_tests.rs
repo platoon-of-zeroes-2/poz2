@@ -73,7 +73,7 @@ fn desk(w: SimWorld, yaw: f32, far: f32) -> App {
     app.world_mut().resource_mut::<SimResource>().fog_pov = FogPov::ObserverAll;
     let world = app.world_mut();
     let mut camera = world.query::<(&mut Transform, &mut crate::camera::RtsCamera)>();
-    let (mut at, mut rts) = camera.single_mut(world);
+    let (mut at, mut rts) = camera.single_mut(world).unwrap();
     (rts.yaw, rts.pitch, rts.distance) = (yaw, 0.8, far);
     *at = rts.compute_transform();
     app.update();
@@ -82,13 +82,13 @@ fn desk(w: SimWorld, yaw: f32, far: f32) -> App {
 
 fn on_screen(app: &mut App, at: Vec3) -> Vec2 {
     let world = app.world_mut();
-    let (camera, tf) = world.query::<(&Camera, &GlobalTransform)>().single(world);
+    let (camera, tf) = world.query::<(&Camera, &GlobalTransform)>().single(world).unwrap();
     camera.world_to_viewport(tf, at).expect("in view")
 }
 
 fn point(app: &mut App, at: Vec2) {
     let world = app.world_mut();
-    world.query_filtered::<&mut Window, With<PrimaryWindow>>().single_mut(world).set_cursor_position(Some(at));
+    world.query_filtered::<&mut Window, With<PrimaryWindow>>().single_mut(world).unwrap().set_cursor_position(Some(at));
 }
 
 /// Down at `from`, up at `to`.
@@ -138,9 +138,9 @@ fn a_click_on_the_roof_of_a_bunker_is_not_the_wire_behind_it() {
             let ground = w.clone();
             let mut app = desk(w, yaw, 40.0);
             // The far edge of the roof.
-            let view = app.world_mut().query_filtered::<&Transform, With<Camera>>().single(app.world()).forward().with_y(0.0);
+            let view = app.world_mut().query_filtered::<&Transform, With<Camera>>().single(app.world()).unwrap().forward().with_y(0.0);
             let roof = |f: f32| hull.middle().with_y(1.5) + view.normalize() * f;
-            let eye = app.world_mut().query_filtered::<&Transform, With<Camera>>().single(app.world()).translation;
+            let eye = app.world_mut().query_filtered::<&Transform, With<Camera>>().single(app.world()).unwrap().translation;
             for at in [roof(0.0), roof(1.5), roof(2.4)] {
                 let behind = eye + (at - eye) * (eye.y / (eye.y - at.y));
                 let by_ground = input::own_defense_at(&ground, 0, behind.x, behind.z).map(|d| StructureId::Defense(d.id));

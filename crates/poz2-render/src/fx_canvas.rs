@@ -8,12 +8,12 @@
 //! of what lies behind is hidden. Pure light vanishes against snow; fire with some cover does not.
 
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::pbr::{NotShadowCaster, NotShadowReceiver};
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::render::view::NoFrustumCulling;
+use bevy::camera::visibility::NoFrustumCulling;
 
 use crate::graphics_presets::GraphicsQuality;
 use crate::units::{FxSheetLayout, detect_fx_sheet_layout, fx_sprite_coverage};
@@ -395,7 +395,7 @@ impl Plugin for FxCanvasPlugin {
             .add_systems(First, begin_canvas)
             .add_systems(
                 PostUpdate,
-                (show_canvas, show_canvas_lights).before(bevy::transform::TransformSystem::TransformPropagate),
+                (show_canvas, show_canvas_lights).before(bevy::transform::TransformSystems::Propagate),
             );
     }
 }
@@ -453,7 +453,7 @@ fn set_up_canvas(
     }
     for _ in 0..lights_shown(GraphicsQuality::High) {
         commands.spawn((
-            PointLight { intensity: 0.0, shadows_enabled: false, ..default() },
+            PointLight { intensity: 0.0, shadow_maps_enabled: false, ..default() },
             Visibility::Hidden,
             CanvasLight::default(),
         ));
@@ -462,7 +462,7 @@ fn set_up_canvas(
 
 fn begin_canvas(mut canvas: ResMut<FxCanvas>, cameras: Query<&Transform, With<RtsCamera>>) {
     canvas.wipe();
-    if let Ok(camera) = cameras.get_single() {
+    if let Ok(camera) = cameras.single() {
         canvas.eye = camera.translation;
     }
 }
@@ -479,7 +479,7 @@ fn show_canvas(
             shown.set_if_neq(Visibility::Hidden);
             continue;
         }
-        let Some(mesh) = meshes.get_mut(&mesh.0) else { continue };
+        let Some(mut mesh) = meshes.get_mut(&mesh.0) else { continue };
         // Far ones first, and the whole of it sorted among smoke and dust by where it is.
         batch.quads.sort_by(|a, b| b.0.total_cmp(&a.0));
         let n = batch.pos.len() as f32;
@@ -508,7 +508,7 @@ pub(crate) fn show_canvas_lights(
     mut slots: Query<(&mut CanvasLight, &mut PointLight, &mut Transform, &mut Visibility)>,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.1);
-    let focus = cameras.get_single().map_or(canvas.eye, |c| c.focus);
+    let focus = cameras.single().map_or(canvas.eye, |c| c.focus);
     let lit: Vec<u64> = slots.iter().filter_map(|(s, ..)| s.key).collect();
     let mut wanted = pick_lights(&canvas.lights, &lit, focus, battle_fx::quality_of(options.as_deref()));
     for (mut slot, ..) in &mut slots {

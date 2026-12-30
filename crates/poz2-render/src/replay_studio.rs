@@ -25,13 +25,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::ice_surface::SurfaceHeight;
 use bevy::ecs::system::SystemParam;
 use bevy::gizmos::config::GizmoConfigStore;
-use bevy::input::InputSystem;
+use bevy::input::InputSystems;
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
-use bevy::render::view::VisibilitySystems;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::tasks::AsyncComputeTaskPool;
-use bevy::ui::{FocusPolicy, RelativeCursorPosition, UiSystem};
+use bevy::ui::{FocusPolicy, RelativeCursorPosition, UiSystems};
 use poz2_replay::highlights::{Highlight, HighlightKind, HighlightScan, next_after, prev_before};
 use poz2_sim::SimWorld;
 
@@ -45,6 +45,7 @@ use crate::lobby::{LobbyState, ReplayPlaybackState};
 use crate::minimap::aim_camera_at_ground;
 use crate::observer_hud::{CHIP_Z, ObserverHud, ViewerMode, control_observer_hud, in_match, set_text, show, spawn_line};
 use crate::postgame::{clip_chars, mmss_from_tick};
+use crate::ui_button::{Button, Interaction};
 use crate::{ReplaySnapshotCache, SimResource};
 
 /// As wide as the replay bar above it.
@@ -558,9 +559,9 @@ impl StudioCapture {
 /// Take a picture of this frame and hand it to `save` away from the frame's own thread.
 fn shoot(commands: &mut Commands, save: impl FnOnce(Image) + Send + Sync + 'static) {
     let mut save = Some(save);
-    commands.spawn(Screenshot::primary_window()).observe(move |mut shot: Trigger<ScreenshotCaptured>| {
+    commands.spawn(Screenshot::primary_window()).observe(move |mut shot: On<ScreenshotCaptured>| {
         if let Some(save) = save.take() {
-            let image = std::mem::take(&mut shot.event_mut().0);
+            let image = std::mem::take(&mut shot.event_mut().image);
             AsyncComputeTaskPool::get_or_init(Default::default).spawn(async move { save(image) }).detach();
         }
     });
@@ -655,7 +656,7 @@ struct UiRoots<'w, 's> {
     nodes: Query<
         'w,
         's,
-        (Entity, &'static mut Visibility, Has<Parent>, Has<TargetCamera>, Has<StudioPanel>, Has<StudioMessage>),
+        (Entity, &'static mut Visibility, Has<ChildOf>, Has<UiTargetCamera>, Has<StudioPanel>, Has<StudioMessage>),
         With<Node>,
     >,
 }
@@ -912,7 +913,7 @@ fn run_studio(
         studio.go_to(replay, pip.0);
     }
     let held = track.iter().find(|(i, _)| **i == Interaction::Pressed);
-    let Some(at) = held.and_then(|(_, cursor)| cursor.normalized) else {
+    let Some(at) = held.and_then(|(_, cursor)| crate::engine_helpers::cursor_share(cursor)) else {
         studio.dragged_to = None;
         return;
     };
@@ -934,8 +935,8 @@ fn drive_camera(
     time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut motion: EventReader<MouseMotion>,
-    mut wheel: EventReader<MouseWheel>,
+    mut motion: MessageReader<MouseMotion>,
+    mut wheel: MessageReader<MouseWheel>,
     hud: Res<ObserverHud>,
     front: InFront,
     ctrl: Res<PlayerControlState>,
@@ -945,7 +946,7 @@ fn drive_camera(
 ) {
     let moved: Vec2 = motion.read().map(|m| m.delta).sum();
     let notches: f32 = wheel.read().map(|w| w.y).sum();
-    let Ok((mut cam, mut transform)) = camera.get_single_mut() else { return };
+    let Ok((mut cam, mut transform)) = camera.single_mut() else { return };
     let studio = &mut *studio;
     // Asked again here: nothing between the buttons and the camera may slip through.
     let on = studio.free_cam_on && hud.mode.sees_everything() && front.in_match();
@@ -1142,10 +1143,10 @@ fn spawn_studio(mut commands: Commands) {
                                 padding: UiRect::horizontal(Val::Px(6.0)),
                                 align_items: AlignItems::Center,
                                 display: Display::None,
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
                                 ..default()
                             },
                             BackgroundColor(BUTTON_BG),
-                            BorderRadius::all(Val::Px(3.0)),
                         ))
                         .with_children(|badge| spawn_line(badge, StudioText::Verdict, 11.0, TEXT, None));
                     });
@@ -1192,7 +1193,7 @@ fn spawn_studio(mut commands: Commands) {
                             ..default()
                         },
                         BackgroundColor(BUTTON_BG),
-                        BorderColor(BUTTON_EDGE),
+                        BorderColor::all(BUTTON_EDGE),
                     ))
                     .with_children(|b| spawn_line(b, StudioText::Button(button), 11.0, TEXT, None));
                 }
@@ -1274,7 +1275,7 @@ fn paint_studio(
     studio: Res<ReplayStudio>,
     capture: Res<StudioCapture>,
     replay: Option<Res<ReplayPlaybackState>>,
-    bar: Query<(&Node, &ComputedNode, &GlobalTransform), With<ReplayControlsBar>>,
+    bar: Query<(&Node, &ComputedNode, &UiGlobalTransform), With<ReplayControlsBar>>,
     mut nodes: PanelNodes,
     track: Query<Entity, With<StudioTrack>>,
     pips: Query<(Entity, &Pip, &Interaction)>,
@@ -1285,7 +1286,7 @@ fn paint_studio(
     let mut top = PANEL_TOP;
     if let Some((_, size, at)) = bar.iter().find(|(node, ..)| replay.is_some() && node.display != Display::None) {
         let k = size.inverse_scale_factor();
-        let bottom = (at.translation().y + size.size().y * 0.5) * k;
+        let bottom = (at.translation.y + size.size().y * 0.5) * k;
         top = top.max(bottom + PANEL_GAP);
     }
     let total = replay.as_ref().map_or(0, |r| r.total_ticks);
@@ -1293,7 +1294,7 @@ fn paint_studio(
     if *drawn != want {
         *drawn = want;
         for (pip, ..) in &pips {
-            commands.entity(pip).despawn_recursive();
+            commands.entity(pip).despawn();
         }
         for track in &track {
             commands.entity(track).with_children(|track| {
@@ -1400,7 +1401,7 @@ impl Plugin for ReplayStudioPlugin {
             .init_resource::<PutAway>()
             .add_systems(Startup, spawn_studio)
             .add_systems(First, bring_hud_back)
-            .add_systems(PreUpdate, read_studio_keys.after(InputSystem))
+            .add_systems(PreUpdate, read_studio_keys.after(InputSystems))
             .add_systems(
                 Update,
                 (
@@ -1417,7 +1418,7 @@ impl Plugin for ReplayStudioPlugin {
                 PostUpdate,
                 (take_captures, put_hud_away)
                     .chain()
-                    .after(UiSystem::Prepare)
+                    .after(UiSystems::Prepare)
                     .before(VisibilitySystems::VisibilityPropagate),
             );
     }
@@ -1426,6 +1427,7 @@ impl Plugin for ReplayStudioPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, spawn_screen, ui_app, with};
     use bevy::input::ButtonState;
     use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
@@ -1489,7 +1491,8 @@ mod tests {
     /// The keyboard reports `keys` going down or up.
     fn keyboard(app: &mut App, keys: &[KeyCode], state: ButtonState) {
         for &key_code in keys {
-            app.world_mut().send_event(KeyboardInput {
+            app.world_mut().write_message(KeyboardInput {
+                text: None,
                 key_code,
                 logical_key: Key::Unidentified(NativeKey::Unidentified),
                 state,
@@ -1511,14 +1514,14 @@ mod tests {
     fn click(app: &mut App, at: Vec2) {
         let k = app.world().resource::<UiScale>().0;
         let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
-        let (window, mut shape) = windows.single_mut(app.world_mut());
+        let (window, mut shape) = windows.single_mut(app.world_mut()).unwrap();
         shape.set_cursor_position(Some(at * k));
         for state in [ButtonState::Pressed, ButtonState::Released] {
             // The windowless app has no visibility pass, and the pointer only finds what is seen.
-            for mut seen in app.world_mut().query::<&mut ViewVisibility>().iter_mut(app.world_mut()) {
-                seen.set();
+            for mut seen in app.world_mut().query::<&mut InheritedVisibility>().iter_mut(app.world_mut()) {
+                *seen = InheritedVisibility::VISIBLE;
             }
-            app.world_mut().send_event(MouseButtonInput { button: MouseButton::Left, state, window });
+            app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
             app.update();
         }
     }
@@ -1528,7 +1531,7 @@ mod tests {
     }
 
     fn pose(app: &mut App) -> (Pose, Transform) {
-        let (cam, at) = app.world_mut().query::<(&RtsCamera, &Transform)>().single(app.world());
+        let (cam, at) = app.world_mut().query::<(&RtsCamera, &Transform)>().single(app.world()).unwrap();
         (Pose::of(cam), *at)
     }
 
@@ -1858,8 +1861,8 @@ mod tests {
     #[test]
     fn a_hidden_hud_is_not_drawn() {
         let mut app = studio_app(1920.0, 1080.0, ViewerMode::Replay);
-        app.init_asset::<Mesh>();
-        app.add_plugins((bevy::render::view::VisibilityPlugin, crate::ui_park::UiParkPlugin));
+        app.init_asset::<Mesh>().init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+        app.add_plugins((bevy::camera::visibility::VisibilityPlugin, crate::ui_park::UiParkPlugin));
         app.update();
         let drawn = |app: &App, e: Entity| app.world().get::<InheritedVisibility>(e).unwrap().get();
         let panel = with::<StudioPanel>(&mut app)[0];
@@ -1922,7 +1925,7 @@ mod tests {
     }
 
     fn picture() -> Image {
-        use bevy::render::render_asset::RenderAssetUsages;
+        use bevy::asset::RenderAssetUsages;
         use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
         let size = Extent3d { width: 5, height: 3, depth_or_array_layers: 1 };
         let format = TextureFormat::Rgba8UnormSrgb;
@@ -1933,7 +1936,7 @@ mod tests {
     fn develop(app: &mut App) -> usize {
         let shots = with::<Screenshot>(app);
         for shot in &shots {
-            app.world_mut().trigger_targets(ScreenshotCaptured(picture()), *shot);
+            app.world_mut().trigger(ScreenshotCaptured { entity: *shot, image: picture() });
             app.world_mut().despawn(*shot);
         }
         shots.len()

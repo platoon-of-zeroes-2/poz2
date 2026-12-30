@@ -166,7 +166,7 @@ pub(crate) fn crumble_walls(
         let moved = wall.is_some_and(|w| dug(&w).iter().zip(rubble.dug).any(|(a, b)| (a - b).abs() > 0.03));
         // Sought back to when it stood, or the ground under it was blown away.
         if moved || !world.destroyed_props.contains(&rubble.id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         } else {
             there.insert(rubble.id);
         }
@@ -424,7 +424,7 @@ mod tests {
         frame.run(&mut ecs);
         step(&mut ecs, &[WALL]);
         frame.run(&mut ecs);
-        let y = |ecs: &mut World| ecs.query_filtered::<&Transform, With<WallRubble>>().single(ecs).translation.y;
+        let y = |ecs: &mut World| ecs.query_filtered::<&Transform, With<WallRubble>>().single(ecs).unwrap().translation.y;
         let before = y(&mut ecs);
         // A bowl 1 m deep about the wall.
         let grid = crate::terrain::TerrainMeshGrid { x0: -4.0, z0: -10.0, dx: 1.0, dz: 1.0, verts_x: 21, verts_z: 21 };

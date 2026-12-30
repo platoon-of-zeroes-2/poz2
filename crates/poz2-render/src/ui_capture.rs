@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use crate::engine_helpers::{clip_box, font_px};
 use crate::ice_surface::SurfaceHeight;
 use bevy::input::keyboard::Key;
 use bevy::prelude::*;
@@ -26,6 +27,7 @@ use crate::lobby::{LobbyState, OptionsTab};
 use crate::ui_chrome::{Chrome, ChromePaint, Plate};
 use crate::ui_theme::UiThemeId;
 use crate::postgame::PostgameState;
+use crate::ui_button::Button;
 use crate::{FogPov, RtsCamera, SimResource};
 
 /// One screen of the tour.
@@ -89,10 +91,12 @@ pub enum UiShot {
     OptionsUi,
     /// The encyclopedia beside the teams of a match lobby.
     CustomLobbyBook,
+    /// The title screen over the frontline wallpaper.
+    MainMenu,
 }
 
 impl UiShot {
-    pub const ALL: [UiShot; 47] = [
+    pub const ALL: [UiShot; 48] = [
         UiShot::Lobby,
         UiShot::MatchHud,
         UiShot::PauseMenu,
@@ -140,6 +144,7 @@ impl UiShot {
         UiShot::LoadoutsBulletins,
         UiShot::OptionsUi,
         UiShot::CustomLobbyBook,
+        UiShot::MainMenu,
     ];
 
     /// Whether the pointer should rest on `action`'s tile in this shot.
@@ -201,6 +206,7 @@ impl UiShot {
             UiShot::LoadoutsBulletins => "45_loadouts_bulletins",
             UiShot::OptionsUi => "46_options_ui",
             UiShot::CustomLobbyBook => "47_custom_lobby_encyclopedia",
+            UiShot::MainMenu => "48_main_menu",
         }
     }
 
@@ -243,7 +249,7 @@ impl UiShot {
 
 /// Frames each screen settles for: layout, `Added` chrome, texture upload, camera easing.
 const SETTLE_FRAMES: u32 = 40;
-/// The first screen also waits for shader pipelines and the lobby painting.
+/// The first screen also waits for the lobby painting.
 const FIRST_SETTLE_FRAMES: u32 = 150;
 const SAVE_TIMEOUT_FRAMES: u32 = 600;
 
@@ -318,14 +324,15 @@ pub struct UiStates<'w, 's> {
     shelf: Res<'w, crate::encyclopedia::Shelf>,
     settings: ResMut<'w, crate::lobby::GameOptions>,
     updater: ResMut<'w, crate::updater::Updater>,
+    main_menu: ResMut<'w, crate::main_menu::MainMenu>,
 }
 
 type BoxItems = (
     Entity,
     &'static ComputedNode,
-    &'static GlobalTransform,
+    &'static UiGlobalTransform,
     &'static InheritedVisibility,
-    Option<&'static Parent>,
+    Option<&'static ChildOf>,
     Option<&'static CalculatedClip>,
     Has<Button>,
     Option<&'static ImageNode>,
@@ -338,6 +345,7 @@ type BoxItems = (
 fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
     let lobby = &mut *ui.lobby;
     lobby.open = false;
+    ui.main_menu.shown = false;
     lobby.loadout_open = false;
     lobby.map_modal_open = false;
     lobby.mods_modal_open = false;
@@ -366,6 +374,10 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
 
     match shot {
         UiShot::Lobby => lobby.open = true,
+        UiShot::MainMenu => {
+            lobby.open = true;
+            ui.main_menu.shown = true;
+        }
         UiShot::CustomLobbySmoked | UiShot::CustomLobbyParchment | UiShot::CustomLobbyBook => {
             lobby.open = true;
             crate::lobby::stage_lobby_demo(lobby);
@@ -526,7 +538,7 @@ fn stage_capture(ui: &mut UiStates) {
         squad.capturing_point = Some(id);
     }
     let y = world.surface_at(x, z);
-    if let Ok((mut cam, mut transform)) = ui.camera.get_single_mut() {
+    if let Ok((mut cam, mut transform)) = ui.camera.single_mut() {
         (cam.focus, cam.distance, cam.yaw, cam.pitch) = (Vec3::new(x, y, z), 44.0, 0.0, 0.78);
         *transform = cam.compute_transform();
     }
@@ -550,7 +562,7 @@ fn stage_match(ui: &mut UiStates) {
         world.step();
     }
     let y = world.surface_at(x, z);
-    if let Ok((mut cam, mut transform)) = ui.camera.get_single_mut() {
+    if let Ok((mut cam, mut transform)) = ui.camera.single_mut() {
         (cam.focus, cam.distance, cam.yaw, cam.pitch) = (Vec3::new(x, y, z), 44.0, 0.0, 0.78);
         *transform = cam.compute_transform();
     }
@@ -585,26 +597,27 @@ pub fn run_ui_capture(
     capture: Option<ResMut<UiCapture>>,
     mut ui: UiStates,
     boxes: Query<BoxItems>,
-    tiles: Query<(&GuiAction, &ComputedNode, &GlobalTransform, &InheritedVisibility)>,
+    tiles: Query<(&GuiAction, &ComputedNode, &UiGlobalTransform, &InheritedVisibility)>,
     stack: Res<UiStack>,
     ui_scale: Res<UiScale>,
     images: Res<Assets<Image>>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
-    mut exit: EventWriter<AppExit>,
+    shaders: Res<crate::shaders_ready::ShadersWaiting>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Some(mut capture) = capture else { return };
     let Some(&shot) = capture.shots.get(capture.shot) else {
         // Nothing by that name.
-        exit.send(AppExit::error());
+        exit.write(AppExit::error());
         return;
     };
     // Keep the pointer over the map, away from every button, unless the shot hovers one.
-    if let Ok(mut window) = windows.get_single_mut() {
+    if let Ok(mut window) = windows.single_mut() {
         let rest = Vec2::new(window.width() * 0.5, window.height() * 0.36);
         let hovered = tiles
             .iter()
             .find(|(action, node, _, visible)| shot.hovers(action) && visible.get() && !node.is_empty())
-            .map(|(_, node, transform, _)| transform.translation().truncate() * node.inverse_scale_factor() * ui_scale.0);
+            .map(|(_, node, transform, _)| transform.translation * node.inverse_scale_factor() * ui_scale.0);
         window.set_cursor_position(Some(hovered.unwrap_or(rest)));
     }
     if capture.frames == 0 {
@@ -643,12 +656,12 @@ pub fn run_ui_capture(
         capture.frames = 0;
         capture.shot += 1;
         if capture.shot == capture.shots.len() {
-            exit.send(if capture.failed { AppExit::error() } else { AppExit::Success });
+            exit.write(if capture.failed { AppExit::error() } else { AppExit::Success });
         }
         return;
     }
     let settle = if capture.shot == 0 { FIRST_SETTLE_FRAMES } else { SETTLE_FRAMES };
-    if capture.frames < settle {
+    if capture.frames < settle || (shaders.count() > 0 && capture.frames < settle + crate::CAPTURE_SHADER_FRAMES) {
         return;
     }
     capture.frames = 0;
@@ -662,8 +675,8 @@ pub fn run_ui_capture(
     let path = capture.out_dir.join(format!("{}.png", shot.name()));
     let state = Arc::new(AtomicU8::new(SAVING));
     capture.saving = Some(Arc::clone(&state));
-    commands.spawn(Screenshot::primary_window()).observe(move |shot: Trigger<ScreenshotCaptured>| {
-        let saved = crate::write_screenshot_png(&shot.event().0, &path);
+    commands.spawn(Screenshot::primary_window()).observe(move |shot: On<ScreenshotCaptured>| {
+        let saved = crate::write_screenshot_png(&shot.image, &path);
         if let Err(err) = &saved {
             eprintln!("Could not write {}: {err}", path.display());
         }
@@ -684,16 +697,16 @@ fn layout_records(boxes: &Query<BoxItems>, stack: &UiStack, images: &Assets<Imag
         if !visible.get() || size.min_element() <= 0.0 {
             continue;
         }
-        let center = transform.translation().truncate() * k;
+        let center = transform.translation * k;
         let (min, max) = (center - size / 2.0, center + size / 2.0);
         let border = node.border();
-        let (fill, edge) = chrome.map_or((colors.0.0, colors.1.0), |(_, paint)| (paint.fill, paint.edge));
+        let (fill, edge) = chrome.map_or((colors.0.0, colors.1.top), |(_, paint)| (paint.fill, paint.edge));
         out.push(BoxRecord {
-            id: id.index(),
-            parent: parent.map(|p| p.get().index()),
+            id: id.index_u32(),
+            parent: parent.map(|p| p.parent().index_u32()),
             z,
             rect: [min.x, min.y, max.x, max.y],
-            clip: clip.map(|c| [c.clip.min.x * k, c.clip.min.y * k, c.clip.max.x * k, c.clip.max.y * k]),
+            clip: clip.map(clip_box).map(|cut| [cut.min.x * k, cut.min.y * k, cut.max.x * k, cut.max.y * k]),
             button,
             image: image.is_some() && chrome.is_none(),
             sprite: image.filter(|node| chrome.is_none() && !matches!(node.image_mode, NodeImageMode::Sliced(_))).and_then(|node| {
@@ -703,9 +716,9 @@ fn layout_records(boxes: &Query<BoxItems>, stack: &UiStack, images: &Assets<Imag
             plate: chrome.and_then(|(_, paint)| paint.plate).map(|p: Plate| format!("{p:?}")),
             fill: rgba(fill),
             edge: rgba(edge),
-            border: [border.left * k, border.top * k, border.right * k, border.bottom * k],
+            border: [border.min_inset.x * k, border.min_inset.y * k, border.max_inset.x * k, border.max_inset.y * k],
             text: text.map(|(t, _, _)| t.0.clone()),
-            font: text.map(|(_, f, _)| f.font_size),
+            font: text.map(|(_, f, _)| font_px(f)),
             text_size: text.map(|(_, _, l)| [l.size.x * k, l.size.y * k]),
         });
     }

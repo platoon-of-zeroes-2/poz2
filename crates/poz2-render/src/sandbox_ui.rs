@@ -24,6 +24,7 @@ use crate::lobby::{LobbyState, NetMode};
 use crate::observer_hud::{in_match, set_text, spawn_line};
 use crate::postgame::clip_chars;
 use crate::ui_chrome::{Chrome, Plate};
+use crate::ui_button::{Button, Interaction};
 use crate::{FogPov, ReplayRecorder, SimResource};
 
 /// Units listed at a time where the screen has the height; at least [`FEWEST_ROWS`].
@@ -263,7 +264,7 @@ fn reading_target(sim: &SimResource, ctrl: &PlayerControlState, attacker: SquadI
 
 /// Typing in the search field. It runs before anything reads the keyboard and leaves no key
 /// behind, so a name typed here is never a hotkey.
-pub(crate) fn type_search(mut ui: ResMut<SandboxUi>, mut keys: ResMut<ButtonInput<KeyCode>>, mut typed: EventReader<KeyboardInput>) {
+pub(crate) fn type_search(mut ui: ResMut<SandboxUi>, mut keys: ResMut<ButtonInput<KeyCode>>, mut typed: MessageReader<KeyboardInput>) {
     if !ui.typing {
         typed.clear();
         // Escape puts the armed unit down before it means anything else.
@@ -299,14 +300,14 @@ fn use_sandbox(
     lobby: Option<Res<LobbyState>>,
     pause: Option<Res<PauseMenuState>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut wheel: EventReader<MouseWheel>,
+    mut wheel: MessageReader<MouseWheel>,
     cameras: Query<&RtsCamera>,
     panels: Query<&Interaction, With<SandboxPanel>>,
     tools: Query<(&Tool, &Interaction)>,
     pressed: Query<(&Tool, &Interaction), Changed<Interaction>>,
     mut ui: ResMut<SandboxUi>,
     mut ctrl: ResMut<PlayerControlState>,
-    mut sfx: EventWriter<crate::audio::GameSfx>,
+    mut sfx: MessageWriter<crate::audio::GameSfx>,
 ) {
     let notches: f32 = wheel.read().map(|w| w.y).sum();
     let playing = in_match(lobby.as_deref()) && !pause.is_some_and(|p| p.open) && ctrl.human_playing_team0;
@@ -336,8 +337,8 @@ fn use_sandbox(
     }
     let clicks: Vec<Tool> = pressed.iter().filter(|(_, i)| **i == Interaction::Pressed).map(|(t, _)| *t).collect();
     for tool in clicks {
-        sfx.send(crate::audio::GameSfx::UiClick);
-        press_tool(&mut ui, &sim, &ctrl, cameras.get_single().ok(), tool);
+        sfx.write(crate::audio::GameSfx::UiClick);
+        press_tool(&mut ui, &sim, &ctrl, cameras.single().ok(), tool);
     }
 
     // A build order or an ability in hand takes the cursor back.
@@ -617,7 +618,7 @@ fn fit_list(
     mut ui: ResMut<SandboxUi>,
     mut lists: Query<&mut Node, With<UnitList>>,
 ) {
-    let (Ok(window), Some(scale)) = (windows.get_single(), scale) else { return };
+    let (Ok(window), Some(scale)) = (windows.single(), scale) else { return };
     let (rows, short) = rows_on(window.size() / scale.0.max(0.01));
     if ui.short != short {
         ui.short = short;
@@ -720,7 +721,7 @@ fn paint_sandbox(
 
 // ---- the panel ---------------------------------------------------------------------------
 
-fn button(parent: &mut ChildBuilder<'_>, tool: Tool, grow: f32, plate: Option<Plate>) {
+fn button(parent: &mut ChildSpawnerCommands<'_>, tool: Tool, grow: f32, plate: Option<Plate>) {
     let left = matches!(tool, Tool::Unit(_) | Tool::Search);
     let mut spawned = parent.spawn((
         Button,
@@ -735,7 +736,7 @@ fn button(parent: &mut ChildBuilder<'_>, tool: Tool, grow: f32, plate: Option<Pl
             ..default()
         },
         BackgroundColor(BUTTON),
-        BorderColor(EDGE),
+        BorderColor::all(EDGE),
     ));
     if let Some(plate) = plate {
         spawned.insert(Chrome::Plate(plate));
@@ -743,7 +744,7 @@ fn button(parent: &mut ChildBuilder<'_>, tool: Tool, grow: f32, plate: Option<Pl
     spawned.with_children(|b| spawn_line(b, ToolText(tool), if left { 11.5 } else { 11.0 }, TEXT, None));
 }
 
-fn row(parent: &mut ChildBuilder<'_>, tools: impl IntoIterator<Item = Tool>) {
+fn row(parent: &mut ChildSpawnerCommands<'_>, tools: impl IntoIterator<Item = Tool>) {
     let node = Node { column_gap: Val::Px(3.0), flex_shrink: 0.0, ..default() };
     parent.spawn((node, FocusPolicy::Pass)).with_children(|line| {
         for tool in tools {
@@ -752,12 +753,12 @@ fn row(parent: &mut ChildBuilder<'_>, tools: impl IntoIterator<Item = Tool>) {
     });
 }
 
-fn heading(parent: &mut ChildBuilder<'_>, text: &str) {
+fn heading(parent: &mut ChildSpawnerCommands<'_>, text: &str) {
     parent.spawn((
         Text::new(text),
-        TextFont { font_size: 11.0, ..default() },
+        TextFont { font_size: FontSize::Px(11.0), ..default() },
         TextColor(GOLD),
-        TextLayout::new_with_no_wrap(),
+        TextLayout::no_wrap(),
         FocusPolicy::Pass,
     ));
 }
@@ -778,12 +779,12 @@ fn frame(node: Node) -> impl Bundle {
             ..node
         },
         BackgroundColor(PANEL_BG),
-        BorderColor(EDGE),
+        BorderColor::all(EDGE),
         Chrome::Plate(Plate::Panel),
     )
 }
 
-fn spawn_unit_part(part: &mut ChildBuilder<'_>) {
+fn spawn_unit_part(part: &mut ChildSpawnerCommands<'_>) {
     let title = (ShortOnly(false), stack(), FocusPolicy::Pass);
     part.spawn(title).with_children(|title| heading(title, "FIELD A UNIT"));
     button(part, Tool::Search, 0.0, Some(Plate::Well));
@@ -807,7 +808,7 @@ fn spawn_unit_part(part: &mut ChildBuilder<'_>) {
     spawn_line(part, SandboxNote, 11.0, DIM, None);
 }
 
-fn spawn_tool_part(part: &mut ChildBuilder<'_>) {
+fn spawn_tool_part(part: &mut ChildSpawnerCommands<'_>) {
     heading(part, "SELECTED SQUADS");
     row(part, (0..=SANDBOX_MAX_VET).map(Tool::Vet));
     row(part, [Tool::Heal, Tool::Delete]);
@@ -870,9 +871,9 @@ fn spawn_sandbox(mut commands: Commands) {
             panel.spawn((node, FocusPolicy::Pass)).with_children(|row| {
                 row.spawn((
                     Text::new(label),
-                    TextFont { font_size: 11.0, ..default() },
+                    TextFont { font_size: FontSize::Px(11.0), ..default() },
                     TextColor(DIM),
-                    TextLayout::new_with_no_wrap(),
+                    TextLayout::no_wrap(),
                     Node { width: Val::Px(88.0), flex_shrink: 0.0, ..default() },
                     FocusPolicy::Pass,
                 ));
@@ -888,7 +889,7 @@ impl Plugin for SandboxUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SandboxUi>()
             .add_systems(Startup, spawn_sandbox)
-            .add_systems(PreUpdate, type_search.after(bevy::input::InputSystem))
+            .add_systems(PreUpdate, type_search.after(bevy::input::InputSystems))
             .add_systems(
                 Update,
                 (
@@ -912,6 +913,7 @@ mod tests {
     use crate::gui::m31_lane_c_hud_tests::sim_resource;
     use crate::hud_scale::{HudScale, MinimapSize, ui_scale_for};
     use crate::lobby::GameOptions;
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, spawn_screen, ui_app, with};
     use poz2_sim::SquadRole;
 
@@ -931,9 +933,9 @@ mod tests {
             .init_resource::<PlayerControlState>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .add_event::<crate::audio::GameSfx>()
-            .add_event::<MouseWheel>()
-            .add_event::<KeyboardInput>()
+            .add_message::<crate::audio::GameSfx>()
+            .add_message::<MouseWheel>()
+            .add_message::<KeyboardInput>()
             .insert_resource(sim)
             .add_systems(Update, (type_search, use_sandbox, apply_sandbox, paint_sandbox).chain());
         app.world_mut().resource_mut::<PlayerControlState>().human_playing_team0 = true;
@@ -981,7 +983,8 @@ mod tests {
 
     fn typed(app: &mut App, code: KeyCode, key: Key) {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(code);
-        app.world_mut().send_event(KeyboardInput {
+        app.world_mut().write_message(KeyboardInput {
+            text: None,
             key_code: code,
             logical_key: key,
             state: ButtonState::Pressed,
@@ -1263,7 +1266,7 @@ mod tests {
             }
             for text in with::<ToolText>(&mut app) {
                 let Some(caption) = rect_of(app.world(), text) else { continue };
-                let around = app.world().get::<Parent>(text).unwrap().get();
+                let around = app.world().get::<ChildOf>(text).unwrap().parent();
                 let around = rect_of(app.world(), around).unwrap();
                 let fits = caption.min.x >= around.min.x && caption.max.x <= around.max.x;
                 assert!(fits, "{at}: {:?} {caption:?} in {around:?}", app.world().get::<Text>(text).unwrap().0);

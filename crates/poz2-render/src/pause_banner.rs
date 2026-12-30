@@ -14,6 +14,7 @@ use crate::keybinds::{KeyAction, KeybindConfig};
 use crate::lobby::widgets::{button, text};
 use crate::lobby::{LobbyState, ReplayPlaybackState};
 use crate::ui_chrome::NoChrome;
+use crate::ui_button::Interaction;
 use crate::{PauseMenuState, SimResource};
 
 /// Over the HUD, under the Esc menu (215).
@@ -59,7 +60,7 @@ pub(crate) fn spawn_pause_banner(mut commands: Commands) {
             },
             // The field to its left and right takes clicks as ever.
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             ZIndex(BANNER_Z),
             GlobalZIndex(BANNER_Z),
         ))
@@ -75,7 +76,7 @@ pub(crate) fn spawn_pause_banner(mut commands: Commands) {
                 },
                 NoChrome,
                 BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.90)),
-                BorderColor(GOLD),
+                BorderColor::all(GOLD),
                 FocusPolicy::Block,
             ))
             .with_children(|panel| {
@@ -140,6 +141,7 @@ pub(crate) fn sync_pause_banner(
 
 #[cfg(test)]
 mod tests {
+    use crate::ui_button::Interaction;
     use super::*;
 
     #[test]
@@ -166,7 +168,7 @@ mod tests {
         app.update();
         let shown = |app: &mut App| {
             let mut banner = app.world_mut().query_filtered::<&Node, With<PauseBanner>>();
-            banner.single(app.world()).display == Display::Flex
+            banner.single(app.world()).unwrap().display == Display::Flex
         };
         assert!(shown(&mut app));
         app.world_mut().resource_mut::<MatchSync>().line_lost(None, crate::desync_recovery::Part::Guest);
@@ -174,7 +176,7 @@ mod tests {
         assert!(!shown(&mut app), "the window of the broken line covers it");
         *app.world_mut().resource_mut::<MatchSync>() = MatchSync::default();
         let mut button = app.world_mut().query_filtered::<Entity, With<ResumeButton>>();
-        let button = button.single(app.world());
+        let button = button.single(app.world()).unwrap();
         app.world_mut().entity_mut(button).insert(Interaction::Pressed);
         app.update();
         app.update();

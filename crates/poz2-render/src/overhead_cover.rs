@@ -23,7 +23,7 @@ pub(crate) const COVER_SHIELD_PX: f32 = 15.0;
 pub(crate) const COVER_SHIELD_AT: Vec2 = Vec2::new(-19.0, 0.0);
 
 /// Hang a hidden cover shield on the banner shield `parent` is building.
-pub(crate) fn spawn_overhead_cover(parent: &mut ChildBuilder, squad_id: SquadId) {
+pub(crate) fn spawn_overhead_cover(parent: &mut ChildSpawnerCommands, squad_id: SquadId) {
     parent
         .spawn((
             ImageNode::default(),
@@ -36,7 +36,7 @@ pub(crate) fn spawn_overhead_cover(parent: &mut ChildBuilder, squad_id: SquadId)
                 display: Display::None,
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             OverheadCoverShield { squad_id },
         ))
         .with_children(|badge| accessibility::spawn_cover_mark(badge, squad_id));
@@ -51,7 +51,7 @@ pub(crate) fn sync_overhead_cover(
     cameras: Query<&GlobalTransform, With<RtsCamera>>,
     mut badges: Query<(&OverheadCoverShield, &mut Node, &mut ImageNode)>,
 ) {
-    let eye = cameras.get_single().ok().map(GlobalTransform::translation);
+    let eye = cameras.single().ok().map(GlobalTransform::translation);
     for (badge, mut node, mut image) in &mut badges {
         let shown = sim.world.squads.get(&badge.squad_id).and_then(|sq| {
             let shield = gui::squad_cover_shield(sq)?;

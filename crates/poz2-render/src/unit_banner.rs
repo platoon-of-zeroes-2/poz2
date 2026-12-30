@@ -62,7 +62,7 @@ pub(crate) fn glow_pulse(secs: f32) -> f32 {
 }
 
 /// The `!`, above the shield. Drawn from a disc and a letter, so it is sharp at any UI scale.
-pub(crate) fn spawn_retreat_mark(root: &mut ChildBuilder, id: SquadId) {
+pub(crate) fn spawn_retreat_mark(root: &mut ChildSpawnerCommands, id: SquadId) {
     root.spawn((
         RetreatMark { squad_id: id },
         Node {
@@ -71,24 +71,24 @@ pub(crate) fn spawn_retreat_mark(root: &mut ChildBuilder, id: SquadId) {
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             display: Display::None,
+            border_radius: BorderRadius::MAX,
             ..default()
         },
         BackgroundColor(RETREAT_RED),
-        BorderRadius::MAX,
         crate::ui_chrome::NoChrome,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_child((
         Text::new("!"),
-        TextFont { font_size: 11.0, ..default() },
+        TextFont { font_size: FontSize::Px(11.0), ..default() },
         TextColor(Color::WHITE),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
 /// The glow: copies of the shield behind it, each a little larger and fainter than the last.
 /// They come first in the shield's node, so everything else is drawn over them.
-pub(crate) fn spawn_retreat_glow(shield: &mut ChildBuilder, id: SquadId, art: &Handle<Image>) {
+pub(crate) fn spawn_retreat_glow(shield: &mut ChildSpawnerCommands, id: SquadId, art: &Handle<Image>) {
     for (layer, (reach, _)) in GLOW_LAYERS.into_iter().enumerate().rev() {
         shield.spawn((
             RetreatGlow { squad_id: id, layer },
@@ -102,7 +102,7 @@ pub(crate) fn spawn_retreat_glow(shield: &mut ChildBuilder, id: SquadId, art: &H
                 display: Display::None,
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     }
 }

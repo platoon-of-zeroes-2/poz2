@@ -363,8 +363,8 @@ fn spawn_spark(commands: &mut Commands, shared: &SharedAssets, hot: &HotFxAssets
         Mesh3d(shared.spark_streak_mesh.clone()),
         MeshMaterial3d(hot.heat[0].clone()),
         Transform::from_translation(at).with_rotation(battle_fx::bore_rotation(spark.vel, 0.0)).with_scale(spark.shape()),
-        bevy::pbr::NotShadowCaster,
-        bevy::pbr::NotShadowReceiver,
+        bevy::light::NotShadowCaster,
+        bevy::light::NotShadowReceiver,
         spark,
         ArmorFx::Spark,
         MapScopedEntity,
@@ -408,7 +408,7 @@ pub(crate) fn fly_hot_sparks(
     for (entity, mut spark, mut tf, mut mat) in &mut sparks {
         spark.age += dt;
         if spark.age >= spark.life {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
             continue;
         }
         spark.vel.y -= spark.gravity * dt;
@@ -462,7 +462,7 @@ fn wake_transform(size: f32, len: f32) -> Transform {
 }
 
 fn spawn_slug(commands: &mut Commands, shared: &SharedAssets, hot: &HotFxAssets, at: Vec3, slug: DeflectedSlug) {
-    let unlit = || (bevy::pbr::NotShadowCaster, bevy::pbr::NotShadowReceiver);
+    let unlit = || (bevy::light::NotShadowCaster, bevy::light::NotShadowReceiver);
     commands
         .spawn((
             Transform::from_translation(at).with_rotation(battle_fx::bore_rotation(slug.vel, 0.0)),
@@ -504,7 +504,7 @@ pub(crate) fn fly_deflected_slugs(
     for (entity, mut slug, mut tf, children) in &mut slugs {
         slug.age += dt;
         if slug.age >= slug.life {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
             continue;
         }
         let from = tf.translation;
@@ -602,7 +602,7 @@ pub(crate) fn spawn_flame_tongue(
         Mesh3d(hot.tongue_mesh.clone()),
         MeshMaterial3d(hot.flame.clone()),
         Transform::from_translation(at).with_rotation(battle_fx::bore_rotation(dir, roll * TAU)).with_scale(Vec3::splat(len)),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         CombatVfxParticle {
             vel: dir * len * 1.5,
             age: 0.0,
@@ -859,8 +859,8 @@ pub(crate) fn cap_armor_fx(
         gone.extend(over_cap(puffs.iter().map(|(e, p)| (e, p.age / p.spec.max_age)).collect(), limits.puffs));
     }
     for entity in gone {
-        if let Some(entity) = commands.get_entity(entity) {
-            entity.despawn_recursive();
+        if let Ok(mut entity) = commands.get_entity(entity) {
+            entity.despawn();
         }
     }
 }

@@ -5,7 +5,7 @@
 //! one third, battered below ([`Wear`]). Base structures and bunkers whose model has those
 //! states go through them in [`crate::structure_looks`]. Map houses have none (their panels
 //! are only ever whole or gone), and neither do a few structures: here those darken, crack and
-//! scorch instead, a house wall in its own shader (`house_wall.wgsl`).
+//! scorch instead, a house wall in its own shader (`house_wall.wesl`).
 //!
 //! Crossing a step throws a burst of masonry and dust, and a battered building smoulders: a
 //! thin pale wisp now and then, nothing like the soot of a house that is on fire (BUG-302,
@@ -32,7 +32,10 @@ impl Plugin for BuildingWearPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BuildingWear>()
             .add_systems(Update, (note_wear, wear_houses).chain())
-            .add_systems(PostUpdate, wear_structures.after(crate::structure_looks::keep_up));
+            .add_systems(
+                PostUpdate,
+                wear_structures.after(crate::structure_looks::keep_up).before(bevy::asset::AssetEventSystems),
+            );
     }
 }
 
@@ -462,7 +465,7 @@ mod tests {
     fn a_worn_wall_keeps_its_sheet_and_sets_only_its_wear() {
         let whole = HouseWallMaterial {
             base: StandardMaterial::default(),
-            extension: crate::house_walls::HouseWallExt { params: Vec4::new(1.0, 0.25, 0.85, 0.0), sheet: Handle::weak_from_u128(3), normals: Handle::weak_from_u128(4) },
+            extension: crate::house_walls::HouseWallExt { params: Vec4::new(1.0, 0.25, 0.85, 0.0), sheet: crate::handle_from_u128(3), normals: crate::handle_from_u128(4) },
         };
         let worn = worn_wall(&whole, Wear::Worn).extension;
         assert_eq!((worn.params, worn.sheet.id()), (Vec4::new(1.0, 0.25, 0.85, 0.5), whole.extension.sheet.id()));

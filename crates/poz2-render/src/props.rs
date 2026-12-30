@@ -3,13 +3,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use poz2_art::{BlueprintArtIndex, RgmModel, RgtPixelFormat, RgtTexture};
 use poz2_map::PlacedEntity;
 use poz2_vfs::Vfs;
 
+use crate::engine_helpers::pixels;
 use crate::house_walls::{self, HouseWallMaterial};
 use crate::map_skins;
 use crate::texture_upload::{TextureStore, make_each};
@@ -613,7 +614,7 @@ pub fn spawn_map_props(
                 PartMaterial::Wall(m) => ec.insert(MeshMaterial3d(m.clone())),
             };
             if !casts_shadow {
-                ec.insert(bevy::pbr::NotShadowCaster);
+                ec.insert(bevy::light::NotShadowCaster);
             }
             placed_parts.push(PlacedPart { entity: ec.id(), prop: inst.id });
         }
@@ -768,11 +769,7 @@ pub(crate) fn prop_linear_image(w: u32, h: u32, data: Vec<u8>, mode: MipMode) ->
 /// memory of every 2048² normal map with no visible change. `rgba` holds unit normals in RGB.
 pub(crate) fn normal_image_rg8(w: u32, h: u32, rgba: Vec<u8>) -> Image {
     let mut img = prop_linear_image(w, h, rgba, MipMode::Normal);
-    img.data = img
-        .data
-        .as_chunks::<4>().0.iter()
-        .flat_map(|px| [px[0], px[1]])
-        .collect();
+    img.data = Some(pixels(&img).as_chunks::<4>().0.iter().flat_map(|px| [px[0], px[1]]).collect());
     img.texture_descriptor.format = TextureFormat::Rg8Unorm;
     img
 }
@@ -1754,11 +1751,11 @@ pub(crate) fn attach_mip_chain(img: &mut Image, mode: MipMode) {
     if w < 2 && h < 2 {
         return;
     }
-    let (data, levels) = build_mip_chain(&img.data, w, h, mode);
+    let (data, levels) = build_mip_chain(pixels(img), w, h, mode);
     if levels <= 1 {
         return;
     }
-    img.data = data;
+    img.data = Some(data);
     img.texture_descriptor.mip_level_count = levels;
 }
 
@@ -1788,10 +1785,10 @@ pub(crate) fn drop_top_mips(img: &mut Image, max_dim: u32) -> usize {
         h = (h / 2).max(1);
         skip += 1;
     }
-    if skip == 0 || offset >= img.data.len() {
+    let Some(data) = img.data.as_mut().filter(|data| skip > 0 && offset < data.len()) else {
         return 0;
-    }
-    img.data.drain(..offset);
+    };
+    data.drain(..offset);
     img.texture_descriptor.size.width = w;
     img.texture_descriptor.size.height = h;
     img.texture_descriptor.mip_level_count = levels - skip;
@@ -2081,7 +2078,7 @@ pub(crate) fn image_from_rgt(path: &str, rgt: RgtTexture) -> Image {
         (rgba, TextureFormat::Rgba8Unorm)
     } else {
         // `Image::new` calculates a byte-per-pixel stride and therefore cannot
-        // accept BC-compressed payloads in Bevy 0.15. Decode CoH2's on-disk
+        // accept BC-compressed payloads. Decode CoH2's on-disk
         // texture once before upload so map props are portable across renderers.
         (rgt.decode_rgba8(), TextureFormat::Rgba8UnormSrgb)
     };
@@ -3997,17 +3994,17 @@ mod tests {
             full.texture_descriptor.mip_level_count - 2
         );
         assert_eq!(freed, (64 * 32 + 32 * 16) * 4);
-        assert_eq!(img.data[..], full.data[freed..]);
+        assert_eq!(pixels(&img), &pixels(&full)[freed..]);
         // Already under the cap: untouched.
         let mut small = full.clone();
         assert_eq!(drop_top_mips(&mut small, 64), 0);
-        assert_eq!(small.data.len(), full.data.len());
+        assert_eq!(pixels(&small).len(), pixels(&full).len());
         // Two-channel normals use 2 bytes per texel.
         let mut nrm = normal_image_rg8(w, h, vec![128; (w * h * 4) as usize]);
-        let total = nrm.data.len();
+        let total = pixels(&nrm).len();
         let freed = drop_top_mips(&mut nrm, 32);
         assert_eq!(freed, 64 * 32 * 2);
-        assert_eq!(nrm.data.len(), total - freed);
+        assert_eq!(pixels(&nrm).len(), total - freed);
     }
 
     #[test]
@@ -4377,7 +4374,7 @@ mod tests {
         assert!(matches!(desc.mag_filter, ImageFilterMode::Linear));
         assert!(matches!(desc.mipmap_filter, ImageFilterMode::Linear));
         // Mip 0 is the source texels (plus RGB bleed into cut-out texels only).
-        assert_eq!(&img.data[8 * 4..8 * 4 + 4], &[50, 130, 35, 255]);
+        assert_eq!(&pixels(&img)[8 * 4..8 * 4 + 4], &[50, 130, 35, 255]);
     }
 
     /// Leaf cards get warm-to-cool tonal depth: the base of a bush is darker and
@@ -5326,7 +5323,7 @@ mod mip_tests {
 #[cfg(test)]
 mod langres_foliage_cutout_tests {
     use bevy::ecs::world::CommandQueue;
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
 
     use super::*;
 
@@ -5518,7 +5515,7 @@ mod langres_foliage_cutout_tests {
                 img.texture_descriptor.size.width as usize,
                 img.texture_descriptor.size.height as usize,
             );
-            let level0 = &img.data[..iw * ih * 4];
+            let level0 = &pixels(img)[..iw * ih * 4];
             let img_ratio =
                 level0.as_chunks::<4>().0.iter().filter(|p| p[3] < 128).count() as f32 / (iw * ih) as f32;
             let bound_ratio = footprint_transparent_ratio(uvs, &indices, level0, iw, ih);

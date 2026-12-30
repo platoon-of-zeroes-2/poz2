@@ -302,7 +302,7 @@ fn f4_selects_the_forward_bases_in_turn() {
         .insert_resource(PlayerControlState::default())
         .insert_resource(KeybindConfig::default())
         .insert_resource(LobbyState::new(Vec::new(), "test.sgb", false))
-        .add_event::<GameSfx>()
+        .add_message::<GameSfx>()
         .add_systems(Update, input::handle_player_rts_input);
     let press = |app: &mut App| {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();

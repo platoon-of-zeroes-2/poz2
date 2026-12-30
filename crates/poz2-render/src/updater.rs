@@ -72,6 +72,7 @@ use sha2::{Digest, Sha256};
 
 use crate::lobby::widgets::{button, row, text};
 use crate::lobby::{GO, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_EDGE, set_display};
+use crate::ui_button::Interaction;
 use crate::ui_theme::{DarkGround, Face, Ink, Skin, ThemeRoot, ThemedButton};
 
 /// The config file's name, beside the program or in the data folder.
@@ -1656,7 +1657,7 @@ pub fn spawn_update_overlay(mut commands: Commands) {
         ..default()
     };
     commands
-        .spawn((UpdateOverlayRoot, ThemeRoot, DarkGround, whole, FocusPolicy::Pass, PickingBehavior::IGNORE, GlobalZIndex(OVERLAY_Z)))
+        .spawn((UpdateOverlayRoot, ThemeRoot, DarkGround, whole, FocusPolicy::Pass, Pickable::IGNORE, GlobalZIndex(OVERLAY_Z)))
         .with_children(|root| {
             let plate = Node {
                 width: Val::Px(BANNER_W),
@@ -1666,7 +1667,7 @@ pub fn spawn_update_overlay(mut commands: Commands) {
                 padding: UiRect::axes(Val::Px(18.0), Val::Px(12.0)),
                 ..default()
             };
-            root.spawn((Skin::Room, plate, BackgroundColor(Color::NONE), BorderColor(Color::NONE), FocusPolicy::Block)).with_children(|plate| {
+            root.spawn((Skin::Room, plate, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), FocusPolicy::Block)).with_children(|plate| {
                 plate.spawn(row(8.0)).with_children(|line| {
                     let words = Node {
                         flex_direction: FlexDirection::Column,
@@ -1750,7 +1751,7 @@ impl Banner<'_, '_> {
 /// when the menu is.
 pub fn update_overlay(
     mut updater: ResMut<Updater>,
-    mut exit: EventWriter<AppExit>,
+    mut exit: MessageWriter<AppExit>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     mut banner: Banner,
     mut applied: Local<bool>,
@@ -1778,7 +1779,7 @@ pub fn update_overlay(
                     crate::startup::log_line(&format!("Updater: could not keep the signed manifest ({e})"));
                 }
                 crate::startup::log_line(&format!("Updater: installed {label}; restarting"));
-                exit.send(AppExit::Success);
+                exit.write(AppExit::Success);
             }
             Err(e) => {
                 crate::startup::log_line(&format!("Updater: could not install {label} ({e})"));
@@ -1910,6 +1911,7 @@ pub fn add_updater_systems(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use crate::ui_button::Interaction;
     use super::*;
     use std::sync::atomic::AtomicU32;
 
@@ -2542,7 +2544,7 @@ mod tests {
         let staged = staged_path(&exe);
         let mut app = crate::ui_chrome_tests::ui_app(1280.0, 720.0);
         app.insert_resource(crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true)).init_resource::<Updater>();
-        app.add_event::<AppExit>();
+        app.add_message::<AppExit>();
         add_updater_systems(&mut app);
         app.update();
         let ready = |app: &mut App| {
@@ -2572,7 +2574,7 @@ mod tests {
             assert!(view.detail.contains("Nothing was changed") && view.button == Some("CLOSE"), "{view:?}");
             assert!(!updater.restart && !updater.is_ready(), "the next try downloads again");
         }
-        assert!(app.world().resource::<Events<AppExit>>().is_empty());
+        assert!(app.world().resource::<Messages<AppExit>>().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2606,7 +2608,7 @@ mod tests {
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
             let mut app = ui_app(w, h);
             app.insert_resource(crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true)).init_resource::<Updater>();
-            app.add_event::<AppExit>().add_plugins(crate::ui_theme::UiThemePlugin);
+            app.add_message::<AppExit>().add_plugins(crate::ui_theme::UiThemePlugin);
             add_updater_systems(&mut app);
             for ready in [false, true] {
                 stage_update_demo(&mut app.world_mut().resource_mut::<Updater>(), ready);

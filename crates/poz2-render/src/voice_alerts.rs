@@ -675,7 +675,7 @@ mod tests {
         // rodio reads it too.
         use bevy::audio::{Decodable, Source};
         let decoder = AudioSource { bytes: wav.into() }.decoder();
-        assert_eq!((decoder.channels(), decoder.sample_rate()), (1, 22_050));
+        assert_eq!((decoder.channels().get(), decoder.sample_rate().get()), (1, 22_050));
         assert!(decoder.count() > 4_000);
     }
 }

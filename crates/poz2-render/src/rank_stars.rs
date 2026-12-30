@@ -81,7 +81,7 @@ pub(crate) fn sync_rank_stars(
         let ticks = sim.world.tick.saturating_sub(stars.born) as f32 + interp.alpha;
         let p = ticks * SIM_DT / LIFE_SECS;
         if p >= 1.0 || promoted.iter().any(|(id, _)| *id == stars.squad) {
-            commands.entity(row).despawn_recursive();
+            commands.entity(row).despawn();
             continue;
         }
         let (up, alpha) = rise(p);
@@ -109,14 +109,14 @@ pub(crate) fn sync_rank_stars(
                     column_gap: Val::Px(STAR_GAP_PX),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 RankStars { squad, born: sim.world.tick },
             )).with_children(|row| {
                 for _ in 0..rank.clamp(1, MAX_STARS) {
                     row.spawn((
                         ImageNode::new(star.clone()).with_color(VET_STAR_GOLD),
                         Node { width: Val::Px(STAR_PX), height: Val::Px(STAR_PX), ..default() },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
             });
@@ -153,7 +153,7 @@ mod tests {
         world.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(w));
         world.insert_resource(SimPoseInterpolation::default());
         world.insert_resource(UiIconBank {
-            handles: HashMap::from([(VET_STAR_ICON.to_string(), Handle::weak_from_u128(92))]),
+            handles: HashMap::from([(VET_STAR_ICON.to_string(), crate::handle_from_u128(92))]),
         });
         world.spawn((Node::default(), OverheadHealthBarUi { squad_id: id }));
         let mut looks = Schedule::default();

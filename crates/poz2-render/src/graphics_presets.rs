@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use bevy::pbr::DirectionalLightShadowMap;
+use bevy::light::DirectionalLightShadowMap;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -181,8 +181,8 @@ pub(crate) fn apply_shadow_quality(
         map.size = px;
     }
     for (mut light, mut tf) in &mut suns {
-        if light.shadows_enabled != want.is_some() {
-            light.shadows_enabled = want.is_some();
+        if light.shadow_maps_enabled != want.is_some() {
+            light.shadow_maps_enabled = want.is_some();
             // `sky_ibl::calibrate_sun_shadows` sets the bias of a sun that moved while it was off.
             tf.set_changed();
         }
@@ -233,8 +233,8 @@ pub(crate) fn cap_particles(
         gone.extend(over_cap(sparks.chain(stones).collect(), cap));
     }
     for e in gone {
-        if let Some(e) = commands.get_entity(e) {
-            e.despawn_recursive();
+        if let Ok(mut e) = commands.get_entity(e) {
+            e.despawn();
         }
     }
 }
@@ -279,8 +279,10 @@ pub(crate) struct GraphicsPresetsPlugin {
 
 impl Plugin for GraphicsPresetsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, crate::ambient_occlusion::correct_the_shader)
-            .add_systems(Update, (apply_shadow_quality, crate::ambient_occlusion::apply_ambient_occlusion))
+        app.add_systems(
+            Update,
+            (apply_shadow_quality, crate::ambient_occlusion::apply_ambient_occlusion, crate::ambient_occlusion::correct_the_shader),
+        )
             .add_systems(Last, cap_particles);
         if self.limit_frames {
             app.add_systems(Last, limit_frame_rate.after(cap_particles));
@@ -331,7 +333,7 @@ mod tests {
                 bytes += (w * h * 4) as usize;
                 (w, h) = ((w / 2).max(1), (h / 2).max(1));
             }
-            assert_eq!(got.data.len(), bytes);
+            assert_eq!(crate::engine_helpers::pixels(got).len(), bytes);
         }
     }
 
@@ -341,12 +343,12 @@ mod tests {
         app.insert_resource(with(GraphicsQuality::Low))
             .insert_resource(DirectionalLightShadowMap { size: 2048 })
             .add_systems(Update, apply_shadow_quality);
-        let sun = app.world_mut().spawn((DirectionalLight { shadows_enabled: true, ..default() }, Transform::default())).id();
+        let sun = app.world_mut().spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, Transform::default())).id();
         let fill = app
             .world_mut()
-            .spawn((DirectionalLight { shadows_enabled: false, ..default() }, Transform::default(), SoldierFillLight))
+            .spawn((DirectionalLight { shadow_maps_enabled: false, ..default() }, Transform::default(), SoldierFillLight))
             .id();
-        let on = |app: &App, e| app.world().get::<DirectionalLight>(e).unwrap().shadows_enabled;
+        let on = |app: &App, e| app.world().get::<DirectionalLight>(e).unwrap().shadow_maps_enabled;
         app.update();
         assert!(!on(&app, sun) && !on(&app, fill));
         for (quality, px) in [(GraphicsQuality::Medium, 1024), (GraphicsQuality::High, 2048)] {

@@ -178,7 +178,7 @@ fn m86_bug549_the_building_ghost_is_red_on_walls_fences_and_trees() {
         .map(|i| (open.players[0].hq_x - 20.0, -78.0 + i as f32 * 4.0))
         .find(|&(x, z)| open.base_building_placement_ok(0, kind, x, z))
         .expect("a clear base site");
-    let (ok, bad) = (Handle::weak_from_u128(0x86_01), Handle::weak_from_u128(0x86_02));
+    let (ok, bad) = (crate::handle_from_u128(0x86_01), crate::handle_from_u128(0x86_02));
     // What the ghost at `site` looks like in `w`, drawn from the frame before on.
     let look = |w: SimWorld, before: SimWorld| {
         let mut world = World::new();

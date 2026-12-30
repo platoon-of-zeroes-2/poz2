@@ -41,6 +41,6 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 Great starting areas for new contributors:
 - **Playtesting & Bug Reports:** Test 1v1–4v4 skirmishes, Automatch, P2P room codes, and Windows↔Linux crossplay; attach `crash.log` / `poz2.log` to issues.
-- **Render / Shaders (`crates/poz2-render`):** Bevy 0.15 / WGSL terrain, lighting, SSAO, VFX, and HUD polish.
+- **Render / Shaders (`crates/poz2-render`):** Bevy 0.20 / WESL terrain, lighting, SSAO, VFX, and HUD polish.
 - **Simulation & AI (`crates/poz2-sim`):** Pure Rust with zero Bevy dependency and fast unit tests + headless soak tests.
 - **Networking & Replays (`crates/poz2-net`, `crates/poz2-replay`):** Lockstep protocol, matchmaker, and `.pz2rec` auditing/scrubbing.

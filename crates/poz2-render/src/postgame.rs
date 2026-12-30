@@ -24,14 +24,13 @@
 
 use std::collections::BTreeMap;
 
-use bevy::ecs::event::EventCursor;
-use bevy::hierarchy::ChildBuilder;
+use bevy::ecs::message::MessageCursor;
 use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::render::texture::TRANSPARENT_IMAGE_HANDLE;
+use bevy::image::TRANSPARENT_IMAGE_HANDLE;
 use bevy::ui::widget::NodeImageMode;
 use bevy::ui::{FlexWrap, FocusPolicy, Overflow};
 use poz2_net::SlotController;
@@ -46,6 +45,7 @@ use crate::input::PlayerControlState;
 use crate::observer_hud::ReplayNames;
 use crate::player_names::{NameSource, PlayerName, SeatPilot};
 use crate::ui_chrome::NoChrome;
+use crate::ui_button::{Button, Interaction};
 use crate::scorecard_graphs::{Curve, GraphHover, GraphHoverArea, MatchGraphHistory, Timeline};
 
 /// The graph raster: about twice the size it is drawn at 1080p, so 4K shows it near 1:1
@@ -562,8 +562,8 @@ pub fn spawn_postgame_ui(
 ) {
     let bytes = raster_match_graph(&[], series_max_for_metric(&[], 0));
     let handle = if let Some(handle) = state.graph_image.clone() {
-        if let Some(image) = images.get_mut(&handle) {
-            write_graph_bytes(image, bytes);
+        if let Some(mut image) = images.get_mut(&handle) {
+            write_graph_bytes(&mut image, bytes);
         }
         handle
     } else {
@@ -589,8 +589,8 @@ pub fn handle_postgame_ui(
     lobby: Option<Res<crate::lobby::LobbyState>>,
     history: Option<Res<MatchGraphHistory>>,
     hover: Option<Res<GraphHover>>,
-    wheel: Option<Res<Events<MouseWheel>>>,
-    mut wheel_cursor: Local<EventCursor<MouseWheel>>,
+    wheel: Option<Res<Messages<MouseWheel>>>,
+    mut wheel_cursor: Local<MessageCursor<MouseWheel>>,
     names: NameSource,
     mut ui: PostgameUi,
 ) {
@@ -682,7 +682,7 @@ pub fn handle_postgame_ui(
     for (button, interaction, mut background, mut border) in &mut ui.buttons_q {
         let (fill, edge) = button_colors(*button, *interaction, &state);
         *background = BackgroundColor(fill);
-        *border = BorderColor(edge);
+        *border = BorderColor::all(edge);
     }
     for (role, mut text, mut color) in &mut ui.texts_q {
         let (value, tint) = text_for(*role, &snap, &state);
@@ -1861,8 +1861,8 @@ fn blueprint_image(bytes: Vec<u8>) -> Image {
 }
 
 fn write_graph_bytes(image: &mut Image, bytes: Vec<u8>) {
-    if image.data.len() == bytes.len() {
-        image.data.copy_from_slice(&bytes);
+    if crate::engine_helpers::pixels(image).len() == bytes.len() {
+        image.data = Some(bytes);
     } else {
         *image = blueprint_image(bytes);
     }
@@ -2068,8 +2068,8 @@ fn sync_graph(
         return;
     }
     let bytes = raster_match_graph(&graph.series, graph.ymax);
-    if let Some(image) = images.get_mut(&handle) {
-        write_graph_bytes(image, bytes);
+    if let Some(mut image) = images.get_mut(&handle) {
+        write_graph_bytes(&mut image, bytes);
         state.graph_key = Some(key);
     }
 }
@@ -2304,7 +2304,7 @@ fn tint(color: Color, toward_white: f32) -> Color {
 /// The stamped dossier frame around the winner's card.
 const DOSSIER_FRAME: &str = "PostGameStats_Dossier_Frame_688x352";
 
-fn spawn_bg_chrome(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, symbol: &str, alpha: f32) {
+fn spawn_bg_chrome(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, symbol: &str, alpha: f32) {
     if let Some(h) = icons.get(symbol) {
         parent.spawn((
             ImageNode {
@@ -2327,7 +2327,7 @@ fn spawn_bg_chrome(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, symbol: &s
                 height: Val::Percent(100.0),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     }
 }
@@ -2339,7 +2339,7 @@ pub(crate) fn tab_page_backing(tab: u8) -> Option<&'static str> {
     (tab == 2).then_some(PAGE_GRAPHS)
 }
 
-fn spawn_tab_backing(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, tab: u8) {
+fn spawn_tab_backing(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, tab: u8) {
     if let Some(symbol) = tab_page_backing(tab) {
         spawn_bg_chrome(parent, icons, symbol, 0.94);
     }
@@ -2381,7 +2381,7 @@ pub(crate) fn horizontal_seam_rows(icon: &poz2_art::RgbaIcon, margin: f32) -> Ve
         .collect()
 }
 
-fn spawn_ink_divider(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_ink_divider(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     if let Some(image) = icons.get(INK_DIVIDER) {
         parent.spawn((
             ImageNode {
@@ -2397,12 +2397,12 @@ fn spawn_ink_divider(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                 margin: UiRect::vertical(Val::Px(1.0)),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     }
 }
 
-fn spawn_victory_medal(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_victory_medal(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     let Some(image) = icons.get("BoBGameOver_Medal_Gold_85x116") else {
         return;
     };
@@ -2423,7 +2423,7 @@ fn spawn_victory_medal(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
             display: Display::None,
             ..default()
         },
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
@@ -2480,7 +2480,7 @@ fn spawn_banner(commands: &mut Commands, icons: &UiIconBank) {
         });
 }
 
-fn spawn_control_bar(parent: &mut ChildBuilder<'_>) {
+fn spawn_control_bar(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             Node {
@@ -2493,7 +2493,7 @@ fn spawn_control_bar(parent: &mut ChildBuilder<'_>) {
                 ..default()
             },
             BackgroundColor(STEEL_BG),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
         ))
         .with_children(|bar| {
             spawn_button(bar, PgButton::QuitBanner, "Quit Match", 168.0, None);
@@ -2502,7 +2502,7 @@ fn spawn_control_bar(parent: &mut ChildBuilder<'_>) {
         });
 }
 
-fn spawn_banner_title(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_banner_title(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     parent
         .spawn(Node {
             width: Val::Px(760.0),
@@ -2528,7 +2528,7 @@ fn spawn_banner_title(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                         height: Val::Px(124.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             // Retail CoH2 Victory brass eagle wings from coh2ui.gfx!
@@ -2547,7 +2547,7 @@ fn spawn_banner_title(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                         height: Val::Px(92.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             if let Some(wr) = icons.get("GameOver_Vic_wing_03") {
@@ -2565,7 +2565,7 @@ fn spawn_banner_title(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                         height: Val::Px(92.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             stack
@@ -2580,7 +2580,7 @@ fn spawn_banner_title(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                         align_items: AlignItems::Center,
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ))
                 .with_children(|glow| {
                     spawn_text(
@@ -2603,7 +2603,7 @@ fn spawn_banner_title(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
         });
 }
 
-fn spawn_commander_card(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, local: bool) {
+fn spawn_commander_card(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, local: bool) {
     parent
         .spawn((
             Node {
@@ -2617,7 +2617,7 @@ fn spawn_commander_card(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, local
                 ..default()
             },
             BackgroundColor(STEEL_PLATE),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
         ))
         .with_children(|card| {
             let crest = if local {
@@ -2678,7 +2678,7 @@ fn spawn_commander_card(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, local
         });
 }
 
-fn spawn_score_card(parent: &mut ChildBuilder<'_>) {
+fn spawn_score_card(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             Node {
@@ -2692,7 +2692,7 @@ fn spawn_score_card(parent: &mut ChildBuilder<'_>) {
                 ..default()
             },
             BackgroundColor(SCORE_PLATE),
-            BorderColor(BRASS),
+            BorderColor::all(BRASS),
         ))
         .with_children(|card| {
             kv_line(card, "Damage Dealt", "0", PgText::DamageDealt, GOLD);
@@ -2745,7 +2745,7 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
                     ..default()
                 },
                 BackgroundColor(STEEL_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ))
             .with_children(|frame| {
                 frame
@@ -2777,7 +2777,7 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
                             ..default()
                         },
                         BackgroundColor(PARCHMENT),
-                        BorderColor(PARCHMENT_EDGE),
+                        BorderColor::all(PARCHMENT_EDGE),
                     ))
                     .with_children(|sheet| {
                         // Authentic CoH2 manila dossier folder + aged parchment paper directly from coh2ui.gfx!
@@ -2801,7 +2801,7 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
         });
 }
 
-fn spawn_tab_row(parent: &mut ChildBuilder<'_>) {
+fn spawn_tab_row(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -2827,7 +2827,7 @@ fn spawn_tab_row(parent: &mut ChildBuilder<'_>) {
                         ..default()
                     },
                     BackgroundColor(TAB_IDLE),
-                    BorderColor(STEEL_EDGE),
+                    BorderColor::all(STEEL_EDGE),
                     FocusPolicy::Block,
                 ))
                 .with_children(|tab| {
@@ -2838,7 +2838,7 @@ fn spawn_tab_row(parent: &mut ChildBuilder<'_>) {
 }
 
 fn spawn_framed_portrait(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     icons: &UiIconBank,
     marker: PgPortrait,
     frame_w: f32,
@@ -2865,13 +2865,13 @@ fn spawn_framed_portrait(
                     height: Val::Px((frame_h - inset * 2.0).max(24.0)),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
 
 /// Personal: the MVP card and the grade card over three summaries (BUG-437).
-fn spawn_personal(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_personal(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     spawn_panel(parent, 0).with_children(|panel| {
         panel
             .spawn(Node {
@@ -2936,7 +2936,7 @@ fn spawn_personal(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                         ..default()
                     },
                     BackgroundColor(PAGE_WASH),
-                    BorderColor(PARCHMENT_EDGE),
+                    BorderColor::all(PARCHMENT_EDGE),
                 ))
                 .with_children(|crest| {
                     spawn_icon(crest, PgCrest::Personal, 56.0);
@@ -2964,7 +2964,7 @@ fn spawn_personal(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
     });
 }
 
-fn spawn_personal_section(parent: &mut ChildBuilder<'_>, section: u8) {
+fn spawn_personal_section(parent: &mut ChildSpawnerCommands<'_>, section: u8) {
     parent
         .spawn((
             Node {
@@ -2977,7 +2977,7 @@ fn spawn_personal_section(parent: &mut ChildBuilder<'_>, section: u8) {
                 ..default()
             },
             BackgroundColor(PAGE_WASH),
-            BorderColor(PARCHMENT_EDGE),
+            BorderColor::all(PARCHMENT_EDGE),
         ))
         .with_children(|col| {
             spawn_text(col, SECTION_TITLES[usize::from(section)], 15.0, CRIMSON_INK, None, None);
@@ -3000,7 +3000,7 @@ fn spawn_personal_section(parent: &mut ChildBuilder<'_>, section: u8) {
         });
 }
 
-fn spawn_overview(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_overview(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     spawn_panel(parent, 1).with_children(|panel| {
         spawn_tab_backing(panel, icons, 1);
         panel
@@ -3034,7 +3034,7 @@ const OVERVIEW_COLUMNS: [(&str, f32); OVERVIEW_COLS] = [
 ];
 const OVERVIEW_NAME_W: f32 = 196.0;
 
-fn spawn_overview_header(parent: &mut ChildBuilder<'_>) {
+fn spawn_overview_header(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             Node {
@@ -3056,7 +3056,7 @@ fn spawn_overview_header(parent: &mut ChildBuilder<'_>) {
         });
 }
 
-fn spawn_team_panel(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, team: u8) {
+fn spawn_team_panel(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, team: u8) {
     parent
         .spawn((
             Node {
@@ -3068,7 +3068,7 @@ fn spawn_team_panel(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, team: u8)
                 ..default()
             },
             BackgroundColor(PAGE_WASH),
-            BorderColor(PARCHMENT_EDGE),
+            BorderColor::all(PARCHMENT_EDGE),
         ))
         .with_children(|col| {
             col.spawn(Node {
@@ -3097,7 +3097,7 @@ fn spawn_team_panel(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, team: u8)
                                     ..default()
                                 },
                                 BackgroundColor(PARCHMENT),
-                                BorderColor(PARCHMENT_EDGE),
+                                BorderColor::all(PARCHMENT_EDGE),
                             ))
                             .with_children(|badge| spawn_text(badge, label, 13.0, INK, Some(role), None));
                     }
@@ -3110,7 +3110,7 @@ fn spawn_team_panel(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, team: u8)
         });
 }
 
-fn spawn_seat(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, team: u8, slot: u8) {
+fn spawn_seat(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, team: u8, slot: u8) {
     parent
         .spawn((
             PgRow::Overview { team, slot },
@@ -3155,7 +3155,7 @@ fn spawn_seat(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, team: u8, slot:
 
 /// Graphs: metric buttons, the axis caption, the player legend, then the chart with its
 /// Y labels to the left and match times below (BUG-436).
-fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiIconBank) {
+fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, icons: &UiIconBank) {
     const Y_LABEL_W: f32 = 52.0;
     const Y_GAP: f32 = 6.0;
     spawn_panel(parent, 2).with_children(|panel| {
@@ -3225,7 +3225,7 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
                                 ..default()
                             },
                             BackgroundColor(PARCHMENT_DEEP),
-                            BorderColor(INK),
+                            BorderColor::all(INK),
                             FocusPolicy::Pass,
                         ));
                         spawn_text(entry, "", 12.0, INK, Some(PgText::LegendName(slot)), None);
@@ -3277,7 +3277,7 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
                             ..default()
                         },
                         BackgroundColor(Color::srgb(0.16, 0.22, 0.24)),
-                        BorderColor(PARCHMENT_EDGE),
+                        BorderColor::all(PARCHMENT_EDGE),
                         NoChrome,
                     ))
                     .with_children(|frame| {
@@ -3317,7 +3317,8 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
                 width: Val::Percent(100.0),
                 height: Val::Px(18.0),
                 flex_shrink: 0.0,
-                margin: UiRect::top(Val::Px(6.0)),
+                // The times stay clear of the torn foot of the paper.
+                margin: UiRect::vertical(Val::Px(6.0)).with_bottom(Val::Px(20.0)),
                 padding: UiRect::new(
                     Val::Px(Y_LABEL_W + Y_GAP + 2.0),
                     Val::Px(18.0 + 2.0),
@@ -3370,7 +3371,7 @@ const UNIT_COLUMNS: [(&str, f32); UNIT_COLS] = [
 const UNIT_NAME_W: f32 = 220.0;
 const UNIT_ROW_H: f32 = 26.0;
 
-fn spawn_units(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_units(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     spawn_panel(parent, 3).with_children(|panel| {
         spawn_tab_backing(panel, icons, 3);
         spawn_unit_table(panel, false, INFANTRY_ROWS);
@@ -3379,7 +3380,7 @@ fn spawn_units(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
     });
 }
 
-fn spawn_unit_table(parent: &mut ChildBuilder<'_>, vehicle: bool, rows: usize) {
+fn spawn_unit_table(parent: &mut ChildSpawnerCommands<'_>, vehicle: bool, rows: usize) {
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -3398,7 +3399,7 @@ fn spawn_unit_table(parent: &mut ChildBuilder<'_>, vehicle: bool, rows: usize) {
         });
 }
 
-fn spawn_unit_header(parent: &mut ChildBuilder<'_>) {
+fn spawn_unit_header(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             Node {
@@ -3420,7 +3421,7 @@ fn spawn_unit_header(parent: &mut ChildBuilder<'_>) {
         });
 }
 
-fn spawn_unit_row(parent: &mut ChildBuilder<'_>, vehicle: bool, row: u8, total: bool) {
+fn spawn_unit_row(parent: &mut ChildSpawnerCommands<'_>, vehicle: bool, row: u8, total: bool) {
     let node = Node {
         width: Val::Percent(100.0),
         height: Val::Px(UNIT_ROW_H),
@@ -3479,7 +3480,7 @@ fn spawn_unit_row(parent: &mut ChildBuilder<'_>, vehicle: bool, row: u8, total: 
 }
 
 /// Construction: the build order from `00:00`, one player or two side by side (BUG-438).
-fn spawn_construction(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_construction(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     spawn_panel(parent, 4).with_children(|panel| {
         spawn_tab_backing(panel, icons, 4);
         panel
@@ -3513,7 +3514,7 @@ fn spawn_construction(parent: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                                 ..default()
                             },
                             BackgroundColor(build_kind_color(kind)),
-                            BorderColor(INK),
+                            BorderColor::all(INK),
                         ));
                         spawn_text(key, kind.label(), 12.0, LABEL_INK, None, None);
                     });
@@ -3541,7 +3542,7 @@ const BUILD_NAME_W: f32 = 150.0;
 const BUILD_COST_W: f32 = 88.0;
 const BUILD_FLOAT_W: f32 = 96.0;
 
-fn spawn_build_column(parent: &mut ChildBuilder<'_>, col: u8) {
+fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
     parent
         .spawn((
             PgRow::BuildColumn(col),
@@ -3558,7 +3559,7 @@ fn spawn_build_column(parent: &mut ChildBuilder<'_>, col: u8) {
                 ..default()
             },
             BackgroundColor(PAGE_WASH),
-            BorderColor(PARCHMENT_EDGE),
+            BorderColor::all(PARCHMENT_EDGE),
         ))
         .with_children(|column| {
             column
@@ -3645,7 +3646,7 @@ fn spawn_build_column(parent: &mut ChildBuilder<'_>, col: u8) {
                                 ..default()
                             },
                             BackgroundColor(PARCHMENT_DEEP),
-                            BorderColor(INK),
+                            BorderColor::all(INK),
                             FocusPolicy::Pass,
                         ));
                         spawn_icon(line, PgPortrait::Build { col, row }, 20.0);
@@ -3657,7 +3658,7 @@ fn spawn_build_column(parent: &mut ChildBuilder<'_>, col: u8) {
         });
 }
 
-fn spawn_footer(parent: &mut ChildBuilder<'_>) {
+fn spawn_footer(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -3686,7 +3687,7 @@ fn spawn_footer(parent: &mut ChildBuilder<'_>) {
                         ..default()
                     },
                     BackgroundColor(PARCHMENT),
-                    BorderColor(PARCHMENT_EDGE),
+                    BorderColor::all(PARCHMENT_EDGE),
                 ))
                 .with_children(|strip| {
                     spawn_text(strip, "Map", 14.0, INK, Some(PgText::FooterMap), None);
@@ -3702,7 +3703,7 @@ fn spawn_footer(parent: &mut ChildBuilder<'_>) {
         });
 }
 
-fn spawn_panel<'a>(parent: &'a mut ChildBuilder<'_>, tab: u8) -> EntityCommands<'a> {
+fn spawn_panel<'a>(parent: &'a mut ChildSpawnerCommands<'_>, tab: u8) -> EntityCommands<'a> {
     let display = if tab == 0 {
         Display::Flex
     } else {
@@ -3729,7 +3730,7 @@ fn spawn_panel<'a>(parent: &'a mut ChildBuilder<'_>, tab: u8) -> EntityCommands<
 }
 
 fn spawn_button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     kind: PgButton,
     label: &str,
     width: f32,
@@ -3749,7 +3750,7 @@ fn spawn_button(
                 ..default()
             },
             BackgroundColor(STEEL_BTN),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
         ))
         .with_children(|button| {
@@ -3758,7 +3759,7 @@ fn spawn_button(
 }
 
 fn spawn_text(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     text: &str,
     size: f32,
     color: Color,
@@ -3774,19 +3775,19 @@ fn spawn_text(
     let mut entity = parent.spawn((
         Text::new(text),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),
         node,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
     if let Some(role) = role {
         entity.insert(role);
     }
 }
 
-fn kv_line(parent: &mut ChildBuilder<'_>, label: &str, value: &str, role: PgText, color: Color) {
+fn kv_line(parent: &mut ChildSpawnerCommands<'_>, label: &str, value: &str, role: PgText, color: Color) {
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -3801,7 +3802,7 @@ fn kv_line(parent: &mut ChildBuilder<'_>, label: &str, value: &str, role: PgText
         });
 }
 
-fn labeled(parent: &mut ChildBuilder<'_>, label: &str, value: &str, role: PgText) {
+fn labeled(parent: &mut ChildSpawnerCommands<'_>, label: &str, value: &str, role: PgText) {
     parent
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -3814,7 +3815,7 @@ fn labeled(parent: &mut ChildBuilder<'_>, label: &str, value: &str, role: PgText
         });
 }
 
-fn hairline(parent: &mut ChildBuilder<'_>) {
+fn hairline(parent: &mut ChildSpawnerCommands<'_>) {
     parent.spawn((
         Node {
             width: Val::Percent(100.0),
@@ -3827,7 +3828,7 @@ fn hairline(parent: &mut ChildBuilder<'_>) {
 }
 
 /// A thin ink rule on the parchment.
-fn ink_rule(parent: &mut ChildBuilder<'_>) {
+fn ink_rule(parent: &mut ChildSpawnerCommands<'_>) {
     parent.spawn((
         Node {
             width: Val::Percent(100.0),
@@ -3840,7 +3841,7 @@ fn ink_rule(parent: &mut ChildBuilder<'_>) {
     ));
 }
 
-fn spawn_icon(parent: &mut ChildBuilder<'_>, marker: impl Bundle, size: f32) {
+fn spawn_icon(parent: &mut ChildSpawnerCommands<'_>, marker: impl Bundle, size: f32) {
     parent.spawn((
         marker,
         ImageNode {
@@ -3855,13 +3856,13 @@ fn spawn_icon(parent: &mut ChildBuilder<'_>, marker: impl Bundle, size: f32) {
             ..default()
         },
         BackgroundColor(ICON_WELL),
-        BorderColor(BRASS_DIM),
+        BorderColor::all(BRASS_DIM),
         FocusPolicy::Pass,
     ));
 }
 
 fn spawn_small_button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     kind: PgButton,
     label: &str,
     width: f32,
@@ -3882,7 +3883,7 @@ fn spawn_small_button(
                 ..default()
             },
             BackgroundColor(STEEL_BTN),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
         ))
         .with_children(|button| {
@@ -3969,12 +3970,12 @@ mod tests {
     fn graph_image_draws_blueprint_grid_and_thick_player_lines() {
         let blank = raster_match_graph(&[], 2000.0);
         let image = blueprint_image(blank.clone());
-        assert_eq!(image.data.len(), (GRAPH_W * GRAPH_H * 4) as usize);
-        assert!(count_color(&image.data, PX_PAPER) > 100_000, "mint blueprint paper");
-        assert!(count_color(&image.data, PX_GRID) > 5_000, "graph-paper grid");
-        assert!(count_color(&image.data, PX_GRID_MAJOR) > 5_000, "major grid");
-        assert!(count_color(&image.data, PX_AXIS) > 4_000, "red axes");
-        assert_eq!(count_color(&image.data, PX_INK), 0, "labels are UI text, not raster");
+        assert_eq!(crate::engine_helpers::pixels(&image).len(), (GRAPH_W * GRAPH_H * 4) as usize);
+        assert!(count_color(crate::engine_helpers::pixels(&image), PX_PAPER) > 100_000, "mint blueprint paper");
+        assert!(count_color(crate::engine_helpers::pixels(&image), PX_GRID) > 5_000, "graph-paper grid");
+        assert!(count_color(crate::engine_helpers::pixels(&image), PX_GRID_MAJOR) > 5_000, "major grid");
+        assert!(count_color(crate::engine_helpers::pixels(&image), PX_AXIS) > 4_000, "red axes");
+        assert_eq!(count_color(crate::engine_helpers::pixels(&image), PX_INK), 0, "labels are UI text, not raster");
         let ImageSampler::Descriptor(sampler) = &image.sampler else { panic!("sampler") };
         assert!(matches!(sampler.mag_filter, ImageFilterMode::Linear), "filtered, not blocky");
 

@@ -97,7 +97,7 @@ mod played {
             ecs.insert_resource(SimResource { paused: false, ..sim_with(world, FogPov::ObserverAll) });
             ecs.init_resource::<Time>();
             ecs.init_resource::<AudioDirector>();
-            let clip = |n: u128| vec![Handle::weak_from_u128(n)];
+            let clip = |n: u128| vec![crate::handle_from_u128(n)];
             let clips = |n: u128| RoarClips { bed: clip(n), starts: clip(n + 1), sweeps: clip(n + 2) };
             let mut bank = AudioBank::upload(&mut PreloadedAudioBank::default(), &mut Assets::<AudioSource>::default());
             bank.flames = FlameBank([clips(10), clips(20), clips(30)]);

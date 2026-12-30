@@ -5,6 +5,7 @@
 //! One [`Grab`] in the lobby's state is all there is to a drag: the ghost and the lit slots are
 //! drawn from it, and a drag without its `Grab` never was.
 
+use crate::ui_button::Interaction;
 use std::time::Instant;
 
 use bevy::window::PrimaryWindow;
@@ -205,9 +206,9 @@ fn held(button: &LobbyButton) -> Option<Held> {
     }
 }
 
-fn holds(node: &ComputedNode, at: &GlobalTransform, point: Vec2) -> bool {
+fn holds(node: &ComputedNode, at: &UiGlobalTransform, point: Vec2) -> bool {
     let k = node.inverse_scale_factor();
-    !node.is_empty() && Rect::from_center_size(at.translation().truncate() * k, node.size() * k).contains(point)
+    !node.is_empty() && Rect::from_center_size(at.translation * k, node.size() * k).contains(point)
 }
 
 /// Follow the mouse from the press on a card or slot to where it is let go. A drag ends without
@@ -220,11 +221,11 @@ pub(crate) fn drive_loadout_drag(
     windows: Query<&Window, With<PrimaryWindow>>,
     scale: Option<Res<UiScale>>,
     pressed: Query<(&LobbyButton, &Interaction), Changed<Interaction>>,
-    slots: Query<(&LobbyButton, &Interaction, &ComputedNode, &GlobalTransform)>,
-    bars: Query<(&ComputedNode, &GlobalTransform), With<SlotBar>>,
+    slots: Query<(&LobbyButton, &Interaction, &ComputedNode, &UiGlobalTransform)>,
+    bars: Query<(&ComputedNode, &UiGlobalTransform), With<SlotBar>>,
 ) {
     let list = (state.loadout_tab, local_faction(&state));
-    let window = windows.get_single().ok();
+    let window = windows.single().ok();
     let gone = |grab: Grab| grab.list != list || window.is_none_or(|window| !window.focused);
     if state.loadout_picker.grab.is_some_and(|grab| gone(grab) || !picker_is_open(&state)) {
         cancel_drag(&mut state);
@@ -274,13 +275,13 @@ pub(crate) fn drive_loadout_drag(
     }
 }
 
-pub(super) fn spawn_ghost(root: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_ghost(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         DragGhost,
         Node { position_type: PositionType::Absolute, display: Display::None, ..default() },
         GlobalZIndex(GHOST_Z),
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_children(|ghost| spawn_framed_picture(ghost, LoadoutArt::Ghost, GHOST));
 }

@@ -53,6 +53,7 @@ use super::{
 use crate::party_and_ladder::{self, Sheet, SocialState};
 use crate::player_cards::{MatchFoundAlert, PlayerCardRegistry, PlayerCardView};
 use crate::site_ladder::{SiteLadder, merged, record_label};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::{Chrome, NoChrome, Plate, Side, Tick};
 use widgets::row;
 
@@ -2214,7 +2215,7 @@ const BROWSER_COLS: [(&str, f32); 9] = [
     ("Status", 72.0),
 ];
 
-fn text_node(parent: &mut ChildBuilder<'_>, text: &str, size: f32, color: Color, role: Option<M78Text>, width: Option<f32>) {
+fn text_node(parent: &mut ChildSpawnerCommands<'_>, text: &str, size: f32, color: Color, role: Option<M78Text>, width: Option<f32>) {
     match role {
         Some(role) => widgets::text(parent, text, size, color, width, role),
         None => widgets::text(parent, text, size, color, width, ()),
@@ -2223,7 +2224,7 @@ fn text_node(parent: &mut ChildBuilder<'_>, text: &str, size: f32, color: Color,
 
 #[allow(clippy::too_many_arguments)]
 fn button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     kind: M78Button,
     label: &str,
     role: Option<M78Text>,
@@ -2241,7 +2242,7 @@ fn button(
 
 /// The room code's field: a whole ticket is long and has no spaces, so it breaks anywhere and
 /// the field grows with it.
-pub(crate) fn spawn_room_code(r: &mut ChildBuilder<'_>, min_height: f32, size: f32) {
+pub(crate) fn spawn_room_code(r: &mut ChildSpawnerCommands<'_>, min_height: f32, size: f32) {
     r.spawn((
         Node {
             flex_grow: 1.0,
@@ -2255,17 +2256,17 @@ pub(crate) fn spawn_room_code(r: &mut ChildBuilder<'_>, min_height: f32, size: f
             ..default()
         },
         BackgroundColor(FIELD_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_children(|field| {
         field.spawn((
             Text::new("No online room"),
-            TextFont { font_size: size, ..default() },
+            TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(MUTED),
-            TextLayout::new_with_linebreak(bevy::text::LineBreak::AnyCharacter),
-            Node { min_width: Val::Px(0.0), max_width: Val::Percent(100.0), ..default() },
+            TextLayout::linebreak(bevy::text::LineBreak::AnyCharacter),
+            Node { max_width: Val::Percent(100.0), ..default() },
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             M78Text::RoomCode,
         ));
     });
@@ -2273,7 +2274,7 @@ pub(crate) fn spawn_room_code(r: &mut ChildBuilder<'_>, min_height: f32, size: f
 
 /// The room this lobby is reached by, for its host to read out or copy; it shows while there is
 /// one. Under it, how a room or a join goes.
-pub(super) fn spawn_lobby_room_code(col: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_lobby_room_code(col: &mut ChildSpawnerCommands<'_>) {
     col.spawn((LobbyRoomCode, Node { display: Display::None, ..row(4.0) })).with_children(|r| {
         spawn_room_code(r, 28.0, 13.0);
         button(r, M78Button::CopyCode, "Copy", None, Val::Px(58.0), 28.0, 12.0, ROW_BG, BRASS);
@@ -2287,7 +2288,7 @@ pub(super) fn spawn_lobby_room_code(col: &mut ChildBuilder<'_>) {
 pub struct LobbyRoomCode;
 
 /// Straight to a server or a host whose address one knows, and the captains' draft.
-fn spawn_direct_rows(m: &mut ChildBuilder<'_>) {
+fn spawn_direct_rows(m: &mut ChildSpawnerCommands<'_>) {
     use super::{LobbyButton, LobbyTextRole, M41LobbyButton, M41LobbyText, plain_text, spawn_button, spawn_m41_button};
     m.spawn(row(6.0)).with_children(|r| {
         text_node(r, "DIRECT SERVER", 12.0, BRASS, None, Some(118.0));
@@ -2308,14 +2309,14 @@ fn spawn_direct_rows(m: &mut ChildBuilder<'_>) {
 }
 
 /// Whether *Host Match* keeps the lobby to the AI, lists it for everyone or gives it a room code.
-fn spawn_host_toggle(r: &mut ChildBuilder<'_>) {
+fn spawn_host_toggle(r: &mut ChildSpawnerCommands<'_>) {
     for mode in HostMode::ALL {
         button(r, M78Button::HostAs(mode), mode.label(), None, Val::Px(78.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
     }
 }
 
 /// *vs. Players* and *vs. AI*: either or both.
-pub(crate) fn spawn_opponents(r: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_opponents(r: &mut ChildSpawnerCommands<'_>) {
     for (vs_ai, label) in [(false, "vs. Players"), (true, "vs. AI")] {
         check_button(r, M78Button::AmOpponents(vs_ai), label, Val::Px(134.0), 38.0, 14.0);
     }
@@ -2326,7 +2327,7 @@ pub(crate) fn spawn_opponents(r: &mut ChildBuilder<'_>) {
 pub(crate) struct CheckBox(M78Button);
 
 /// A button with a box that is ticked while it is on.
-pub(crate) fn check_button(r: &mut ChildBuilder<'_>, kind: M78Button, label: &str, width: Val, height: f32, size: f32) {
+pub(crate) fn check_button(r: &mut ChildSpawnerCommands<'_>, kind: M78Button, label: &str, width: Val, height: f32, size: f32) {
     let node = Node {
         width,
         height: Val::Px(height),
@@ -2337,20 +2338,20 @@ pub(crate) fn check_button(r: &mut ChildBuilder<'_>, kind: M78Button, label: &st
         overflow: Overflow::clip(),
         ..default()
     };
-    r.spawn((Button, kind, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block)).with_children(|b| {
+    r.spawn((Button, kind, node, BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block)).with_children(|b| {
         spawn_check_box(b, kind);
         b.spawn((
             Text::new(label),
-            TextFont { font_size: size, ..default() },
+            TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(BUTTON_TEXT),
-            TextLayout::new_with_linebreak(bevy::text::LineBreak::NoWrap),
+            TextLayout::linebreak(bevy::text::LineBreak::NoWrap),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
 
-pub(crate) fn spawn_check_box(b: &mut ChildBuilder<'_>, kind: M78Button) {
+pub(crate) fn spawn_check_box(b: &mut ChildSpawnerCommands<'_>, kind: M78Button) {
     b.spawn((
         Node {
             width: Val::Px(20.0),
@@ -2362,13 +2363,13 @@ pub(crate) fn spawn_check_box(b: &mut ChildBuilder<'_>, kind: M78Button) {
         },
         NoChrome,
         BackgroundColor(FIELD_BG),
-        BorderColor(BRASS),
+        BorderColor::all(BRASS),
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_children(|frame| {
         let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-        frame.spawn((CheckBox(kind), Tick, node, Visibility::Hidden, FocusPolicy::Pass, PickingBehavior::IGNORE));
+        frame.spawn((CheckBox(kind), Tick, node, Visibility::Hidden, FocusPolicy::Pass, Pickable::IGNORE));
     });
 }
 
@@ -2395,7 +2396,7 @@ pub(crate) fn chosen(online: &OnlineState, b: M78Button) -> bool {
 }
 
 /// The AI's level: five by name, all twenty by steps.
-pub(crate) fn spawn_ai_level_row(parent: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_ai_level_row(parent: &mut ChildSpawnerCommands<'_>) {
     parent.spawn((AiLevelRow, Node { display: Display::None, ..row(4.0) })).with_children(|r| {
         for (i, (label, _)) in AI_PRESETS.into_iter().enumerate() {
             button(r, M78Button::AmAiPreset(i as u8), label, None, Val::Px(72.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
@@ -2406,12 +2407,12 @@ pub(crate) fn spawn_ai_level_row(parent: &mut ChildBuilder<'_>) {
     });
 }
 
-pub(crate) fn spawn_launch_now(r: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_launch_now(r: &mut ChildSpawnerCommands<'_>) {
     let label = "LAUNCH NOW WITH AI";
     button(r, M78Button::AmLaunchNow, label, None, Val::Px(300.0), 44.0, 14.0, GO, GO_EDGE);
 }
 
-pub(crate) fn spawn_link_steam(r: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_link_steam(r: &mut ChildSpawnerCommands<'_>) {
     let label = "Link Steam / Import CoH2 Rank";
     button(r, M78Button::LinkSteam, label, None, Val::Px(250.0), 30.0, 13.0, ROW_BG, BRASS);
 }
@@ -2428,7 +2429,7 @@ pub(crate) struct OnlineSlate;
 /// Width of the frame that shows round [`OnlineSlate`], px.
 pub(crate) const ONLINE_FRAME_PX: f32 = 12.0;
 
-fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: impl FnOnce(&mut ChildBuilder<'_>)) {
+fn modal_scrim(root: &mut ChildSpawnerCommands<'_>, layer: M78Layer, width: f32, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     root.spawn((
         layer,
         Node {
@@ -2464,7 +2465,7 @@ fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: i
                 },
                 Chrome::Plate(Plate::Window),
                 BackgroundColor(PANEL_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ))
             .with_children(|frame| {
                 frame
@@ -2482,7 +2483,7 @@ fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: i
                         },
                         NoChrome,
                         BackgroundColor(crate::gui::OPTIONS_SLATE),
-                        BorderColor(Color::srgba(0.01, 0.012, 0.016, 0.95)),
+                        BorderColor::all(Color::srgba(0.01, 0.012, 0.016, 0.95)),
                     ))
                     .with_children(body);
             });
@@ -2490,7 +2491,7 @@ fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: i
 }
 
 /// The Custom Matches window and the Automatch War Room, children of the lobby root.
-pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
+pub fn spawn_online_modals(root: &mut ChildSpawnerCommands<'_>) {
     modal_scrim(root, M78Layer::Browser, 1134.0, |m| {
         spawn_paper_header(m, "BROWSE MATCHES");
         m.spawn(row(6.0)).with_children(|r| {
@@ -2511,7 +2512,7 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 BackgroundColor(FIELD_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
                 FocusPolicy::Block,
             ))
             .with_children(|f| text_node(f, "Search map or room...", 13.0, MUTED, Some(M78Text::BrowserSearch), None));
@@ -2538,7 +2539,7 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 BackgroundColor(ROW_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ))
             .with_children(|line| {
                 for (col, (_, w)) in BROWSER_COLS.into_iter().enumerate() {
@@ -2572,7 +2573,7 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
 }
 
 /// The post-match rank badge (a child of the victory banner and the stats dossier).
-pub fn spawn_postgame_rank_badge(parent: &mut ChildBuilder<'_>) {
+pub fn spawn_postgame_rank_badge(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             M78PostgameBadge,
@@ -2586,7 +2587,7 @@ pub fn spawn_postgame_rank_badge(parent: &mut ChildBuilder<'_>) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.10, 0.08, 0.05, 0.92)),
-            BorderColor(GO_EDGE),
+            BorderColor::all(GO_EDGE),
         ))
         .with_children(|badge| text_node(badge, "", 15.0, GO_EDGE, Some(M78Text::PostgameRank), None));
 }
@@ -2799,7 +2800,7 @@ pub fn poll_online(
     mut online: ResMut<OnlineState>,
     mut lobby: ResMut<LobbyState>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut typed: EventReader<KeyboardInput>,
+    mut typed: MessageReader<KeyboardInput>,
     mut bridge: Option<ResMut<crate::SessionPeerBridge>>,
     alert: Option<ResMut<MatchFoundAlert>>,
     cards: Option<ResMut<PlayerCardRegistry>>,
@@ -2887,7 +2888,7 @@ pub fn reveal_online_room(mut online: ResMut<OnlineState>, mut lists: Query<(&su
     online.reveal_room = false;
     for (kind, mut scroll) in &mut lists {
         if *kind == super::ListScroll::Sidebar {
-            scroll.offset_y = 100_000.0;
+            scroll.y = 100_000.0;
         }
     }
 }
@@ -2985,7 +2986,7 @@ pub fn sync_online_ui(
         let (fill, border, shown) = online_button_style(&online, &lobby, *b, &visible, pool.len());
         let (fill, border) = button_hover_style(fill, border, interaction.copied().unwrap_or(Interaction::None));
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
         set_display(&mut node, shown);
     }
     for (role, mut text, mut color) in &mut texts {

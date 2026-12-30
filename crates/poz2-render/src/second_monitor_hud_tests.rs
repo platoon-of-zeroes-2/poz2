@@ -63,7 +63,7 @@ fn the_second_monitor_shows_the_ticker_and_the_stock() {
         assert_eq!(app.world().get::<Node>(fill).unwrap().width, Val::Percent(percent));
         let paint = app.world().get::<BackgroundColor>(fill).unwrap().0;
         assert_eq!(paint, crate::gui::vp_bar_fill_color(own), "blue for yours, red for theirs");
-        let frame = app.world().get::<Parent>(fill).unwrap().get();
+        let frame = app.world().get::<ChildOf>(fill).unwrap().parent();
         assert_eq!(app.world().get::<Chrome>(frame), Some(&Chrome::Plate(Plate::Ticker)));
     }
     let sim = app.world().resource::<SimResource>();
@@ -103,7 +103,7 @@ fn the_second_monitor_hud_fits_the_window() {
             let part = *app.world().get::<SecondMonitorHud>(e).unwrap();
             // A fill lies in its bar; the bar is what has to keep its place.
             let e = if matches!(part, SecondMonitorHud::Fill { .. }) {
-                app.world().get::<Parent>(e).unwrap().get()
+                app.world().get::<ChildOf>(e).unwrap().parent()
             } else {
                 e
             };

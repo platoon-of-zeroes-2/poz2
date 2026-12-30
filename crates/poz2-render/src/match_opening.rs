@@ -202,7 +202,7 @@ pub(crate) fn run_opening(
     sim: Res<SimResource>,
     bridge: Option<Res<SessionPeerBridge>>,
     mut opening: ResMut<MatchOpening>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
 ) {
     let Some(mut run) = opening.0 else { return };
     // Back to the menu, or on to the next match.
@@ -244,7 +244,7 @@ pub(crate) fn run_opening(
         // Of two that fall in one slow frame only the later is heard.
         if run.waited.is_none() && due > run.heard && run.secs < END_SECS {
             run.heard = due;
-            sfx.send(if run.counts() { GameSfx::OpeningTick } else { GameSfx::BattleCommences });
+            sfx.write(if run.counts() { GameSfx::OpeningTick } else { GameSfx::BattleCommences });
         }
     }
     let waits = match run.clock {
@@ -273,11 +273,11 @@ fn draw_opening(
     options: Option<Res<GameOptions>>,
     screens: Query<Entity, Or<(With<OpeningRim>, With<OpeningLineBox>)>>,
     mut rims: Query<(&mut BackgroundColor, Option<&mut ImageNode>), RimOnly>,
-    mut lines: Query<(&mut Text, &mut TextFont, &mut TextColor, &mut Transform), With<OpeningLine>>,
+    mut lines: Query<(&mut Text, &mut TextFont, &mut TextColor, &mut UiTransform), With<OpeningLine>>,
 ) {
     let Some(run) = opening.0.filter(|run| run.began.is_some()) else {
         for screen in &screens {
-            commands.entity(screen).despawn_recursive();
+            commands.entity(screen).despawn();
         }
         return;
     };
@@ -297,10 +297,10 @@ fn draw_opening(
     for (mut text, mut font, mut color, mut transform) in &mut lines {
         if text.0 != run.line() {
             text.0 = run.line().into();
-            font.font_size = line_px(&run);
+            font.font_size = FontSize::Px(line_px(&run));
         }
         color.0 = HUD_GOLD_BRIGHT.with_alpha(run.line_alpha());
-        transform.scale = Vec3::splat(if still { 1.0 } else { run.line_scale() });
+        transform.scale = Vec2::splat(if still { 1.0 } else { run.line_scale() });
     }
 }
 
@@ -333,19 +333,19 @@ fn spawn_opening(commands: &mut Commands, run: &Run) {
         whole_screen.clone(),
         BackgroundColor(flat_rim(run)),
         GlobalZIndex(RIM_Z),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
     commands
-        .spawn((OpeningLineBox, NoChrome, whole_screen, GlobalZIndex(LINE_Z), PickingBehavior::IGNORE))
+        .spawn((OpeningLineBox, NoChrome, whole_screen, GlobalZIndex(LINE_Z), Pickable::IGNORE))
         .with_children(|screen| {
             screen.spawn((
                 OpeningLine,
                 HudTitle,
                 Text::new(run.line()),
-                TextFont { font_size: line_px(run), ..default() },
+                TextFont { font_size: FontSize::Px(line_px(run)), ..default() },
                 TextColor(HUD_GOLD_BRIGHT),
-                TextLayout::new_with_justify(JustifyText::Center),
-                PickingBehavior::IGNORE,
+                TextLayout::justify(Justify::Center),
+                Pickable::IGNORE,
             ));
         });
 }

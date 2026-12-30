@@ -13,7 +13,7 @@
 //! darkens its corners.
 
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::widget::NodeImageMode;
 
@@ -175,7 +175,7 @@ pub(crate) fn sync_team_panel_look(
         (Entity, &LobbyRosterColumn, &mut BackgroundColor, Option<&mut ImageNode>, Option<&ScrollPosition>),
         Without<LobbyPanelVignette>,
     >,
-    mut vignettes: Query<(Entity, &Parent, &mut Node, Option<&mut ImageNode>), With<LobbyPanelVignette>>,
+    mut vignettes: Query<(Entity, &ChildOf, &mut Node, Option<&mut ImageNode>), With<LobbyPanelVignette>>,
 ) {
     let Some(lobby) = lobby else { return };
     if columns.is_empty() {
@@ -218,7 +218,7 @@ pub(crate) fn sync_team_panel_look(
             }
         }
         // A scrolled column moves its children; the shade stays over the visible box.
-        let scrolled = columns.get(parent.get()).ok().and_then(|c| c.4).map_or(0.0, |s| s.offset_y);
+        let scrolled = columns.get(parent.parent()).ok().and_then(|c| c.4).map_or(0.0, |s| s.y);
         let top = Val::Px(scrolled.max(0.0));
         if node.top != top {
             node.top = top;

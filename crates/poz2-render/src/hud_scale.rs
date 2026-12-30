@@ -183,7 +183,7 @@ pub(crate) fn sync_responsive_ui_scale(
     lobby: Option<Res<LobbyState>>,
     mut ui_scale: ResMut<UiScale>,
 ) {
-    let Ok(win) = windows.get_single() else {
+    let Ok(win) = windows.single() else {
         return;
     };
     let choice = options.as_deref().map_or(HudScale::Auto, |o| o.hud_scale);
@@ -268,7 +268,7 @@ pub(crate) fn hud_canvas(
     windows: &Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<&UiScale>,
 ) -> Vec2 {
-    match (windows.get_single(), ui_scale) {
+    match (windows.single(), ui_scale) {
         (Ok(w), Some(scale)) => Vec2::new(w.width(), w.height()) / scale.0.max(0.01),
         _ => Vec2::INFINITY,
     }

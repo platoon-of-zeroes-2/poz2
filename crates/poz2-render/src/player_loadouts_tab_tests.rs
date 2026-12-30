@@ -158,7 +158,7 @@ fn the_tab_fits_and_highlights_the_pick_at_every_size() {
         assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{what}");
         assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{what}");
         let k = app.world().resource::<UiScale>().0;
-        let window = app.world_mut().query_filtered::<Entity, With<LoadoutsWindow>>().single(app.world());
+        let window = app.world_mut().query_filtered::<Entity, With<LoadoutsWindow>>().single(app.world()).unwrap();
         let window = rect_of(app.world(), window).expect("open");
         assert!(window.min.x >= 0.0 && window.min.y >= 0.0, "{what}: {window:?}");
         assert!(window.max.x <= w / k && window.max.y <= h / k, "{what}: {window:?}");

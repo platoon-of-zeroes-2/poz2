@@ -122,7 +122,7 @@ fn m58_fx_quads_show_one_cell_and_streaks_run_along_u() {
     // A puff quad maps the cell's U across X and V down Y, inside the cell only.
     let quad = fx_cell_quad(Vec2::new(0.5, 0.25), Vec2::new(0.75, 0.5), Vec2::ONE, false);
     let uvs = match quad.attribute(Mesh::ATTRIBUTE_UV_0) {
-        Some(bevy::render::mesh::VertexAttributeValues::Float32x2(v)) => v.clone(),
+        Some(bevy::mesh::VertexAttributeValues::Float32x2(v)) => v.clone(),
         _ => panic!("uvs"),
     };
     for uv in &uvs {
@@ -132,8 +132,8 @@ fn m58_fx_quads_show_one_cell_and_streaks_run_along_u() {
     let streak = fx_cell_quad(Vec2::ZERO, Vec2::new(1.0, 0.125), Vec2::ONE, true);
     let (pos, uvs) = match (streak.attribute(Mesh::ATTRIBUTE_POSITION), streak.attribute(Mesh::ATTRIBUTE_UV_0)) {
         (
-            Some(bevy::render::mesh::VertexAttributeValues::Float32x3(p)),
-            Some(bevy::render::mesh::VertexAttributeValues::Float32x2(u)),
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(p)),
+            Some(bevy::mesh::VertexAttributeValues::Float32x2(u)),
         ) => (p.clone(), u.clone()),
         _ => panic!("attrs"),
     };
@@ -262,7 +262,7 @@ fn m58_live_explosion_layers_draw_one_cell_per_sprite() {
         assert_eq!(quads.len() as u32, layout.frames(), "{layer:?}");
         for (f, h) in quads.iter().enumerate() {
             let mesh = meshes.get(h).expect("quad");
-            let Some(bevy::render::mesh::VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
             else {
                 panic!("uvs");
             };
@@ -709,7 +709,7 @@ fn m58_team_weapon_barrels_stay_inside_their_drawn_firing_arc() {
 fn px(v: Val) -> Option<f32> {
     match v {
         Val::Px(p) => Some(p),
-        Val::Auto | Val::Percent(_) | Val::Vw(_) | Val::Vh(_) | Val::VMin(_) | Val::VMax(_) => None,
+        Val::Auto | Val::Percent(_) | Val::Vw(_) | Val::Vh(_) | Val::VMin(_) | Val::VMax(_) | Val::Em(_) | Val::Rem(_) => None,
     }
 }
 
@@ -736,7 +736,7 @@ fn min_content(world: &World, e: Entity, horizontal: bool) -> f32 {
     let mut total: f32 = 0.0;
     let mut count = 0;
     if let Some(children) = world.get::<Children>(e) {
-        for &c in children.iter() {
+        for c in children.iter() {
             let Some(cn) = world.get::<Node>(c) else { continue };
             if cn.position_type == PositionType::Absolute || cn.display == Display::None {
                 continue;
@@ -802,7 +802,7 @@ fn m58_hud_fits_1080p_1440p_and_4k_at_every_hud_scale() {
         let world = app.world();
         let roots: Vec<Entity> = world
             .iter_entities()
-            .filter(|e| !e.contains::<Parent>() && e.contains::<Node>())
+            .filter(|e| !e.contains::<ChildOf>() && e.contains::<Node>())
             .map(|e| e.id())
             .collect();
         assert!(roots.len() >= 8, "{faction:?}: {} HUD roots", roots.len());

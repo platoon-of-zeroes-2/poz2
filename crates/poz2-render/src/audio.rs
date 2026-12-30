@@ -53,7 +53,7 @@ pub fn lobby_chime_clip(chime: LobbyChime) -> &'static str {
     }
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub enum GameSfx {
     UiClick,
     EventCue,
@@ -1522,7 +1522,7 @@ impl AudioBank {
         if let Some(track) = self.music_ambient.first() {
             commands.spawn((
                 AudioPlayer::new(track.clone()),
-                PlaybackSettings::LOOP.with_volume(Volume::new(MIX_MUSIC_AMBIENT_GAIN)),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(MIX_MUSIC_AMBIENT_GAIN)),
                 (FlatSound(MIX_MUSIC_AMBIENT_GAIN), AudioBus::Music),
                 BackgroundMusicTrack,
                 AmbientMusicTrack,
@@ -1531,7 +1531,7 @@ impl AudioBank {
         if let Some(track) = self.music_combat.first() {
             commands.spawn((
                 AudioPlayer::new(track.clone()),
-                PlaybackSettings::LOOP.with_volume(Volume::new(0.0)),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
                 BackgroundMusicTrack,
                 CombatMusicTrack,
             ));
@@ -1546,7 +1546,7 @@ impl AudioBank {
         };
         commands.spawn((
             AudioPlayer::new(drive.clone()),
-            PlaybackSettings::LOOP.with_volume(Volume::new(0.0)),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
             TankEngineLoop,
         ));
     }
@@ -2131,7 +2131,7 @@ fn spatial_bundle(
     (
         AudioPlayer::new(handle),
         settings
-            .with_volume(Volume::new(gain * spatial_compensation(pan)))
+            .with_volume(Volume::Linear(gain * spatial_compensation(pan)))
             .with_spatial(true)
             .with_spatial_scale(SpatialScale::new(1.0)),
         Transform::from_translation(pos),
@@ -2229,7 +2229,7 @@ fn play_attack_alert(commands: &mut Commands, handle: Option<Handle<AudioSource>
         let gain = volume.clamp(0.01, 1.0);
         commands.spawn((
             AudioPlayer::new(h),
-            PlaybackSettings::DESPAWN.with_volume(Volume::new(gain)),
+            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain)),
             FlatSound(gain),
             AudioBus::Voice,
             AttackAlertVoice,
@@ -2245,7 +2245,7 @@ fn play_flat(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volum
         let gain = volume.clamp(0.01, 1.0);
         commands.spawn((
             AudioPlayer::new(h),
-            PlaybackSettings::DESPAWN.with_volume(Volume::new(gain)),
+            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain)),
             FlatSound(gain),
             bus,
         ));
@@ -2260,21 +2260,21 @@ pub(crate) fn level_flat_sounds(
     master: Option<Res<GlobalVolume>>,
     alerts: Query<(), With<AttackAlertVoice>>,
     mut was_alert: Local<bool>,
-    mut sounds: Query<(&FlatSound, &AudioBus, &mut PlaybackSettings, Option<&AudioSink>, Has<AttackAlertVoice>)>,
+    mut sounds: Query<(&FlatSound, &AudioBus, &mut PlaybackSettings, Option<&mut AudioSink>, Has<AttackAlertVoice>)>,
 ) {
     let alert = !alerts.is_empty();
     let turned = std::mem::replace(&mut *was_alert, alert) != alert;
     let moved = turned || options.as_ref().is_some_and(|o| o.is_changed()) || master.as_ref().is_some_and(|m| m.is_changed());
-    let master = master.map_or(1.0, |m| m.volume.get());
+    let master = master.map_or(1.0, |m| m.volume.to_linear());
     for (sound, bus, mut settings, sink, is_alert) in &mut sounds {
         let duck = if alert && !is_alert && *bus == AudioBus::Voice { UNDER_ALERT_DUCK } else { 1.0 };
         let level = sound.0 * duck * options.as_ref().map_or(1.0, |o| o.bus_volume(*bus));
         match sink {
             // Bevy applies the master volume as a sound starts, and only then.
-            Some(sink) if moved && *bus != AudioBus::Music => sink.set_volume(looping_volume(level, master)),
+            Some(mut sink) if moved && *bus != AudioBus::Music => sink.set_volume(Volume::Linear(looping_volume(level, master))),
             Some(_) => {}
             None if matches!(settings.mode, bevy::audio::PlaybackMode::Remove) => {}
-            None if settings.volume.get() != level => settings.volume = Volume::new(level),
+            None if settings.volume.to_linear() != level => settings.volume = Volume::Linear(level),
             None => {}
         }
     }
@@ -3790,11 +3790,11 @@ fn nearest_moving_tank(sim: &SimResource, ear: CameraEar) -> Option<(f32, bool)>
 
 fn silence_tank_engines(
     director: &mut AudioDirector,
-    layers: &Query<&AudioSink, With<TankEngineLoop>>,
+    layers: &mut TankLoopQuery,
 ) {
     director.engine_level = 0.0;
-    for sink in layers {
-        sink.set_volume(0.0);
+    for mut sink in layers {
+        sink.set_volume(Volume::Linear(0.0));
     }
 }
 
@@ -3804,7 +3804,7 @@ fn update_tank_engines(
     ear: CameraEar,
     dt: f32,
     master: f32,
-    layers: &Query<&AudioSink, With<TankEngineLoop>>,
+    layers: &mut TankLoopQuery,
 ) {
     let nearest = nearest_moving_tank(sim, ear);
     let target = nearest
@@ -3817,8 +3817,8 @@ fn update_tank_engines(
     } else {
         1.0
     };
-    for sink in layers {
-        sink.set_volume(looping_volume(director.engine_level * factor, master));
+    for mut sink in layers {
+        sink.set_volume(Volume::Linear(looping_volume(director.engine_level * factor, master)));
     }
 }
 
@@ -4107,8 +4107,8 @@ fn leave_battlefield_sound(
     sounds: &Query<Entity, BattlefieldSound>,
 ) {
     for sound in sounds {
-        if let Some(entity) = commands.get_entity(sound) {
-            entity.despawn_recursive();
+        if let Ok(mut entity) = commands.get_entity(sound) {
+            entity.despawn();
         }
     }
     director.m38.engine_squad = None;
@@ -4137,13 +4137,13 @@ pub fn update_game_audio(
     sim: Res<SimResource>,
     bank: Res<AudioBank>,
     mut director: ResMut<AudioDirector>,
-    mut sfx_events: EventReader<GameSfx>,
+    mut sfx_events: MessageReader<GameSfx>,
     chat: Option<Res<crate::chat_ping::ChatState>>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     cam_q: Query<&RtsCamera>,
-    ambient_q: Query<&AudioSink, With<AmbientMusicTrack>>,
-    combat_q: Query<&AudioSink, With<CombatMusicTrack>>,
-    engine_q: Query<&AudioSink, With<TankEngineLoop>>,
+    mut ambient_q: Query<&mut AudioSink, With<AmbientMusicTrack>>,
+    mut combat_q: Query<&mut AudioSink, (With<CombatMusicTrack>, Without<AmbientMusicTrack>)>,
+    mut engine_q: TankLoopQuery,
     mut timed_q: Query<(Entity, &mut TimedSfx)>,
     (global_volume, options, ctrl): (
         Res<GlobalVolume>,
@@ -4154,14 +4154,14 @@ pub fn update_game_audio(
     // ambience bed, the M47 spatial listener and the battlefield's sounds share one tuple.
     (mut m38_engine_q, mut bed_q, listener_q, battlefield_q): (
         EngineLoopQuery,
-        Query<(Entity, &mut AmbienceBedLoop, Option<&AudioSink>)>,
+        AmbienceBedQuery,
         Query<(), With<GameAudioListener>>,
         Query<Entity, BattlefieldSound>,
     ),
 ) {
     ensure_listener(&mut commands, !listener_q.is_empty());
     let dt = time.delta_secs();
-    let bus = |bus| global_volume.volume.get() * options.as_ref().map_or(1.0, |o| o.bus_volume(bus));
+    let bus = |bus| global_volume.volume.to_linear() * options.as_ref().map_or(1.0, |o| o.bus_volume(bus));
     let (music, sfx) = (bus(AudioBus::Music), bus(AudioBus::Sfx));
     director.click_cd = (director.click_cd - dt).max(0.0);
     director.voice_cd = (director.voice_cd - dt).max(0.0);
@@ -4221,15 +4221,15 @@ pub fn update_game_audio(
     let blend = director.combat_intensity.clamp(0.0, 1.0);
     let ambient_vol = music_gate * MIX_MUSIC_AMBIENT_GAIN * (1.0 - blend * 0.78);
     let combat_vol = music_gate * MIX_MUSIC_COMBAT_GAIN * blend;
-    for sink in &ambient_q {
-        sink.set_volume(looping_volume(ambient_vol, music));
+    for mut sink in &mut ambient_q {
+        sink.set_volume(Volume::Linear(looping_volume(ambient_vol, music)));
     }
-    for sink in &combat_q {
-        sink.set_volume(looping_volume(combat_vol, music));
+    for mut sink in &mut combat_q {
+        sink.set_volume(Volume::Linear(looping_volume(combat_vol, music)));
     }
 
     if director.muted {
-        silence_tank_engines(&mut director, &engine_q);
+        silence_tank_engines(&mut director, &mut engine_q);
         silence_m38_engines(&mut m38_engine_q);
         silence_ambience_bed(&mut bed_q);
         note_world_without_playing(&mut director, &sim);
@@ -4239,17 +4239,17 @@ pub fn update_game_audio(
     }
 
     let ear = cam_q
-        .get_single()
+        .single()
         .map(CameraEar::from_camera)
         .unwrap_or_else(|_| CameraEar::at(Vec3::ZERO));
     // Speech stays silent when the local player is missing, instead of speaking Soviet.
     let speech_faction = local_faction_known(&sim);
     if in_menu {
-        silence_tank_engines(&mut director, &engine_q);
+        silence_tank_engines(&mut director, &mut engine_q);
     } else if bank.m38.has_engines() {
         // M38: each vehicle's own retail engine, idle or moving, replaces the one
         // shared T-34 drive loop.
-        silence_tank_engines(&mut director, &engine_q);
+        silence_tank_engines(&mut director, &mut engine_q);
         update_m38_engines(
             &mut commands,
             &mut director,
@@ -4261,7 +4261,7 @@ pub fn update_game_audio(
             &mut m38_engine_q,
         );
     } else {
-        update_tank_engines(&mut director, &sim, ear, dt, sfx, &engine_q);
+        update_tank_engines(&mut director, &sim, ear, dt, sfx, &mut engine_q);
     }
     if !in_menu {
         update_engine_sputter(&mut commands, &mut director, &bank, &sim, ear, dt);
@@ -10709,6 +10709,17 @@ fn loudest_engine(
     best.filter(|b| b.3 > INAUDIBLE_GAIN * 0.5)
 }
 
+// The sinks of the music, the tank loop and the ambience bed are changed in one system: each
+// query says that it leaves the others' alone.
+type TankLoopQuery<'w, 's, 'a> =
+    Query<'w, 's, &'a mut AudioSink, (With<TankEngineLoop>, Without<AmbientMusicTrack>, Without<CombatMusicTrack>)>;
+type AmbienceBedQuery<'w, 's, 'a, 'b> = Query<
+    'w,
+    's,
+    (Entity, &'a mut AmbienceBedLoop, Option<&'b mut AudioSink>),
+    (Without<AmbientMusicTrack>, Without<CombatMusicTrack>, Without<TankEngineLoop>),
+>;
+
 /// Engine-loop query (M47: spatial sinks, with the emitter's transform to pan them).
 type EngineLoopQuery<'w, 's, 'a, 'b, 'c> = Query<
     'w,
@@ -10716,7 +10727,7 @@ type EngineLoopQuery<'w, 's, 'a, 'b, 'c> = Query<
     (
         Entity,
         &'a mut M38EngineLoop,
-        Option<&'b SpatialAudioSink>,
+        Option<&'b mut SpatialAudioSink>,
         &'c mut Transform,
     ),
 >;
@@ -10754,8 +10765,8 @@ fn update_m38_engines(
         if tf.translation.distance_squared(pos) > 1e-6 {
             tf.translation = pos;
         }
-        if let Some(sink) = sink {
-            sink.set_volume(looping_volume(lp.level, master) * spatial_compensation(lp.pan));
+        if let Some(mut sink) = sink {
+            sink.set_volume(Volume::Linear(looping_volume(lp.level, master) * spatial_compensation(lp.pan)));
         }
         if goal == 0.0 && lp.level == 0.0 {
             commands.entity(entity).despawn();
@@ -10769,7 +10780,7 @@ fn update_m38_engines(
                 commands.spawn((
                     AudioPlayer::new(h),
                     PlaybackSettings::LOOP
-                        .with_volume(Volume::new(0.0))
+                        .with_volume(Volume::Linear(0.0))
                         .with_spatial(true)
                         .with_spatial_scale(SpatialScale::new(1.0)),
                     Transform::from_translation(pos),
@@ -10791,8 +10802,8 @@ fn update_m38_engines(
 fn silence_m38_engines(loops: &mut EngineLoopQuery<'_, '_, '_, '_, '_>) {
     for (_, mut lp, sink, _) in loops.iter_mut() {
         lp.level = 0.0;
-        if let Some(sink) = sink {
-            sink.set_volume(0.0);
+        if let Some(mut sink) = sink {
+            sink.set_volume(Volume::Linear(0.0));
         }
     }
 }
@@ -12865,7 +12876,7 @@ fn update_ambience_bed(
     sim: &SimResource,
     dt: f32,
     master: f32,
-    loops: &mut Query<(Entity, &mut AmbienceBedLoop, Option<&AudioSink>)>,
+    loops: &mut AmbienceBedQuery,
 ) {
     let biome = director.scape.biome_for(&sim.world);
     let pool = bank.m38.pool(M38Key::Scape(biome.bed()));
@@ -12880,8 +12891,8 @@ fn update_ambience_bed(
             _ => 0.0,
         };
         lp.level = approach_slow(lp.level, goal, dt, 2.5);
-        if let Some(sink) = sink {
-            sink.set_volume(looping_volume(lp.level, master));
+        if let Some(mut sink) = sink {
+            sink.set_volume(Volume::Linear(looping_volume(lp.level, master)));
         }
         if goal == 0.0 && lp.level == 0.0 {
             commands.entity(entity).despawn();
@@ -12891,7 +12902,7 @@ fn update_ambience_bed(
         && let Some(h) = director.pick(pool) {
             commands.spawn((
                 AudioPlayer::new(h),
-                PlaybackSettings::LOOP.with_volume(Volume::new(0.0)),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
                 AmbienceBedLoop { biome, level: 0.0 },
             ));
             director.scape.bed_pending = Some(biome);
@@ -12900,11 +12911,11 @@ fn update_ambience_bed(
     director.scape.bed_pending = None;
 }
 
-fn silence_ambience_bed(loops: &mut Query<(Entity, &mut AmbienceBedLoop, Option<&AudioSink>)>) {
+fn silence_ambience_bed(loops: &mut AmbienceBedQuery) {
     for (_, mut lp, sink) in loops.iter_mut() {
         lp.level = 0.0;
-        if let Some(sink) = sink {
-            sink.set_volume(0.0);
+        if let Some(mut sink) = sink {
+            sink.set_volume(Volume::Linear(0.0));
         }
     }
 }
@@ -15359,7 +15370,7 @@ mod tests {
         // equal-power pan compensation, which the stereo tests check on their own.
         let mut q = world.query::<(&AudioPlayer, &PlaybackSettings, Option<&SpatialEmitter>)>();
         q.iter(&world)
-            .map(|(_, s, e)| e.map_or(s.volume.get(), |e| e.gain))
+            .map(|(_, s, e)| e.map_or(s.volume.to_linear(), |e| e.gain))
             .collect()
     }
 
@@ -15630,7 +15641,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let reply = world.spawn((PlaybackSettings::DESPAWN, FlatSound(0.8), AudioBus::Voice)).id();
         world.run_system_once(level_flat_sounds).unwrap();
-        let level = world.get::<PlaybackSettings>(reply).unwrap().volume.get();
+        let level = world.get::<PlaybackSettings>(reply).unwrap().volume.to_linear();
         assert!((level - 0.8 * UNDER_ALERT_DUCK).abs() < 1e-4, "{level}");
     }
 
@@ -18884,7 +18895,7 @@ mod tests {
                 bounds_half_z: 500.0,
                 base_elevation: 0.0,
             };
-            let view = cam.compute_transform().compute_matrix().inverse();
+            let view = cam.compute_transform().to_matrix().inverse();
             let ear = CameraEar::from_camera(&cam);
             assert_eq!(ear.pan(focus.x, focus.z), 0.0, "centred at yaw {yaw}");
             for (dx, dz) in [
@@ -19025,7 +19036,7 @@ mod tests {
         world.insert_resource(empty_bank());
         world.insert_resource(AudioDirector::default());
         world.insert_resource(GlobalVolume::default());
-        world.init_resource::<Events<GameSfx>>();
+        world.init_resource::<Messages<GameSfx>>();
         world
     }
 
@@ -19069,7 +19080,7 @@ mod tests {
         bank.ui_lobby.insert(LobbyChime::MatchStart, retail_hit.clone());
         bank.opening_drum = drum.clone();
         let mut played = |event: GameSfx| {
-            world.resource_mut::<Events<GameSfx>>().send(event);
+            world.resource_mut::<Messages<GameSfx>>().write(event);
             hear(&mut world, &[]);
             let sounds: Vec<(Entity, Handle<AudioSource>, f32)> = world
                 .query::<(Entity, &AudioPlayer, &FlatSound)>()
@@ -19077,7 +19088,7 @@ mod tests {
                 .map(|(e, player, sound)| (e, player.0.clone(), sound.0))
                 .collect();
             sounds.iter().for_each(|(e, ..)| assert!(world.despawn(*e)));
-            world.resource_mut::<Events<GameSfx>>().clear();
+            world.resource_mut::<Messages<GameSfx>>().clear();
             sounds.into_iter().map(|(_, clip, level)| (clip, level)).collect::<Vec<_>>()
         };
         let launch = played(GameSfx::Lobby(LobbyChime::MatchStart));
@@ -19111,10 +19122,10 @@ mod tests {
         let heard = |bank: AudioBank| {
             let mut world = sounding_world();
             world.insert_resource(bank);
-            world.send_event(GameSfx::ResearchStarted);
+            world.write_message(GameSfx::ResearchStarted);
             hear(&mut world, &[]);
             let mut sounds = world.query::<(&AudioPlayer, &PlaybackSettings)>();
-            sounds.iter(&world).map(|(a, p)| (a.0.clone(), p.volume.get())).collect::<Vec<_>>()
+            sounds.iter(&world).map(|(a, p)| (a.0.clone(), p.volume.to_linear())).collect::<Vec<_>>()
         };
         let mut bank = empty_bank();
         bank.ui_event = vec![event.clone()];
@@ -19199,10 +19210,10 @@ mod tests {
         let mut press = |after: f32| {
             let before = world.query::<&AudioPlayer>().iter(&world).count();
             world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(after));
-            world.send_event(GameSfx::UiClick);
-            world.send_event(GameSfx::UiClick);
+            world.write_message(GameSfx::UiClick);
+            world.write_message(GameSfx::UiClick);
             hear(&mut world, &[]);
-            world.resource_mut::<Events<GameSfx>>().clear();
+            world.resource_mut::<Messages<GameSfx>>().clear();
             world.query::<&AudioPlayer>().iter(&world).count() - before
         };
         assert_eq!([press(0.0), press(0.016), press(0.2)], [1, 0, 1]);
@@ -19253,7 +19264,7 @@ mod tests {
             queue.apply(&mut world);
             world.run_system_once(level_flat_sounds).unwrap();
             let mut q = world.query::<(&AudioBus, &PlaybackSettings)>();
-            let level = |bus| q.iter(&world).find(|(b, _)| **b == bus).unwrap().1.volume.get();
+            let level = |bus| q.iter(&world).find(|(b, _)| **b == bus).unwrap().1.volume.to_linear();
             [AudioBus::Music, AudioBus::Voice, AudioBus::Sfx].map(level)
         };
         let near = |got: [f32; 3], want: [f32; 3]| {
@@ -19277,10 +19288,21 @@ mod tests {
             calls: RefCell<Vec<&'static str>>,
         }
         impl AudioSinkPlayback for Stem {
-            fn volume(&self) -> f32 {
-                1.0
+            fn volume(&self) -> Volume {
+                Volume::Linear(1.0)
             }
-            fn set_volume(&self, _: f32) {}
+            fn set_volume(&mut self, _: Volume) {}
+            fn is_muted(&self) -> bool {
+                false
+            }
+            fn mute(&mut self) {}
+            fn unmute(&mut self) {}
+            fn position(&self) -> std::time::Duration {
+                std::time::Duration::ZERO
+            }
+            fn try_seek(&self, _: std::time::Duration) -> Result<(), bevy::audio::SeekError> {
+                Ok(())
+            }
             fn speed(&self) -> f32 {
                 1.0
             }
@@ -19356,12 +19378,12 @@ mod tests {
                 assert_eq!(settings.spatial_scale.map(|s| s.0), Some(Vec3::ONE));
                 assert_eq!(gt.translation(), spatial_emitter_pos(e.pan));
                 let expect = e.gain * spatial_compensation(e.pan);
-                assert!((settings.volume.get() - expect).abs() < 1e-5);
+                assert!((settings.volume.to_linear() - expect).abs() < 1e-5);
                 let (l, r) = rodio_channel_gains(gt.translation(), ears.0, ears.1);
                 spatial.push((e.pan, l, r, timed.is_some()));
             } else {
                 assert!(emitter.is_none() && gt.is_none());
-                centred.push(settings.volume.get());
+                centred.push(settings.volume.to_linear());
             }
         }
         // The 0.005 shot is below the audible floor and never spawns.
@@ -20880,7 +20902,7 @@ mod tests {
         let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
         let s = w.squads.get_mut(&tank).unwrap();
         (s.x, s.z) = (0.0, 30.0);
-        let clips = [1u128, 2, 3].map(|n| Handle::weak_from_u128(0xA2_0000 + n));
+        let clips = [1u128, 2, 3].map(|n| crate::handle_from_u128(0xA2_0000 + n));
         let mut bank = empty_bank();
         let [ring, crunch, burst] = clips.clone();
         (bank.shell_ricochet, bank.armor_pierced, bank.shell_impact) = (vec![ring], vec![crunch], vec![burst]);
@@ -21934,11 +21956,11 @@ mod match_found_chime_tests {
     fn the_made_up_chime_is_audible_and_never_clips() {
         use bevy::audio::Decodable;
         let wav = match_found_bells();
-        let samples: Vec<i16> = AudioSource { bytes: wav.clone().into() }.decoder().collect();
+        let samples: Vec<f32> = AudioSource { bytes: wav.clone().into() }.decoder().collect();
         assert_eq!(samples.len() * 2 + 44, wav.len(), "the header matches the data");
-        let peak = samples.iter().map(|s| i32::from(*s).abs()).max().unwrap();
-        assert!((8_000..32_000).contains(&peak), "{peak}");
-        assert!(samples.last().unwrap().abs() < 50, "it ends in silence");
+        let peak = samples.iter().fold(0.0f32, |a, s| a.max(s.abs())) * 32_768.0;
+        assert!((8_000.0..32_000.0).contains(&peak), "{peak}");
+        assert!(samples.last().unwrap().abs() * 32_768.0 < 50.0, "it ends in silence");
     }
 
     /// The count and the start of a match are heard, and the start stands out.
@@ -21946,8 +21968,7 @@ mod match_found_chime_tests {
     fn the_made_up_opening_is_audible_and_never_clips() {
         use bevy::audio::Decodable;
         let heard = |wav: Vec<u8>| {
-            let samples: Vec<f32> =
-                AudioSource { bytes: wav.into() }.decoder().map(|s: i16| f32::from(s) / 32768.0).collect();
+            let samples: Vec<f32> = AudioSource { bytes: wav.into() }.decoder().collect();
             let peak = samples.iter().fold(0.0f32, |a, s| a.max(s.abs()));
             assert!((0.25..0.99).contains(&peak), "{peak}");
             assert!(samples.last().unwrap().abs() < 0.002, "it ends in silence");

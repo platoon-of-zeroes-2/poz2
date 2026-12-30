@@ -298,7 +298,7 @@ fn a_dragged_facing_brings_a_tank_round_even_a_short_way_behind_it() {
     mouse(&mut app).clear();
     for x in [700.0, 800.0] {
         let mut windows = app.world_mut().query::<&mut Window>();
-        windows.single_mut(app.world_mut()).set_cursor_position(Some(Vec2::new(x, 360.0)));
+        windows.single_mut(app.world_mut()).unwrap().set_cursor_position(Some(Vec2::new(x, 360.0)));
         app.update();
     }
     mouse(&mut app).release(MouseButton::Right);
@@ -543,7 +543,7 @@ fn a_tank_that_only_burned_out_keeps_its_turret() {
         w.wrecks = vec![wreck.clone()];
         let mut ecs = ecs(w, FogPov::ObserverAll);
         let kind = UnitArtKind::for_retail_squad(wreck.faction.code(), wreck.role, &wreck.retail_squad, &wreck.display_name);
-        let [hull, turret, gun] = [1, 2, 3].map(Handle::<Mesh>::weak_from_u128);
+        let [hull, turret, gun] = [1, 2, 3].map(crate::handle_from_u128::<Mesh>);
         let mut lib = ecs.resource_mut::<UnitRenderLibrary>();
         let shape = units::TurretShape { pivot: Vec3::ZERO, min: Vec3::new(-1.1, 1.6, -1.2), max: Vec3::new(1.1, 2.6, 1.2) };
         lib.turrets.insert(kind, shape);
@@ -555,8 +555,8 @@ fn a_tank_that_only_burned_out_keeps_its_turret() {
         frame.run(&mut ecs);
         let root = |ecs: &mut World, mesh: &Handle<Mesh>| {
             let (mut at, _) = ecs.query::<(Entity, &Mesh3d)>().iter(ecs).find(|(_, m)| m.0 == *mesh).expect("it is drawn");
-            while let Some(up) = ecs.get::<Parent>(at) {
-                at = up.get();
+            while let Some(up) = ecs.get::<ChildOf>(at) {
+                at = up.parent();
             }
             at
         };
@@ -630,9 +630,9 @@ fn a_small_shells_burst_has_no_flat_ball_of_fire_in_it() {
     let tank = squad(&mut w, 1, SquadRole::LightTank, 0.0, 30.0);
     assert!(w.squads.contains_key(&tank));
     let mut shared = SharedAssets::default();
-    shared.vfx_sphere_mesh = Handle::weak_from_u128(0x94_01);
-    shared.mat_impact_fire = Handle::weak_from_u128(0x94_02);
-    shared.mat_muzzle_flash = Handle::weak_from_u128(0x94_03);
+    shared.vfx_sphere_mesh = crate::handle_from_u128(0x94_01);
+    shared.mat_impact_fire = crate::handle_from_u128(0x94_02);
+    shared.mat_muzzle_flash = crate::handle_from_u128(0x94_03);
     for penetrated in [true, false] {
         let hit = ShotEvent { is_cannon: true, penetrated, ..shot(0, (0.0, 0.0), (0.0, 30.0), "") };
         let mut ecs = World::new();

@@ -33,6 +33,7 @@ use crate::encyclopedia::BookButton;
 use crate::gui::UiIconBank;
 use crate::ui_chrome::{Arrow, Side};
 use super::veto_modal::MiniVeto;
+use crate::ui_button::{Button, Interaction};
 use crate::ui_theme::{DarkGround, Face, Skin, ThemeRoot, ThemedButton, Veil};
 
 /// Over the main menu, with the other windows of the lobby.
@@ -104,7 +105,7 @@ fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), min_width: Val::Px(0.0), flex_shrink: 0.0, ..default() }
 }
 
-fn grow(parent: &mut ChildBuilder<'_>) {
+fn grow(parent: &mut ChildSpawnerCommands<'_>) {
     parent.spawn(Node { flex_grow: 1.0, ..default() });
 }
 
@@ -120,7 +121,7 @@ pub(super) fn whole() -> Node {
     }
 }
 
-pub(super) fn spawn_war_room(root: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_war_room(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         M78Layer::Automatch,
         ThemeRoot,
@@ -141,8 +142,8 @@ pub(super) fn spawn_war_room(root: &mut ChildBuilder<'_>) {
     ))
     .with_children(|screen| {
         let wall = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
-        screen.spawn((LobbyBackdrop, wall, whole(), FocusPolicy::Pass, PickingBehavior::IGNORE));
-        screen.spawn((Skin::Scrim, whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, PickingBehavior::IGNORE));
+        screen.spawn((LobbyBackdrop, wall, whole(), FocusPolicy::Pass, Pickable::IGNORE));
+        screen.spawn((Skin::Scrim, whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, Pickable::IGNORE));
         Veil::Left.spawn(screen, Val::Px(LEFT_VEIL));
         Veil::Right.spawn(screen, Val::Px(RIGHT_VEIL));
         Veil::Top.spawn(screen, Val::Px(TOP_VEIL));
@@ -167,19 +168,19 @@ pub(super) fn spawn_war_room(root: &mut ChildBuilder<'_>) {
 
 /// A column under the bar. The one with the way in reaches down to the dock, the other ends with
 /// what is in it.
-fn rail(rails: &mut ChildBuilder<'_>, which: Rail, width: f32, body: impl FnOnce(&mut ChildBuilder<'_>)) {
+fn rail(rails: &mut ChildSpawnerCommands<'_>, which: Rail, width: f32, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     let align_self = if which == Rail::Launch { AlignSelf::Stretch } else { AlignSelf::FlexStart };
     let node = Node { width: Val::Px(width), align_self, max_height: Val::Percent(100.0), padding: UiRect::axes(Val::Px(18.0), Val::Px(14.0)), ..column(RAIL_GAP[1]) };
-    rails.spawn((Skin::Rail, node, BackgroundColor(Color::NONE), BorderColor(Color::NONE), which)).with_children(body);
+    rails.spawn((Skin::Rail, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), which)).with_children(body);
 }
 
 /// The heading of a part of a rail.
-fn heading(parent: &mut ChildBuilder<'_>, title: &str) {
+fn heading(parent: &mut ChildSpawnerCommands<'_>, title: &str) {
     text(parent, title, 15.0, BRASS, None, Face::Display);
 }
 
 /// One of several choices beside each other; they share the width.
-pub(crate) fn segment(r: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, width: Val, height: f32, size: f32) {
+pub(crate) fn segment(r: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str, width: Val, height: f32, size: f32) {
     let node = Node {
         width,
         flex_grow: if width == Val::Auto { 1.0 } else { 0.0 },
@@ -193,30 +194,30 @@ pub(crate) fn segment(r: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, 
         overflow: Overflow::clip(),
         ..default()
     };
-    let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
+    let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
     r.spawn((Button, kind, ThemedButton::Segment, node, flat)).with_children(|b| caption(b, label, size, ()));
 }
 
 /// The letters of a button, shrunk to fit it.
-fn caption(b: &mut ChildBuilder<'_>, label: &str, size: f32, role: impl Bundle) {
+fn caption(b: &mut ChildSpawnerCommands<'_>, label: &str, size: f32, role: impl Bundle) {
     b.spawn((
         Text::new(label),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(PAPER),
-        TextLayout::new_with_linebreak(bevy::text::LineBreak::NoWrap),
+        TextLayout::linebreak(bevy::text::LineBreak::NoWrap),
         LobbyLabelFit { base: size },
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         role,
     ));
 }
 
 /// Letters that lead somewhere.
-fn link(r: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, width: f32, height: f32) {
+fn link(r: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str, width: f32, height: f32) {
     button(r, (kind, ThemedButton::Link), label, (), Val::Px(width), height, 16.0, ROW_BG, STEEL_EDGE);
 }
 
-fn spawn_header(screen: &mut ChildBuilder<'_>) {
+fn spawn_header(screen: &mut ChildSpawnerCommands<'_>) {
     let node = Node {
         width: Val::Percent(100.0),
         height: Val::Px(BAR_H),
@@ -228,7 +229,7 @@ fn spawn_header(screen: &mut ChildBuilder<'_>) {
     };
     screen
         // Riveted themes have no dark of their own to write in.
-        .spawn((Skin::Slate, node, BackgroundColor(Color::NONE), BorderColor(Color::NONE)))
+        .spawn((Skin::Slate, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE)))
         .with_children(|bar| {
             text(bar, "AUTOMATCH WAR ROOM", 30.0, PAPER, None, ());
             grow(bar);
@@ -261,7 +262,7 @@ fn spawn_header(screen: &mut ChildBuilder<'_>) {
 }
 
 /// A thin line between two parts of the bar.
-fn divider(bar: &mut ChildBuilder<'_>) {
+fn divider(bar: &mut ChildSpawnerCommands<'_>) {
     let node = Node { width: Val::Px(1.0), height: Val::Px(26.0), flex_shrink: 0.0, ..default() };
     bar.spawn((Skin::Hairline, node, BackgroundColor(Color::NONE)));
 }
@@ -270,7 +271,7 @@ fn divider(bar: &mut ChildBuilder<'_>) {
 // Left: what is searched for
 // ---------------------------------------------------------------------------------------
 
-fn spawn_search(rail: &mut ChildBuilder<'_>) {
+fn spawn_search(rail: &mut ChildSpawnerCommands<'_>) {
     rail.spawn(row(4.0)).with_children(|r| {
         for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
             segment(r, (M78Button::AmMode(i as u8), Hint::line(SIZES_HINT)), mode.label(), Val::Auto, 48.0, 30.0);
@@ -307,7 +308,7 @@ fn spawn_search(rail: &mut ChildBuilder<'_>) {
     super::friends_ui::spawn_squad_strip(rail);
 }
 
-fn spawn_army(strip: &mut ChildBuilder<'_>, i: u8, code: &str) {
+fn spawn_army(strip: &mut ChildSpawnerCommands<'_>, i: u8, code: &str) {
     let node = Node {
         min_width: Val::Px(104.0),
         flex_shrink: 0.0,
@@ -316,23 +317,23 @@ fn spawn_army(strip: &mut ChildBuilder<'_>, i: u8, code: &str) {
         border: UiRect::bottom(Val::Px(3.0)),
         ..column(2.0)
     };
-    let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
+    let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
     strip.spawn((Button, M78Button::AmFaction(i), ThemedButton::Crest, node, flat)).with_children(|army| {
         spawn_crest(army, ArmyCrest::Card(i), CREST);
         text(army, faction_label(code), 15.0, PAPER, None, (M78Text::AmFactionName(i), Face::Strong));
     });
 }
 
-fn spawn_crest(parent: &mut ChildBuilder<'_>, crest: ArmyCrest, size: f32) {
+fn spawn_crest(parent: &mut ChildSpawnerCommands<'_>, crest: ArmyCrest, size: f32) {
     let node = Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, display: Display::None, ..default() };
-    parent.spawn((crest, ImageNode::default(), node, FocusPolicy::Pass, PickingBehavior::IGNORE));
+    parent.spawn((crest, ImageNode::default(), node, FocusPolicy::Pass, Pickable::IGNORE));
 }
 
 // ---------------------------------------------------------------------------------------
 // Right: what the player brings, who waits, and the way in
 // ---------------------------------------------------------------------------------------
 
-fn spawn_launch(rail: &mut ChildBuilder<'_>) {
+fn spawn_launch(rail: &mut ChildSpawnerCommands<'_>) {
     rail.spawn(row(8.0)).with_children(|r| {
         spawn_crest(r, ArmyCrest::Title, 30.0);
         text(r, "", 20.0, BRASS, None, M78Text::AmArmyTitle);
@@ -381,26 +382,26 @@ fn spawn_launch(rail: &mut ChildBuilder<'_>) {
 }
 
 /// The one thing to press.
-fn spawn_cta(foot: &mut ChildBuilder<'_>, kind: M78Button, label: &str) {
+fn spawn_cta(foot: &mut ChildSpawnerCommands<'_>, kind: M78Button, label: &str) {
     button(foot, (kind, ThemedButton::Cta), label, (), Val::Percent(100.0), CTA_H, 32.0, ROW_BG, STEEL_EDGE);
 }
 
 /// A name in the middle of its card, on as many lines as it takes.
-fn centred(parent: &mut ChildBuilder<'_>, size: f32, role: M78Text) {
+fn centred(parent: &mut ChildSpawnerCommands<'_>, size: f32, role: M78Text) {
     parent.spawn((
         Text::new(""),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(PAPER),
-        TextLayout::new_with_justify(JustifyText::Center),
+        TextLayout::justify(Justify::Center),
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         Face::Strong,
         role,
     ));
 }
 
 /// A picture in a thin frame.
-fn spawn_portrait(parent: &mut ChildBuilder<'_>, which: WarPicture, height: f32) {
+fn spawn_portrait(parent: &mut ChildSpawnerCommands<'_>, which: WarPicture, height: f32) {
     let node = Node {
         padding: UiRect::all(Val::Px(1.0)),
         border: UiRect::all(Val::Px(1.0)),
@@ -409,12 +410,12 @@ fn spawn_portrait(parent: &mut ChildBuilder<'_>, which: WarPicture, height: f32)
         align_items: AlignItems::Center,
         ..default()
     };
-    let flat = (BackgroundColor(Color::NONE), BorderColor(Color::NONE), FocusPolicy::Pass);
+    let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), FocusPolicy::Pass);
     parent.spawn((Skin::Frame, node, flat)).with_children(|frame| spawn_picture(frame, which, height));
 }
 
 /// Three cards beside each other from `first` on.
-fn cards(rail: &mut ChildBuilder<'_>, first: u8, body: impl Fn(&mut ChildBuilder<'_>, u8)) {
+fn cards(rail: &mut ChildSpawnerCommands<'_>, first: u8, body: impl Fn(&mut ChildSpawnerCommands<'_>, u8)) {
     rail.spawn(Node { align_items: AlignItems::Stretch, ..row(7.0) }).with_children(|r| {
         for i in 0..3 {
             let node = Node {
@@ -425,7 +426,7 @@ fn cards(rail: &mut ChildBuilder<'_>, first: u8, body: impl Fn(&mut ChildBuilder
                 border: UiRect::all(Val::Px(1.0)),
                 ..column(6.0)
             };
-            let flat = (BackgroundColor(Color::NONE), BorderColor(Color::NONE));
+            let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE));
             r.spawn((WarCard(first + i), Hint::default(), Interaction::default(), Skin::Card(Side::Neutral), node, flat))
                 .with_children(|card| body(card, i));
         }
@@ -433,14 +434,14 @@ fn cards(rail: &mut ChildBuilder<'_>, first: u8, body: impl Fn(&mut ChildBuilder
 }
 
 /// The way to the maps, how many of them are struck, and the first of those from the air.
-fn spawn_veto_entry(rail: &mut ChildBuilder<'_>) {
+fn spawn_veto_entry(rail: &mut ChildSpawnerCommands<'_>) {
     let node = Node {
         height: Val::Px(52.0),
         padding: UiRect::horizontal(Val::Px(8.0)),
         border: UiRect::left(Val::Px(3.0)),
         ..row(6.0)
     };
-    let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
+    let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
     rail.spawn((Button, M78Button::AmOpenVetoes, ThemedButton::Entry, node, flat)).with_children(|entry| {
         entry.spawn((column(1.0), FocusPolicy::Pass)).with_children(|words| {
             text(words, "MAP VETOES", 19.0, BRASS, None, ());
@@ -451,12 +452,12 @@ fn spawn_veto_entry(rail: &mut ChildBuilder<'_>) {
             super::veto_modal::spawn_mini_veto(entry, MiniVeto(i));
         }
         let tip = Node { width: Val::Px(10.0), height: Val::Px(10.0), flex_shrink: 0.0, margin: UiRect::left(Val::Px(6.0)), ..default() };
-        entry.spawn((Arrow { left: false }, tip, FocusPolicy::Pass, PickingBehavior::IGNORE));
+        entry.spawn((Arrow { left: false }, tip, FocusPolicy::Pass, Pickable::IGNORE));
     });
 }
 
 /// Who waits in which queue: four quiet lines.
-fn spawn_pulse(rail: &mut ChildBuilder<'_>) {
+fn spawn_pulse(rail: &mut ChildSpawnerCommands<'_>) {
     let cell = Some(84.0);
     let node = Node { width: Val::Percent(100.0), ..column(2.0) };
     rail.spawn((node, Interaction::default(), Hint::line(PULSE_HINT))).with_children(|table| {

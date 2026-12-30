@@ -42,6 +42,7 @@ use crate::lobby::{
 };
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Coh2Match, merged, record_label};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::Side;
 
 /// Players the leaderboard shows.
@@ -833,11 +834,11 @@ fn grow() -> Node {
     Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() }
 }
 
-fn plain(p: &mut ChildBuilder<'_>, kind: SocialButton, label: &str, width: f32, height: f32, size: f32) {
+fn plain(p: &mut ChildSpawnerCommands<'_>, kind: SocialButton, label: &str, width: f32, height: f32, size: f32) {
     button(p, kind, label, (), Val::Px(width), height, size, ROW_BG, STEEL_EDGE);
 }
 
-fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: impl FnOnce(&mut ChildBuilder<'_>)) {
+fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     commands
         .spawn((
             which,
@@ -868,7 +869,7 @@ fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: i
                         ..column(8.0)
                     },
                     BackgroundColor(PANEL_BG),
-                    BorderColor(STEEL_EDGE),
+                    BorderColor::all(STEEL_EDGE),
                 ))
                 .with_children(|panel| {
                     spawn_paper_header(panel, title);
@@ -878,7 +879,7 @@ fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: i
 }
 
 /// A field to click and type in.
-fn text_field(p: &mut ChildBuilder<'_>, kind: SocialButton, role: SocialText, width: f32, height: f32) {
+fn text_field(p: &mut ChildSpawnerCommands<'_>, kind: SocialButton, role: SocialText, width: f32, height: f32) {
     p.spawn((
         Button,
         kind,
@@ -893,7 +894,7 @@ fn text_field(p: &mut ChildBuilder<'_>, kind: SocialButton, role: SocialText, wi
             ..default()
         },
         BackgroundColor(FIELD_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_children(|field| text(field, "", 14.0, MUTED, None, role));
 }
@@ -908,7 +909,7 @@ fn list_row(height: f32) -> Node {
 }
 
 /// Column names over a list whose rows are [`list_row`]s.
-fn list_head(p: &mut ChildBuilder<'_>, cols: &[(&str, f32)]) {
+fn list_head(p: &mut ChildSpawnerCommands<'_>, cols: &[(&str, f32)]) {
     p.spawn(Node { padding: UiRect::horizontal(Val::Px(7.0)), ..row(6.0) }).with_children(|head| {
         for (label, width) in cols {
             text(head, label, 11.0, MUTED, Some(*width), ());
@@ -916,7 +917,7 @@ fn list_head(p: &mut ChildBuilder<'_>, cols: &[(&str, f32)]) {
     });
 }
 
-fn army_buttons(p: &mut ChildBuilder<'_>) {
+fn army_buttons(p: &mut ChildSpawnerCommands<'_>) {
     p.spawn(row(6.0)).with_children(|r| {
         for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
             plain(r, SocialButton::PartyArmy(i as u8), faction_label(code), 116.0, 34.0, 13.0);
@@ -924,13 +925,13 @@ fn army_buttons(p: &mut ChildBuilder<'_>) {
     });
 }
 
-fn mode_buttons(r: &mut ChildBuilder<'_>) {
+fn mode_buttons(r: &mut ChildSpawnerCommands<'_>) {
     for (i, mode) in PARTY_MODES.into_iter().enumerate() {
         plain(r, SocialButton::PartyMode(i as u8), mode.label(), 90.0, 34.0, 15.0);
     }
 }
 
-fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
+fn spawn_party_sheet(m: &mut ChildSpawnerCommands<'_>) {
     m.spawn((column(10.0), SocialBlock::NoParty)).with_children(|p| {
         text(p, "Queue for automatch with friends. A party always plays on one team.", 14.0, PAPER, None, ());
         text(p, "YOUR ARMY", 13.0, BRASS, None, ());
@@ -956,7 +957,7 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
             mode_buttons(r);
         });
         for i in 0..MAX_PARTY as u8 {
-            p.spawn((list_row(38.0), BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), SocialBlock::Member(i)))
+            p.spawn((list_row(38.0), BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), SocialBlock::Member(i)))
                 .with_children(|line| {
                     text(line, "", 15.0, PAPER, Some(360.0), SocialText::MemberName(i));
                     text(line, "", 14.0, PAPER, Some(190.0), SocialText::MemberArmy(i));
@@ -1017,7 +1018,7 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
     text(m, "", 12.0, MUTED, None, M78Text::AmServer);
 }
 
-fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
+fn spawn_ladder_sheet(m: &mut ChildSpawnerCommands<'_>) {
     m.spawn(row(6.0)).with_children(|r| {
         for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
             plain(r, SocialButton::BoardMode(i as u8), mode.label(), 80.0, 34.0, 15.0);
@@ -1038,7 +1039,7 @@ fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
                     SocialButton::BoardRow(i),
                     list_row(32.0),
                     BackgroundColor(ROW_BG),
-                    BorderColor(STEEL_EDGE),
+                    BorderColor::all(STEEL_EDGE),
                 ))
                 .with_children(|line| {
                     for (col, (_, width)) in BOARD_COLS.into_iter().enumerate() {
@@ -1061,7 +1062,7 @@ fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
                             ..column(1.0)
                         },
                         BackgroundColor(ROW_BG),
-                        BorderColor(STEEL_EDGE),
+                        BorderColor::all(STEEL_EDGE),
                         SocialBlock::Match(i),
                     ))
                     .with_children(|card| {
@@ -1080,7 +1081,7 @@ fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_watch_sheet(m: &mut ChildBuilder<'_>) {
+fn spawn_watch_sheet(m: &mut ChildSpawnerCommands<'_>) {
     text(
         m,
         "Spectators see a match late, so nobody can pass on what they see. The caster overlay opens by itself (O hides it).",
@@ -1091,7 +1092,7 @@ fn spawn_watch_sheet(m: &mut ChildBuilder<'_>) {
     );
     list_head(m, &WATCH_COLS);
     for i in 0..WATCH_ROWS as u8 {
-        m.spawn((list_row(42.0), BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), SocialBlock::Watch(i))).with_children(
+        m.spawn((list_row(42.0), BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), SocialBlock::Watch(i))).with_children(
             |line| {
                 for (col, (_, width)) in WATCH_COLS.into_iter().enumerate() {
                     text(line, "", 12.0, PAPER, Some(width), SocialText::WatchCell(i, col as u8));
@@ -1225,7 +1226,7 @@ fn type_into_sheets(
     mut lobby: ResMut<LobbyState>,
     keys: Res<ButtonInput<KeyCode>>,
     covers: Covers,
-    mut typed: EventReader<KeyboardInput>,
+    mut typed: MessageReader<KeyboardInput>,
 ) {
     let on_screen = online.social.open.is_some() || online.social.drawer_open() || online.automatch_open;
     if !lobby.open || !on_screen || covers.have_keys(&lobby) {
@@ -1410,7 +1411,7 @@ pub(crate) fn sync_sheets(
         let (fill, border, shown) = button_look(&online, &live, *button);
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
         set_display(&mut node, shown);
     }
     if social.open.is_none() && !online.automatch_open {
@@ -1454,6 +1455,7 @@ impl Plugin for PartyAndLadderPlugin {
 pub(crate) mod tests {
     use super::*;
     use crate::lobby::online::{handle_online_buttons, poll_online, sync_online_ui};
+    use crate::ui_button::{Button, Interaction};
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, ui_app, with};
     use poz2_net::{
         AutomatchRequest, DirectoryClient, GamePeer, GameServer, MatchKind, MatchListing, MatchPlayer, MatchStatus,
@@ -1509,7 +1511,8 @@ pub(crate) mod tests {
 
     fn type_text(app: &mut App, text: &str) {
         for c in text.chars() {
-            app.world_mut().send_event(KeyboardInput {
+            app.world_mut().write_message(KeyboardInput {
+                text: None,
                 key_code: KeyCode::KeyA,
                 logical_key: Key::Character(c.to_string().into()),
                 state: ButtonState::Pressed,
@@ -1529,14 +1532,14 @@ pub(crate) mod tests {
     /// What shows of a text in a list that has been rolled up.
     fn below_the_top(world: &World, e: Entity, rect: Rect) -> Option<Rect> {
         let k = world.get::<ComputedNode>(e)?.inverse_scale_factor();
-        let clip = world.get::<bevy::ui::CalculatedClip>(e).filter(|c| c.clip.height() > 0.0);
-        let top = clip.map_or(rect.min.y, |c| rect.min.y.max(c.clip.min.y * k));
+        let clip = world.get::<bevy::ui::CalculatedClip>(e).map(crate::engine_helpers::clip_box).filter(|c| c.height() > 0.0);
+        let top = clip.map_or(rect.min.y, |c| rect.min.y.max(c.min.y * k));
         (rect.max.y > top + 0.5).then_some(Rect { min: Vec2::new(rect.min.x, top), max: rect.max })
     }
 
     pub(crate) fn check_layout(app: &mut App, what: &str) {
         settle(app);
-        let size = app.world_mut().query::<&Window>().single(app.world()).size();
+        let size = app.world_mut().query::<&Window>().single(app.world()).unwrap().size();
         let screen = Rect::from_corners(Vec2::ZERO, size / app.world().resource::<UiScale>().0);
         let mut boxes: Vec<Rect> = Vec::new();
         for e in with::<Button>(app) {
@@ -1559,7 +1562,7 @@ pub(crate) mod tests {
             // Nor outside the panel that clips it.
             if let Some(clip) = app.world().get::<bevy::ui::CalculatedClip>(*e) {
                 let k = app.world().get::<ComputedNode>(*e).unwrap().inverse_scale_factor();
-                assert!(rect.max.y <= clip.clip.max.y * k + 1.5, "{what}: '{line}' cut off below");
+                assert!(rect.max.y <= crate::engine_helpers::clip_box(clip).max.y * k + 1.5, "{what}: '{line}' cut off below");
             }
             for (e, other) in &texts[i + 1..] {
                 let under = &app.world().get::<Text>(*e).unwrap().0;

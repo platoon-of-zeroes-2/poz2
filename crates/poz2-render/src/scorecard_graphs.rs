@@ -250,7 +250,7 @@ pub fn track_graph_hover(
     mut hover: ResMut<GraphHover>,
 ) {
     let on_show = state.stats_open && state.active_tab == crate::postgame::GRAPHS_TAB;
-    let at = area_q.iter().find(|c| on_show && c.mouse_over()).and_then(|c| c.normalized).map(|p| p.x);
+    let at = area_q.iter().find(|c| on_show && c.cursor_over()).and_then(crate::engine_helpers::cursor_share).map(|p| p.x);
     hover.set_if_neq(GraphHover(at));
 }
 

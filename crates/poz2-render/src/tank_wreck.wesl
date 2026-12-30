@@ -5,13 +5,13 @@
 // are laid on the armour along a line in the part's own space, so they lie on whatever plate
 // that line meets.
 
-#import bevy_pbr::{
+import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_functions::get_world_from_local,
     mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
-}
+};
 
 const SOOT_ZONES: u32 = 4u;
 const SCARS: u32 = 5u;
@@ -27,9 +27,9 @@ struct WreckParams {
     scar_dir: array<vec4<f32>, 5>,
 }
 
-@group(2) @binding(100) var<uniform> wreck: WreckParams;
-@group(2) @binding(101) var burnt_skin: texture_2d<f32>;
-@group(2) @binding(102) var burnt_skin_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wreck: WreckParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var burnt_skin: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var burnt_skin_sampler: sampler;
 
 fn hash3(p: vec3<f32>) -> f32 {
     var q = fract(p * 0.1031);
@@ -61,7 +61,8 @@ fn cloud(p: vec3<f32>) -> f32 {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+    pbr_input.material.base_color =
+        alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
 
     // Every part of a wreck is only turned and moved, so the transpose undoes it.
     let placed = get_world_from_local(in.instance_index);

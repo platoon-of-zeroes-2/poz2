@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Mat3;
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::transform::TransformSystem;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::transform::TransformSystems;
 use poz2_art::RgmSubmesh;
 use poz2_sim::SimWorld;
 
@@ -30,7 +30,7 @@ pub(crate) struct FootingPlugin;
 impl Plugin for FootingPlugin {
     fn build(&self, app: &mut App) {
         // A bank wears the ground as any skirt does. One that goes is gone before it is dressed.
-        app.add_systems(PostUpdate, bank_up.after(TransformSystem::TransformPropagate).before(dress_skirts));
+        app.add_systems(PostUpdate, bank_up.after(TransformSystems::Propagate).before(dress_skirts));
     }
 }
 
@@ -381,7 +381,7 @@ fn bank_up(
 ) {
     for (bank, of) in &banks {
         if !standing.contains(of.0) {
-            commands.entity(bank).despawn_recursive();
+            commands.entity(bank).despawn();
         }
     }
     let (Some(sim), Some(lib)) = (sim, lib) else { return };
@@ -417,7 +417,7 @@ fn bank_up(
 
 #[cfg(test)]
 mod tests {
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     use poz2_art::MeshPartKind;
 
     use super::*;
@@ -632,9 +632,9 @@ mod tests {
         stage.look(Transform::from_xyz(x, 200.0, z).looking_at(Vec3::new(x, 0.0, z), Vec3::NEG_Z), VIEW_M, VIEW_M);
         // It is lit by its own slope: light from everywhere leaves the colours alone.
         let world = stage.app.world_mut();
-        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world);
+        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world).unwrap();
         world.despawn(sun);
-        world.resource_mut::<AmbientLight>().brightness = 5_000.0;
+        world.resource_mut::<GlobalAmbientLight>().brightness = 5_000.0;
         let bare = stage.shoot();
 
         // Half a metre too high for the ground there, with nothing standing on it.

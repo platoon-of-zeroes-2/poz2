@@ -6,6 +6,7 @@
 use super::hints::Hint;
 use super::*;
 use crate::encyclopedia::BookButton;
+use crate::ui_button::Button;
 use crate::main_menu::MenuButton;
 
 /// Border of the map preview's frame, both sides, and of the pane round it.
@@ -41,9 +42,9 @@ pub(super) fn rule_lines(sidebar_w: f32, logical_h: f32, chat: bool) -> usize {
 #[derive(Component)]
 pub struct LobbyStartWarning;
 
-pub(super) fn spawn_match_pane(body: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_match_pane(body: &mut ChildSpawnerCommands<'_>) {
     let frame = SteelBox::plated(Chrome::Plate(Plate::RivetedFrame));
-    body.spawn((LobbySidebar, center_column_node(), frame, BackgroundColor(PANEL_BG), BorderColor(STEEL_EDGE))).with_children(|col| {
+    body.spawn((LobbySidebar, center_column_node(), frame, BackgroundColor(PANEL_BG), BorderColor::all(STEEL_EDGE))).with_children(|col| {
         col.spawn(Node { flex_shrink: 0.0, ..row_node(6.0) }).with_children(|line| {
             line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), overflow: Overflow::clip(), ..default() })
                 .with_children(|title| {
@@ -72,7 +73,7 @@ pub(super) fn spawn_match_pane(body: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_footer(col: &mut ChildBuilder<'_>) {
+fn spawn_footer(col: &mut ChildSpawnerCommands<'_>) {
     col.spawn((
         LobbyStartWarning,
         Node {
@@ -85,7 +86,7 @@ fn spawn_footer(col: &mut ChildBuilder<'_>) {
         },
         crate::ui_chrome::NoChrome,
         BackgroundColor(WARNING_BG),
-        BorderColor(WARNING_EDGE),
+        BorderColor::all(WARNING_EDGE),
     ))
     .with_children(|plate| plain_text(plate, "", 13.0, PAPER, LobbyTextRole::Blocker));
     for (button, label) in [(LobbyButton::Resume, "Resume Match"), (LobbyButton::StartDraft, "Draft Teams & Map")] {
@@ -107,19 +108,19 @@ fn spawn_footer(col: &mut ChildBuilder<'_>) {
             ..default()
         },
         BackgroundColor(GO),
-        BorderColor(GO_EDGE),
+        BorderColor::all(GO_EDGE),
         FocusPolicy::Block,
     ))
     .with_children(|btn| {
         btn.spawn((
             Text::new("START MATCH"),
-            TextFont { font_size: START_FONT, ..default() },
+            TextFont { font_size: FontSize::Px(START_FONT), ..default() },
             TextColor(Color::WHITE),
-            TextLayout::new_with_linebreak(LineBreak::NoWrap),
+            TextLayout::linebreak(LineBreak::NoWrap),
             LobbyLabelFit { base: START_FONT },
             LobbyTextRole::Start,
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
@@ -129,7 +130,7 @@ const WARNING_BG: Color = Color::srgb(0.36, 0.13, 0.04);
 const WARNING_EDGE: Color = Color::srgb(1.0, 0.62, 0.16);
 
 /// The way back, Options, Hotkeys, Mods and the Encyclopedia, under the teams.
-pub(super) fn spawn_utility_bar(left: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_utility_bar(left: &mut ChildSpawnerCommands<'_>) {
     left.spawn((
         LobbyUtilityBar,
         Node { flex_shrink: 0.0, height: Val::Px(UTILITY_H), align_items: AlignItems::Stretch, ..row_node(8.0) },
@@ -158,7 +159,7 @@ const SMALLER_W: f32 = 40.0;
 pub struct LobbyUtilityBar;
 
 /// `width`: what it has where the bar has room for all of them.
-fn utility(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: impl Bundle, width: f32) {
+fn utility(bar: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str, role: impl Bundle, width: f32) {
     bar.spawn((
         Button,
         kind,
@@ -174,18 +175,18 @@ fn utility(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: imp
         ThemedButton::Tool,
         Chrome::Steel,
         BackgroundColor(ROW_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
         FocusPolicy::Block,
     ))
     .with_children(|b| {
         b.spawn((
             Text::new(label),
-            TextFont { font_size: 18.0, ..default() },
+            TextFont { font_size: FontSize::Px(18.0), ..default() },
             TextColor(BUTTON_TEXT),
-            TextLayout::new_with_linebreak(LineBreak::NoWrap),
+            TextLayout::linebreak(LineBreak::NoWrap),
             LobbyLabelFit { base: 18.0 },
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             role,
         ));
     });

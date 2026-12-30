@@ -2991,7 +2991,7 @@ pub fn building_rally_command(
 fn issue_building_rally(
     sim: &mut SimResource,
     ctrl: &mut PlayerControlState,
-    sfx: &mut EventWriter<GameSfx>,
+    sfx: &mut MessageWriter<GameSfx>,
     cmd: SimCommand,
 ) {
     ctrl.human_playing_team0 = true;
@@ -2999,7 +2999,7 @@ fn issue_building_rally(
         ctrl.order_ping = Some((x, z, 1.0, true));
     }
     sim.issue_player_commands(&[cmd]);
-    sfx.send(GameSfx::MapPing);
+    sfx.write(GameSfx::MapPing);
 }
 
 /// Where a building rally order puts the flag.
@@ -3463,7 +3463,7 @@ pub fn other_own_squad_at(sim: &SimResource, ctrl: &PlayerControlState, x: f32, 
 fn switch_to_clicked_squad(
     sim: &SimResource,
     ctrl: &mut PlayerControlState,
-    sfx: &mut EventWriter<GameSfx>,
+    sfx: &mut MessageWriter<GameSfx>,
     ground: Option<(f32, f32)>,
     ray: Option<(Vec3, Vec3)>,
 ) -> bool {
@@ -3477,7 +3477,7 @@ fn switch_to_clicked_squad(
     select_only_squad(ctrl, id);
     clear_enemy_inspection(ctrl);
     if let Some(sq) = sim.world.squads.get(&id) {
-        sfx.send(GameSfx::UnitSelect {
+        sfx.write(GameSfx::UnitSelect {
             role: sq.role,
             name: sq.display_name.clone(),
             is_mortar: sq.weapon.is_mortar,
@@ -5924,7 +5924,7 @@ fn handle_smoke_run_aim(
     world_hit: Option<Vec3>,
     sim: &mut SimResource,
     ctrl: &mut PlayerControlState,
-    sfx: &mut EventWriter<GameSfx>,
+    sfx: &mut MessageWriter<GameSfx>,
     slot: u8,
 ) {
     let cursor = world_hit.map(|hit| (hit.x, hit.z));
@@ -5962,11 +5962,11 @@ fn handle_smoke_run_aim(
         offmap_target_block(&sim.world, pid, PlacementMode::RetailCommanderAbility(slot), mx, mz)
     {
         ctrl.target_block_flash = Some((block, TARGET_BLOCK_FLASH_SECS));
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
         return;
     }
     ctrl.human_playing_team0 = true;
-    sfx.send(GameSfx::CommanderIl2);
+    sfx.write(GameSfx::CommanderIl2);
     sim.issue_player_commands(&[cmd]);
     ctrl.order_ping = Some((mx, mz, 0.9, true));
     ctrl.mode = PlacementMode::Normal;
@@ -5981,7 +5981,7 @@ fn handle_directional_air_strike_aim(
     world_hit: Option<Vec3>,
     sim: &mut SimResource,
     ctrl: &mut PlayerControlState,
-    sfx: &mut EventWriter<GameSfx>,
+    sfx: &mut MessageWriter<GameSfx>,
     slot: u8,
 ) {
     let cursor = world_hit.map(|hit| (hit.x, hit.z));
@@ -6000,14 +6000,14 @@ fn handle_directional_air_strike_aim(
         AirStrikeAimOutcome::Pending => {}
         AirStrikeAimOutcome::Blocked(block) => {
             ctrl.target_block_flash = Some((block, TARGET_BLOCK_FLASH_SECS));
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
         AirStrikeAimOutcome::Fire(cmd) => {
             if let SimCommand::CallOffMapDirectional { x, z, .. } = cmd {
                 ctrl.order_ping = Some((x, z, 0.9, true));
             }
             ctrl.human_playing_team0 = true;
-            sfx.send(GameSfx::CommanderIl2);
+            sfx.write(GameSfx::CommanderIl2);
             sim.issue_player_commands(&[cmd]);
             ctrl.mode = PlacementMode::Normal;
         }
@@ -6128,22 +6128,22 @@ pub fn update_ai_copilot_clock(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut motion: EventReader<bevy::input::mouse::MouseMotion>,
-    mut wheel: EventReader<bevy::input::mouse::MouseWheel>,
+    mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
     chat: Option<Res<crate::chat_ping::ChatState>>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     keybinds: Res<KeybindConfig>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     options: Option<Res<crate::lobby::GameOptions>>,
     bridge: Option<Res<crate::SessionPeerBridge>>,
 ) {
     let replay_active = crate::gui::replay_playback_active(replay.as_deref());
     let sample = AfkInputSample {
-        cursor: windows.get_single().ok().and_then(|w| w.cursor_position()),
+        cursor: windows.single().ok().and_then(|w| w.cursor_position()),
         motion_px: motion.read().map(|ev| ev.delta.length()).sum(),
         wheel: wheel.read().any(|ev| ev.x != 0.0 || ev.y != 0.0),
         key_down: keys.get_pressed().next().is_some() || keys.get_just_pressed().next().is_some(),
@@ -6185,7 +6185,7 @@ pub fn update_ai_copilot_clock(
     };
     if let Some(cmd) = ai_copilot_step(&mut ctrl.ai_copilot, frame) {
         if frame.toggle_pressed {
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
         sim.issue_local_commands(&[cmd]);
     }
@@ -6203,7 +6203,7 @@ pub fn handle_player_rts_input(
     chat: Option<Res<crate::chat_ping::ChatState>>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     mut keybinds: ResMut<KeybindConfig>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     alerts: Option<Res<crate::gui::UnderAttackAlerts>>,
     pause_menu: Option<Res<crate::gui::PauseMenuState>>,
@@ -6399,7 +6399,7 @@ pub fn handle_player_rts_input(
             ctrl.selected_building = None;
             ctrl.selected_defense = None;
             ctrl.selected_beacon = None;
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
 
     // M68b (BUG-259): [Delete] on a selected own beacon starts (or cancels) its scuttle.
@@ -6407,7 +6407,7 @@ pub fn handle_player_rts_input(
         && let Some(cmd) = crate::radio_beacons::beacon_delete_key_command(&sim.world, local_pid, ctrl.selected_beacon)
     {
         sim.issue_player_commands(&[cmd]);
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
     }
 
     // Toggle Tactical Map (` or Numpad 0 by default)
@@ -6422,11 +6422,11 @@ pub fn handle_player_rts_input(
     let tab = keybinds.just_pressed(KeyAction::CycleSubSelection, &keys);
     if tab && let Some(next) = transport_tab_next(&sim.world, local_pid, &ctrl.selected) {
         select_only_squad(&mut ctrl, next);
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
     } else if (tab || keybinds.cycles_focus_back(&keys)) && ctrl.selected.len() > 1 {
         // From the squad the card shows to the next one of the group, or back with Shift.
         ctrl.cycle_focus(tab);
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
     }
 
     // Select HQ / Tier 1..4 Buildings (F1..F5 by default) — right-clicking ground sets rally point!
@@ -6443,7 +6443,7 @@ pub fn handle_player_rts_input(
     for (index, act) in base_hotkeys.into_iter().enumerate() {
         if local_faction.is_some_and(|f| crate::gui::fob_tab(f) == Some(index)) {
             if keybinds.just_pressed(act, &keys) && select_forward_base(&sim.world, local_pid, &mut ctrl) {
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             }
             continue;
         }
@@ -6469,7 +6469,7 @@ pub fn handle_player_rts_input(
                 ctrl.build_submenu = BuildSubmenu::None;
                 ctrl.mode = PlacementMode::Normal;
                 ctrl.human_playing_team0 = true;
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             }
     }
 
@@ -6549,7 +6549,7 @@ pub fn handle_player_rts_input(
         let alert = alerts.as_deref().and_then(|a| a.jump_target(&sim.world));
         if let Some(spot) = last_event_jump_target(event, alert) {
             pan_to = Some(spot);
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
     }
 
@@ -6568,7 +6568,7 @@ pub fn handle_player_rts_input(
         if !hotkey_used && keybinds.just_pressed(KeyAction::AttackMove, &keys) {
             hotkey_used = true;
             ctrl.mode = PlacementMode::AttackMove;
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
         // `G` does nothing unless a selected squad can fire at the ground.
         if !hotkey_used
@@ -6577,7 +6577,7 @@ pub fn handle_player_rts_input(
         {
             hotkey_used = true;
             ctrl.mode = PlacementMode::AttackGround;
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
         if !hotkey_used
             && keybinds.just_pressed(KeyAction::ReverseDrive, &keys)
@@ -6585,7 +6585,7 @@ pub fn handle_player_rts_input(
         {
             hotkey_used = true;
             ctrl.mode = PlacementMode::ReverseMove;
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
         if !hotkey_used && keybinds.just_pressed(KeyAction::Stop, &keys) {
             hotkey_used = true;
@@ -6613,7 +6613,7 @@ pub fn handle_player_rts_input(
                 .map(|squad_id| SimCommand::Retreat { squad_id })
                 .collect();
             if !cmds.is_empty() {
-                sfx.send(GameSfx::UnitRetreat);
+                sfx.write(GameSfx::UnitRetreat);
                 sim.issue_player_commands(&cmds);
             }
         }
@@ -6641,7 +6641,7 @@ pub fn handle_player_rts_input(
                 .map(|squad_id| SimCommand::Reinforce { squad_id })
                 .collect();
             if !cmds.is_empty() {
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
                 sim.issue_player_commands(&cmds);
             }
         }
@@ -6655,7 +6655,7 @@ pub fn handle_player_rts_input(
             } else {
                 BuildSubmenu::Primary
             };
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
         if !hotkey_used
             && keybinds.just_pressed(KeyAction::SecondaryBuildMenu, &keys)
@@ -6667,7 +6667,7 @@ pub fn handle_player_rts_input(
             } else {
                 BuildSubmenu::Secondary
             };
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
         if !hotkey_used
             && keybinds.just_pressed(KeyAction::ThrowGrenade, &keys)
@@ -6701,7 +6701,7 @@ pub fn handle_player_rts_input(
                 .collect();
             if !cmds.is_empty() {
                 ctrl.human_playing_team0 = true;
-                sfx.send(GameSfx::EventCue);
+                sfx.write(GameSfx::EventCue);
                 sim.issue_player_commands(&cmds);
             }
         }
@@ -6721,7 +6721,7 @@ pub fn handle_player_rts_input(
             cmds.extend(leave_building_commands(&sim.world, local_pid, &ctrl.selected));
             if !cmds.is_empty() {
                 ctrl.human_playing_team0 = true;
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
                 sim.issue_player_commands(&cmds);
             }
         }
@@ -6739,10 +6739,10 @@ pub fn handle_player_rts_input(
         crate::control_groups::add(&sim.world, sim.local_player_id, &mut ctrl, gnum);
     }
 
-    let Ok(window) = windows.get_single() else {
+    let Ok(window) = windows.single() else {
         return;
     };
-    let Ok((camera, cam_tf, mut rts_cam)) = cameras.get_single_mut() else {
+    let Ok((camera, cam_tf, mut rts_cam)) = cameras.single_mut() else {
         return;
     };
     // Camera spots: Ctrl + the key saves the view, the key alone jumps back to it.
@@ -6750,10 +6750,10 @@ pub fn handle_player_rts_input(
         let seed = sim.world.seed;
         if save {
             ctrl.camera_spots[slot] = Some(CameraSpot::of(&rts_cam, seed));
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         } else if ctrl.camera_spots[slot].is_some_and(|spot| spot.recall(&mut rts_cam, seed)) {
             ctrl.camera_glide = None;
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
     }
     if let Some((px, pz)) = pan_to {
@@ -6970,7 +6970,7 @@ pub fn handle_player_rts_input(
                         return;
                     }
                     ctrl.target_block_flash = Some((block, TARGET_BLOCK_FLASH_SECS));
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     return;
                 }
                 match ctrl.mode {
@@ -7152,10 +7152,10 @@ pub fn handle_player_rts_input(
                                     return;
                                 }
                                 ctrl.min_range_flash = MIN_RANGE_FLASH_SECS;
-                                sfx.send(GameSfx::UiClick);
+                                sfx.write(GameSfx::UiClick);
                                 return;
                             }
-                            sfx.send(GameSfx::UnitMolotov);
+                            sfx.write(GameSfx::UnitMolotov);
                             sim.issue_player_commands(&[SimCommand::ThrowGrenade {
                                 squad_id: sid,
                                 x: hit.x,
@@ -7165,7 +7165,7 @@ pub fn handle_player_rts_input(
                     }
                     PlacementMode::AtGrenade => {
                         if let Some(sid) = throwing_squad(&sim.world, &ctrl, ctrl.mode).map(|s| s.id) {
-                            sfx.send(GameSfx::UnitAtGrenade);
+                            sfx.write(GameSfx::UnitAtGrenade);
                             sim.issue_player_commands(&[SimCommand::ThrowAtGrenade {
                                 squad_id: sid,
                                 x: hit.x,
@@ -7183,9 +7183,9 @@ pub fn handle_player_rts_input(
                             CommanderAbilityKind::Il2ReconSmoke
                                 | CommanderAbilityKind::Il2SturmovikRun
                         ) {
-                            sfx.send(GameSfx::CommanderIl2);
+                            sfx.write(GameSfx::CommanderIl2);
                         } else {
-                            sfx.send(GameSfx::EventCue);
+                            sfx.write(GameSfx::EventCue);
                         }
                         sim.issue_player_commands(&[SimCommand::UseCommanderAbility {
                             ability,
@@ -7207,7 +7207,7 @@ pub fn handle_player_rts_input(
                                 .iter()
                                 .any(|w| path.contains(w))
                             });
-                        sfx.send(if aircraft {
+                        sfx.write(if aircraft {
                             GameSfx::CommanderIl2
                         } else {
                             GameSfx::EventCue
@@ -7245,7 +7245,7 @@ pub fn handle_player_rts_input(
         match outcome {
             KitAimOutcome::Fire(cmd) => {
                 ctrl.human_playing_team0 = true;
-                sfx.send(GameSfx::EventCue);
+                sfx.write(GameSfx::EventCue);
                 if let SimCommand::ActivateSquadAbility {
                     target_x, target_z, ..
                 } = &cmd
@@ -7257,7 +7257,7 @@ pub fn handle_player_rts_input(
             }
             KitAimOutcome::FireAll(cmds) => {
                 ctrl.human_playing_team0 = true;
-                sfx.send(GameSfx::EventCue);
+                sfx.write(GameSfx::EventCue);
                 ctrl.order_ping = cursor.map(|(x, z)| (x, z, 0.9, true));
                 sim.issue_player_commands(&cmds);
                 return;
@@ -7271,12 +7271,12 @@ pub fn handle_player_rts_input(
                 if ctrl.arm_kit_ability.as_ref().is_some_and(|(_, stem, ..)| is_salvage_stem(stem)) {
                     ctrl.refusal_flash = Some(("Nothing to salvage here", TARGET_BLOCK_FLASH_SECS));
                 }
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
                 return;
             }
             KitAimOutcome::TooClose => {
                 ctrl.min_range_flash = MIN_RANGE_FLASH_SECS;
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
                 return;
             }
             KitAimOutcome::Cancel => return,
@@ -7303,7 +7303,7 @@ pub fn handle_player_rts_input(
                 match emplacement_ability_click(&sim.world, local_pid, defense_id, ability, hit.x, hit.z) {
                     Ok(cmd) => {
                         ctrl.human_playing_team0 = true;
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[cmd]);
                         ctrl.order_ping = Some((hit.x, hit.z, 0.9, true));
                         ctrl.arm_emplacement_ability = None;
@@ -7311,7 +7311,7 @@ pub fn handle_player_rts_input(
                     Err(_) if switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) => {}
                     Err(reason) => {
                         ctrl.refusal_flash = Some((reason, TARGET_BLOCK_FLASH_SECS));
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     }
                 }
             }
@@ -7335,7 +7335,7 @@ pub fn handle_player_rts_input(
                 match click {
                     Ok(cmd) => {
                         ctrl.human_playing_team0 = true;
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[cmd]);
                         ctrl.order_ping = Some((hit.x, hit.z, 0.9, true));
                         ctrl.arm_base_artillery = None;
@@ -7346,7 +7346,7 @@ pub fn handle_player_rts_input(
                         if let Some(block) = block {
                             ctrl.target_block_flash = Some((block, TARGET_BLOCK_FLASH_SECS));
                         }
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     }
                 }
             }
@@ -7363,7 +7363,7 @@ pub fn handle_player_rts_input(
             if let Some(hit) = world_hit {
                 if let Some(cmd) = tripwire_flare_command(&sim.world, local_pid, &ctrl.selected, hit.x, hit.z) {
                     ctrl.human_playing_team0 = true;
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     sim.issue_player_commands(&[cmd]);
                     ctrl.order_ping = Some((hit.x, hit.z, 0.9, false));
                 }
@@ -7384,13 +7384,13 @@ pub fn handle_player_rts_input(
                     target_weak_point_command(&sim.world, local_pid, &ctrl.selected, hit.x, hit.z)
                 {
                     ctrl.human_playing_team0 = true;
-                    sfx.send(GameSfx::EventCue);
+                    sfx.write(GameSfx::EventCue);
                     sim.issue_player_commands(&[cmd]);
                     ctrl.order_ping = Some((hit.x, hit.z, 0.9, true));
                     ctrl.arm_target_weak_point = false;
                 } else if !switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) {
                     // Not on an enemy vehicle: keep aiming.
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                 }
             }
             return;
@@ -7405,7 +7405,7 @@ pub fn handle_player_rts_input(
         match radio_beacon_click(&sim.world, local_pid, &mut ctrl, left, right, at) {
             RadioBeaconClick::Plant(cmd) => {
                 ctrl.human_playing_team0 = true;
-                sfx.send(GameSfx::EventCue);
+                sfx.write(GameSfx::EventCue);
                 sim.issue_player_commands(&[cmd]);
                 ctrl.order_ping = at.map(|(x, z)| (x, z, 0.9, false));
             }
@@ -7413,7 +7413,7 @@ pub fn handle_player_rts_input(
             RadioBeaconClick::Blocked
                 if !switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) =>
             {
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             }
             _ => {}
         }
@@ -7497,7 +7497,7 @@ pub fn handle_player_rts_input(
                             ctrl.subselection_focus = prev_focus;
                         }
                         ctrl.human_playing_team0 = true;
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[cmd]);
                         return;
                     }
@@ -7518,7 +7518,7 @@ pub fn handle_player_rts_input(
                     ctrl.human_playing_team0 = true;
                     let cmds = crate::usf_rack::pickup_commands(&sim.world, local_pid, gun, &squads, &mut ctrl.rack_errands);
                     sim.issue_player_commands(&cmds);
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                 } else if let Some(sid) = own_squad {
                     ctrl.selected.insert(sid);
                     // Milestone 44: a double click on a squad selects every squad of the
@@ -7543,7 +7543,7 @@ pub fn handle_player_rts_input(
                     ctrl.selected_beacon = None;
                     ctrl.human_playing_team0 = true;
                     if let Some(sq) = sim.world.squads.get(&sid) {
-                        sfx.send(GameSfx::UnitSelect {
+                        sfx.write(GameSfx::UnitSelect {
                             role: sq.role,
                             name: sq.display_name.clone(),
                             is_mortar: sq.weapon.is_mortar,
@@ -7558,13 +7558,13 @@ pub fn handle_player_rts_input(
                     // squad or vehicle, opens its read-only card; the selection drops out.
                     begin_enemy_inspection(&mut ctrl, target);
                     ctrl.last_select_click = None;
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                 } else if ctrl
                     .hover_low
                     .is_some_and(|low| crate::structure_pick::select_own(&sim.world, local_pid, &mut ctrl, low.id))
                 {
                     // A bunker, a gun position or a wall of one's own, clicked on its model.
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                 } else if let Some(hit) = select_hit {
                     if let Some(bid) = building_click_pick(&sim.world, local_pid, ground, ray) {
                         // Milestone 47d: a base building is picked by its 3D volume (the
@@ -7572,25 +7572,25 @@ pub fn handle_player_rts_input(
                         // shares the selection with squads, so the next right click is
                         // its rally point.
                         select_building(&mut ctrl, bid);
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     } else if let Some(bid) = allied_building_click_pick(&sim.world, local_pid, ground, ray) {
                         // M82: a teammate's base building or bunker opens its read-only
                         // card (HP and status). It never becomes `selected_building`, so
                         // no production, rally, cancel or scuttle order can reach it.
                         begin_enemy_inspection(&mut ctrl, EnemyInspectTarget::AlliedBuilding(bid));
                         ctrl.last_select_click = None;
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     } else if let Some(b) = crate::radio_beacons::own_beacon_at(&sim.world, local_pid, hit.x, hit.z) {
                         // M68b (BUG-259): an own radio beacon opens its card (HP,
                         // camouflage, Scuttle Beacon / Cancel Scuttle).
                         crate::radio_beacons::select_beacon(&mut ctrl, b.id);
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     } else if let Some(d) = own_defense_at(&sim.world, local_pid, hit.x, hit.z) {
                         // Any own defense, finished or still being built (sandbags, wire,
                         // bunkers, caches, mines, retail constructions), can be clicked to
                         // inspect it and cancel or scuttle it; fences along their length.
                         crate::structure_pick::select_defense(&mut ctrl, d.id);
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     } else if let Some(w) = abandoned_weapon_at(&sim.world, hit.x, hit.z) {
                         // A downed team weapon: its name and HP on the unit card.
                         ctrl.selected.clear();
@@ -7600,11 +7600,11 @@ pub fn handle_player_rts_input(
                         ctrl.selected_house = None;
                         ctrl.selected_wreck = None;
                         ctrl.selected_abandoned_weapon = Some(w.id);
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     } else if let Some(id) = wreck_at(&sim.world, ground, ray) {
                         // A destroyed tank: its name and what is left of the hull.
                         select_wreck(&mut ctrl, id);
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     } else if let Some(h) = house_at(&sim.world, hit.x, hit.z) {
                         // An ambient garrisonable house, empty or held: HP, breaches,
                         // fire and garrison on the unit card.
@@ -7615,7 +7615,7 @@ pub fn handle_player_rts_input(
                         ctrl.selected_abandoned_weapon = None;
                         ctrl.selected_wreck = None;
                         ctrl.selected_house = Some(h.id);
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     } else {
                         ctrl.selected_building = None;
                         ctrl.selected_defense = None;
@@ -7644,12 +7644,12 @@ pub fn handle_player_rts_input(
                     .flatten();
                 if let Some(id) = gun {
                     crate::structure_pick::select_own(&sim.world, local_pid, &mut ctrl, id);
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                 } else if let BoxPick::Inspect(target) = picked
                     && ctrl.selected.is_empty()
                 {
                     begin_enemy_inspection(&mut ctrl, target);
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                 }
                 let picked_any = matches!(picked, BoxPick::Own(_));
                 if let BoxPick::Own(ids) = picked {
@@ -7665,7 +7665,7 @@ pub fn handle_player_rts_input(
                         .next()
                         .and_then(|id| sim.world.squads.get(id))
                     {
-                        sfx.send(GameSfx::UnitSelect {
+                        sfx.write(GameSfx::UnitSelect {
                             role: sq.role,
                             name: sq.display_name.clone(),
                             is_mortar: sq.weapon.is_mortar,
@@ -7755,18 +7755,18 @@ pub fn handle_player_rts_input(
                 ctrl.human_playing_team0 = true;
                 let cmds = crate::usf_rack::pickup_commands(&sim.world, local_pid, gun, &squads, &mut ctrl.rack_errands);
                 sim.issue_player_commands(&cmds);
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             } else if !demo_cmds.is_empty() {
                 ctrl.human_playing_team0 = true;
                 sim.issue_player_commands(&demo_cmds);
                 ctrl.order_ping = Some((anchor.x, anchor.z, 0.9, true));
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             } else if let Some((hx, hz, _, orders)) = face_orders {
                 // Milestone 47d: re-face the garrisoned gun; it stays in the house.
                 ctrl.human_playing_team0 = true;
                 sim.issue_player_commands(&orders);
                 ctrl.order_ping = Some((hx, hz, 0.9, true));
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             } else if !ctrl.selected.is_empty() {
                 ctrl.human_playing_team0 = true;
                 let dx_drag = drag_end.x - anchor.x;
@@ -8365,7 +8365,7 @@ pub fn handle_player_rts_input(
                         .next()
                         .and_then(|id| sim.world.squads.get(id))
                     {
-                        sfx.send(GameSfx::UnitOrder {
+                        sfx.write(GameSfx::UnitOrder {
                             role: sq.role,
                             name: sq.display_name.clone(),
                             is_mortar: sq.weapon.is_mortar,
@@ -8402,7 +8402,7 @@ pub fn update_selection_box_ui(
     ui_scale: Option<Res<UiScale>>,
     mut q: Query<(&mut Node, &mut Visibility), With<SelectionBoxUi>>,
 ) {
-    let Ok((mut node, mut vis)) = q.get_single_mut() else {
+    let Ok((mut node, mut vis)) = q.single_mut() else {
         return;
     };
     if let (Some(a), Some(b)) = (ctrl.drag_start, ctrl.drag_current) {
@@ -14216,7 +14216,7 @@ mod m66_lane_c_input_tests {
             .insert_resource(PlayerControlState::default())
             .insert_resource(KeybindConfig::default())
             .insert_resource(crate::lobby::LobbyState::new(Vec::new(), "m66.sgb", false))
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_systems(Update, handle_player_rts_input);
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
         app.update();
@@ -14311,7 +14311,7 @@ mod picked_squad_tests {
     fn left(app: &mut App, from: Vec2, to: Vec2) {
         let point = |app: &mut App, at: Vec2| {
             let mut windows = app.world_mut().query_filtered::<&mut Window, With<PrimaryWindow>>();
-            windows.single_mut(app.world_mut()).set_cursor_position(Some(at));
+            windows.single_mut(app.world_mut()).unwrap().set_cursor_position(Some(at));
         };
         point(app, from);
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);

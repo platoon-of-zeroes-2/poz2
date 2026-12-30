@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use bevy::image::Image;
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use serde::Deserialize;
 
@@ -209,7 +209,7 @@ mod tests {
             let picture = theme.decode().unwrap_or_else(|| panic!("{slug} does not decode"));
             assert_eq!((entry["width"].as_u64(), entry["height"].as_u64()), (Some(picture.width().into()), Some(picture.height().into())));
             // A picture and not noise or a flat field: neighbours are alike, far apart they are not.
-            let luma: Vec<i32> = picture.data.as_chunks::<4>().0.iter().map(|p| i32::from(p[1])).collect();
+            let luma: Vec<i32> = crate::engine_helpers::pixels(&picture).as_chunks::<4>().0.iter().map(|p| i32::from(p[1])).collect();
             let steps = luma.windows(2).map(|w| (w[0] - w[1]).abs()).sum::<i32>() / luma.len() as i32;
             let (dark, light) = (luma.iter().min().unwrap(), luma.iter().max().unwrap());
             assert!(steps < 16 && light - dark > 120, "{slug}: {steps} a pixel, {dark} to {light}");

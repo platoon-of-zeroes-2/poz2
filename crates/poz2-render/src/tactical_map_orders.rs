@@ -573,6 +573,7 @@ mod tests {
 
     use super::*;
     use crate::input::PlacementMode;
+    use crate::ui_button::Interaction;
     use crate::input::m44_lane_b_input_tests::{squad_at, world as match_world};
 
     /// Texel reach of the real map on a 200 m field, near enough.
@@ -640,7 +641,7 @@ mod tests {
         mut cam: Query<&mut RtsCamera>,
     ) {
         ctrl.ui_pointer_busy = ptr.0.is_some();
-        let mut cam = cam.single_mut();
+        let mut cam = cam.single_mut().unwrap();
         if ctrl.map_pan.is_some() && !mouse.any_pressed([MouseButton::Left, MouseButton::Middle]) {
             ctrl.map_pan = None;
         }
@@ -671,10 +672,10 @@ mod tests {
                 })
                 .insert_resource(KeybindConfig::default())
                 .insert_resource(Pointer(None, shown))
-                .add_event::<GameSfx>()
+                .add_message::<GameSfx>()
                 .add_systems(Update, (map_mouse, crate::input::handle_player_rts_input).chain());
             app.world_mut().spawn((
-                Window { resolution: WindowResolution::new(1280.0, 720.0), ..default() },
+                Window { resolution: WindowResolution::new(1280, 720), ..default() },
                 PrimaryWindow,
             ));
             let rts = RtsCamera {
@@ -746,7 +747,7 @@ mod tests {
         }
 
         fn camera(&mut self) -> Vec3 {
-            self.0.world_mut().query::<&RtsCamera>().single(self.0.world()).focus
+            self.0.world_mut().query::<&RtsCamera>().single(self.0.world()).unwrap().focus
         }
 
         fn selected(&self) -> Vec<SquadId> {
@@ -1033,7 +1034,7 @@ mod tests {
         let id = squad_at(&mut w, 0, SquadRole::LineInfantry, 0.0, 0.0);
         let mut m = Match::new(w, &[id]);
         let mut window = m.0.world_mut().query::<&mut Window>();
-        window.single_mut(m.0.world_mut()).set_cursor_position(Some(Vec2::new(640.0, 360.0)));
+        window.single_mut(m.0.world_mut()).unwrap().set_cursor_position(Some(Vec2::new(640.0, 360.0)));
         let sign = |m: &Match| {
             select_cursor_kind(&cursor_context_from_world(m.ctrl(), m.0.world().resource::<SimResource>(), None))
         };
@@ -1070,7 +1071,7 @@ mod tests {
         let mut m = Match::new(world(), &[]);
         let look = |m: &mut Match, x: f32, yaw: f32, distance: f32| {
             let mut q = m.0.world_mut().query::<&mut RtsCamera>();
-            let mut cam = q.single_mut(m.0.world_mut());
+            let mut cam = q.single_mut(m.0.world_mut()).unwrap();
             (cam.focus, cam.yaw, cam.distance) = (Vec3::new(x, 0.0, -x), yaw, distance);
         };
         let spots = [KeyCode::Numpad1, KeyCode::Numpad2, KeyCode::Numpad3, KeyCode::Numpad4];
@@ -1083,7 +1084,7 @@ mod tests {
             m.tap(&[key]);
             let x = 10.0 * (i + 1) as f32;
             assert_eq!(m.camera(), Vec3::new(x, 0.0, -x), "spot {}", i + 1);
-            let cam = m.0.world_mut().query::<&RtsCamera>().single(m.0.world());
+            let cam = m.0.world_mut().query::<&RtsCamera>().single(m.0.world()).unwrap();
             assert_eq!((cam.yaw, cam.distance), (i as f32 * 0.5, 30.0 + i as f32));
         }
         // The next match starts without them.
@@ -1143,7 +1144,7 @@ mod tests {
         let b = squad_at(&mut w, 0, SquadRole::LineInfantry, -20.0, 8.0);
         let mut m = Match::new(w, &[b]);
         m.0.insert_resource(SecondMonitor);
-        m.0.add_event::<MouseMotion>().add_event::<MouseWheel>().add_systems(
+        m.0.add_message::<MouseMotion>().add_message::<MouseWheel>().add_systems(
             Update,
             crate::camera::update_rts_camera.after(crate::input::handle_player_rts_input),
         );
@@ -1226,7 +1227,7 @@ mod tests {
             let mut m = Match::new(w.clone(), &[]);
             let app = &mut m.0;
             let world = app.world_mut();
-            world.query::<&mut RtsCamera>().single_mut(world).yaw = yaw;
+            world.query::<&mut RtsCamera>().single_mut(world).unwrap().yaw = yaw;
             let state = init_minimap_state(w.map(), None, 512, &mut Assets::<Image>::default());
             let mut other = crate::second_monitor_window::SecondMap::default();
             other.live = second;
@@ -1236,15 +1237,15 @@ mod tests {
             let mouse = (turn_minimap, handle_minimap_interactions, handle_second_monitor_tacmap).chain();
             app.add_systems(Update, mouse.after(map_mouse).before(crate::input::handle_player_rts_input));
             let world = app.world_mut();
-            let place = GlobalTransform::from_translation(Self::MIDDLE.extend(0.0));
+            let place = UiGlobalTransform::from_translation(Self::MIDDLE);
             let mut size = ComputedNode::default();
             let bevy::reflect::ReflectMut::Struct(node) = size.reflect_mut() else { unreachable!() };
             // The size of a node is the layout's to give.
             *node.field_mut("size").and_then(|f| f.try_downcast_mut::<Vec2>()).expect("its size") = Vec2::splat(Self::SIDE);
             if second {
-                let resolution = WindowResolution::new(900.0, 900.0);
+                let resolution = WindowResolution::new(900, 900);
                 world.spawn((Window { resolution, ..default() }, SecondMonitorTacMapWindow));
-                world.spawn((size, place, Transform::default(), PlaneSky::Tactical, SecondMonitorTacMapImage));
+                world.spawn((size, place, UiTransform::default(), PlaneSky::Tactical, SecondMonitorTacMapImage));
             } else {
                 world.spawn((size, place, Interaction::Hovered, MinimapInteractive, TacticalMapSurface));
             }
@@ -1282,7 +1283,7 @@ mod tests {
         }
 
         fn camera(&mut self) -> (f32, f32) {
-            let focus = self.app.world_mut().query::<&RtsCamera>().single(self.app.world()).focus;
+            let focus = self.app.world_mut().query::<&RtsCamera>().single(self.app.world()).unwrap().focus;
             (focus.x, focus.z)
         }
     }
@@ -1381,7 +1382,7 @@ mod tests {
             let mut w = world();
             squad_at(&mut w, 0, SquadRole::LineInfantry, 0.0, 0.0);
             let mut m = Match::new(w, &[]);
-            m.0.add_event::<MouseMotion>().add_event::<MouseWheel>().add_systems(
+            m.0.add_message::<MouseMotion>().add_message::<MouseWheel>().add_systems(
                 Update,
                 crate::camera::update_rts_camera.after(crate::input::handle_player_rts_input),
             );
@@ -1402,11 +1403,11 @@ mod tests {
                     if step == 0 {
                         // The press itself jumps.
                         let mut cams = m.0.world_mut().query::<&mut RtsCamera>();
-                        cams.single_mut(m.0.world_mut()).focus.x = x;
+                        cams.single_mut(m.0.world_mut()).unwrap().focus.x = x;
                     }
                 }
                 // The hand's own motion must not drag the camera the other way.
-                m.0.world_mut().send_event(MouseMotion { delta: Vec2::new(3.0, 0.0) });
+                m.0.world_mut().write_message(MouseMotion { delta: Vec2::new(3.0, 0.0) });
                 std::thread::sleep(std::time::Duration::from_millis(4));
                 m.frame();
                 let now = m.camera().x;

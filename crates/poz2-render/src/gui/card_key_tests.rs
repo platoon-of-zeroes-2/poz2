@@ -24,7 +24,7 @@ fn key_app(w: poz2_sim::SimWorld, ctrl: PlayerControlState, preset: HotkeyPreset
         .insert_resource(ctrl)
         .insert_resource(layout(preset))
         .init_resource::<CommanderModalState>()
-        .add_event::<GameSfx>()
+        .add_message::<GameSfx>()
         .add_systems(
             Update,
             (
@@ -53,8 +53,9 @@ fn tap(app: &mut App, key: KeyCode) {
         let window = app
             .world_mut()
             .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
-            .single(app.world());
-        app.world_mut().send_event(KeyboardInput {
+            .single(app.world()).unwrap();
+        app.world_mut().write_message(KeyboardInput {
+            text: None,
             key_code: key,
             logical_key: Key::Dead(None),
             state,
@@ -68,12 +69,12 @@ fn tap(app: &mut App, key: KeyCode) {
 /// `(action, printed key)` of every tile on screen that prints one.
 fn printed(app: &mut App) -> Vec<(GuiAction, String)> {
     let world = app.world_mut();
-    let mut q = world.query::<(&TileHotkeyText, &TileRetailLetter, &Text, &Parent)>();
+    let mut q = world.query::<(&TileHotkeyText, &TileRetailLetter, &Text, &ChildOf)>();
     q.iter(world)
         .filter(|(_, letter, text, tile)| {
             letter.0.is_some()
                 && !text.0.is_empty()
-                && world.get::<ComputedNode>(tile.get()).is_some_and(|n| !n.is_empty())
+                && world.get::<ComputedNode>(tile.parent()).is_some_and(|n| !n.is_empty())
         })
         .map(|(tag, _, text, _)| (tag.0, text.0.clone()))
         .collect()
@@ -102,6 +103,32 @@ fn no_key_twice(tiles: &[(GuiAction, String)]) {
     keys.sort_unstable();
     keys.dedup();
     assert_eq!(keys.len(), tiles.len(), "one key on two tiles: {tiles:?}");
+}
+
+/// The Soviet headquarters has a tile in both columns beside the card: the left one gets the first
+/// free key, in every match.
+#[test]
+fn the_column_on_the_left_picks_its_key_first() {
+    let w = world(Faction::Soviet);
+    let hq = w.buildings.iter().find(|b| b.owner == 0 && b.kind == BuildingKind::Hq).unwrap().id;
+    let ctrl = PlayerControlState { selected_building: Some(hq), ..Default::default() };
+    let mut app = key_app(w, ctrl, HotkeyPreset::GridDefault);
+    let world = app.world_mut();
+    let mut letters = world.query::<(&TileRetailLetter, &ChildOf)>();
+    let mut tiles = [Vec::new(), Vec::new()];
+    for (letter, tile) in letters.iter(world) {
+        let column = world.get::<ChildOf>(tile.parent()).map(|c| world.entity(c.parent()));
+        let (Some(slot), Some(column)) = (letter.0, column) else { continue };
+        let place = UPGRADE_KEY_SLOTS.iter().position(|s| *s == slot).unwrap();
+        if column.contains::<SpecialUpgradeColumn>() {
+            tiles[0].push(place);
+        } else if column.contains::<HqSideUpgradeSlot>() {
+            tiles[1].push(place);
+        }
+    }
+    let [left, right] = &tiles;
+    assert!(!left.is_empty() && !right.is_empty(), "{tiles:?}");
+    assert!(left.iter().max() < right.iter().min(), "{tiles:?}");
 }
 
 #[test]
@@ -175,7 +202,7 @@ fn a_tooltip_names_the_key_on_the_tile_and_not_a_fixed_mnemonic() {
     let mut app = card_app(w, &[squad], BuildSubmenu::None);
     let (action, key) = printed(&mut app).into_iter().find(|t| t.0 == GuiAction::Retreat).unwrap();
     app.world_mut().resource_mut::<CommanderModalState>().hovered_action = Some(action);
-    let title = app.world_mut().query_filtered::<Entity, With<TooltipTitleText>>().single(app.world());
+    let title = app.world_mut().query_filtered::<Entity, With<TooltipTitleText>>().single(app.world()).unwrap();
     app.world_mut().get_mut::<Text>(title).unwrap().0 = "Retreat [T]".into();
     app.world_mut().run_system_once(name_the_tile_key_in_its_tooltip).unwrap();
     assert_eq!(app.world().get::<Text>(title).unwrap().0, format!("Retreat [{key}]"));
@@ -198,8 +225,8 @@ fn host(app: &mut App) {
 /// The chord of the tile that gives `action`, with the text drawn on it.
 fn drawn(app: &mut App, action: GuiAction) -> (crate::keybinds::KeyChord, String) {
     let world = app.world_mut();
-    let mut q = world.query::<(&TileHotkeyText, &tile_keys::TileKey, &Text, &Parent)>();
-    let on_screen = |tile: &Parent| world.get::<ComputedNode>(tile.get()).is_some_and(|n| !n.is_empty());
+    let mut q = world.query::<(&TileHotkeyText, &tile_keys::TileKey, &Text, &ChildOf)>();
+    let on_screen = |tile: &ChildOf| world.get::<ComputedNode>(tile.parent()).is_some_and(|n| !n.is_empty());
     let (_, key, text, _) = q
         .iter(world)
         .find(|(tag, key, _, tile)| tag.0 == action && key.0.is_some() && on_screen(tile))
@@ -490,7 +517,7 @@ fn no_card_tooltip_brings_a_key_of_its_own() {
         let actions: Vec<GuiAction> = world
             .query::<(&GuiAction, &Children)>()
             .iter(world)
-            .filter(|(_, kids)| kids.iter().any(|kid| world.get::<TileHotkeyText>(*kid).is_some()))
+            .filter(|(_, kids)| kids.iter().any(|kid| world.get::<TileHotkeyText>(kid).is_some()))
             .map(|(action, _)| *action)
             .collect();
         assert!(actions.len() > 40, "{faction:?}");

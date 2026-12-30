@@ -34,6 +34,7 @@ use crate::party_and_ladder::{Field, Sheet, SocialButton, SocialText};
 use crate::player_cards::{CARD_Z, PlayerNameLink};
 use crate::postgame::clip_chars;
 use crate::ui_chrome::{Chrome, NoChrome, Plate};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_theme::{Face, Skin, ThemedButton};
 
 mod drawer;
@@ -630,7 +631,7 @@ fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), min_width: Val::Px(0.0), ..default() }
 }
 
-fn friend_line(parent: &mut ChildBuilder<'_>, list: FriendList, i: u8, width: Val) {
+fn friend_line(parent: &mut ChildSpawnerCommands<'_>, list: FriendList, i: u8, width: Val) {
     let node = Node {
         width,
         height: Val::Px(LINE_H),
@@ -641,11 +642,10 @@ fn friend_line(parent: &mut ChildBuilder<'_>, list: FriendList, i: u8, width: Va
     parent.spawn(line).with_children(|line| {
         line.spawn((
             FriendDot(list, i),
-            Node { width: Val::Px(10.0), height: Val::Px(10.0), flex_shrink: 0.0, ..default() },
+            Node { width: Val::Px(10.0), height: Val::Px(10.0), flex_shrink: 0.0, border_radius: BorderRadius::MAX, ..default() },
             NoChrome,
-            BorderRadius::MAX,
             BackgroundColor(AWAY),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
         line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), overflow: Overflow::clip(), ..column(1.0) })
             .with_children(|who| {
@@ -666,12 +666,12 @@ fn friend_line(parent: &mut ChildBuilder<'_>, list: FriendList, i: u8, width: Va
 }
 
 /// A label that never wraps. Its box clips what is too long; names are cut to fit before.
-fn one_line(parent: &mut ChildBuilder<'_>, size: f32, color: Color, role: impl Bundle) {
+fn one_line(parent: &mut ChildSpawnerCommands<'_>, size: f32, color: Color, role: impl Bundle) {
     parent.spawn((
         Text::new(""),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        TextLayout::new_with_linebreak(bevy::text::LineBreak::NoWrap),
+        TextLayout::linebreak(bevy::text::LineBreak::NoWrap),
         Node { flex_shrink: 0.0, ..default() },
         FocusPolicy::Pass,
         role,
@@ -681,13 +681,13 @@ fn one_line(parent: &mut ChildBuilder<'_>, size: f32, color: Color, role: impl B
 /// The War Room's line for the squad: how many are in it, a place for everybody, and the ways to
 /// fill it. The friends, their invitations and their messages are in the drawer, the party's own
 /// settings on its sheet.
-pub(super) fn spawn_squad_strip(s: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_squad_strip(s: &mut ChildSpawnerCommands<'_>) {
     s.spawn(Node { padding: UiRect::top(Val::Px(6.0)), ..row(10.0) }).with_children(|r| {
         text(r, "", 20.0, PAPER, None, SocialText::SquadCount);
         r.spawn(Node { column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() }).with_children(|pips| {
             for i in 0..MAX_PARTY as u8 {
                 let node = Node { width: Val::Px(9.0), height: Val::Px(17.0), border: UiRect::all(Val::Px(1.5)), ..default() };
-                pips.spawn((SquadPip(i), Skin::Pip(i == 0), node, BackgroundColor(Color::NONE), BorderColor(Color::NONE)));
+                pips.spawn((SquadPip(i), Skin::Pip(i == 0), node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE)));
             }
         });
         let add = (SocialButton::Open(Sheet::Friends), ThemedButton::Chip, Hint::line("Invite a friend into your squad."));
@@ -704,7 +704,7 @@ pub(super) fn spawn_squad_strip(s: &mut ChildBuilder<'_>) {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SquadPip(pub u8);
 
-fn add_field(r: &mut ChildBuilder<'_>, list: FriendList, width: Val, height: f32) {
+fn add_field(r: &mut ChildSpawnerCommands<'_>, list: FriendList, width: Val, height: f32) {
     r.spawn((
         Button,
         FriendsButton::Type(list),
@@ -719,7 +719,7 @@ fn add_field(r: &mut ChildBuilder<'_>, list: FriendList, width: Val, height: f32
             ..default()
         },
         BackgroundColor(FIELD_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_children(|field| text(field, "", 13.0, MUTED, None, FriendText::Typed(list)));
 }
@@ -739,7 +739,7 @@ fn spawn_toast(mut commands: Commands) {
             },
             Chrome::Plate(Plate::RivetedFrame),
             BackgroundColor(PANEL_BG),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
             Interaction::default(),
             GlobalZIndex(TOAST_Z),
@@ -910,7 +910,7 @@ pub(crate) fn sync_friends(
     mut online: ResMut<OnlineState>,
     lobby: Res<LobbyState>,
     covers: drawer::Covers,
-    mut sfx: Option<ResMut<Events<GameSfx>>>,
+    mut sfx: Option<ResMut<Messages<GameSfx>>>,
     mut toasts: Query<&mut Node, With<FriendToast>>,
     mut lines: Query<(&FriendLine, &mut Node), Without<FriendToast>>,
     mut pips: Query<(&SquadPip, &mut Skin)>,
@@ -930,7 +930,7 @@ pub(crate) fn sync_friends(
     if online.social.friends.chime && lobby.open {
         online.social.friends.chime = false;
         if let Some(sfx) = sfx.as_deref_mut() {
-            sfx.send(GameSfx::Lobby(LobbyChime::Joined));
+            sfx.write(GameSfx::Lobby(LobbyChime::Joined));
         }
     }
     let friends = &online.social.friends;
@@ -1000,7 +1000,7 @@ pub(crate) fn sync_friends(
             FriendsButton::DockInvites => {
                 let (fill, border) = button_hover_style(pick(friends.unread() > 0), STEEL_EDGE, *interaction);
                 bg.set_if_neq(BackgroundColor(fill));
-                edge.set_if_neq(BorderColor(border));
+                edge.set_if_neq(BorderColor::all(border));
                 continue;
             }
             FriendsButton::ToastAccept => (GO, GO_EDGE, asks),
@@ -1021,7 +1021,7 @@ pub(crate) fn sync_friends(
         }
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     for (role, mut label, mut color, mut node, link) in &mut texts {
         let (value, tint) = match *role {

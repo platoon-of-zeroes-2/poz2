@@ -15,11 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use bevy::hierarchy::ChildBuilder;
 use bevy::input::keyboard::Key;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
-use bevy::render::texture::TRANSPARENT_IMAGE_HANDLE;
+use bevy::image::TRANSPARENT_IMAGE_HANDLE;
 use bevy::ui::widget::NodeImageMode;
 use bevy::ui::{BorderRadius, FlexWrap, FocusPolicy};
 use poz2_map::{MapCatalogEntry, RgbaImage};
@@ -48,6 +47,7 @@ use poz2_replay::scrub::Scrubber;
 use serde::{Deserialize, Serialize};
 
 use crate::input::PlayerControlState;
+use crate::ui_button::{Button, Interaction};
 use crate::keybinds::KeybindOpenButton;
 use hints::Hint;
 
@@ -189,7 +189,7 @@ const CHIP_PAD: f32 = 3.0;
 const CHIP_PORTRAIT: f32 = 84.0;
 const CHIP_BULLETIN_ICON: f32 = 36.0;
 const CHIP_GAP: f32 = 2.0;
-/// Two text lines. Bevy 0.15 draws each line at `font_size * 1.2`, and that pair fits this band.
+/// Two text lines. Bevy draws each line at `font_size * 1.2`, and that pair fits this band.
 const CHIP_LABEL_H: f32 = 32.0;
 const CHIP_LABEL_LINES: usize = 2;
 const CHIP_FONT: f32 = 13.0;
@@ -199,6 +199,9 @@ const CHIP_NARROW_CHARS: usize = 11;
 /// Steel bezel around a framed picture.
 const PICTURE_FRAME_PAD: f32 = 4.0;
 pub(crate) const LOADING_SECS: f32 = 1.2;
+/// The longest (s) the loading screen stays on over a battlefield that cannot be drawn whole yet
+/// ([`crate::shaders_ready`]). The match itself does not wait.
+const LOADING_SHADERS_SECS: f32 = 3.0;
 
 // BUG-144: the retail CoH2 match menu palette: dark gunmetal slate panels (`#12161c`,
 // `#1b212a`), weathered steel borders (`#3a4554`), warm military brass (`#c89b3c`) for
@@ -436,32 +439,32 @@ fn lift_color(color: Color, by: f32) -> Color {
 /// at worst a label is cut at the edge instead of spilling over its neighbours.
 #[allow(clippy::type_complexity)]
 pub fn fit_lobby_button_labels(
-    mut labels: Query<(&LobbyLabelFit, &Text, &mut TextFont, &Parent)>,
+    mut labels: Query<(&LobbyLabelFit, &Text, &mut TextFont, &ChildOf)>,
     buttons: Query<&ComputedNode, With<Button>>,
-    parents: Query<&Parent>,
+    parents: Query<&ChildOf>,
 ) {
     for (fit, text, mut font, parent) in &mut labels {
         // The caption sits on the button itself or on a full-size overlay inside it.
-        let mut owner = parent.get();
+        let mut owner = parent.parent();
         let mut node = buttons.get(owner).ok();
         for _ in 0..2 {
             if node.is_some() {
                 break;
             }
             let Ok(up) = parents.get(owner) else { break };
-            owner = up.get();
+            owner = up.parent();
             node = buttons.get(owner).ok();
         }
         let Some(node) = node else { continue };
         let scale = node.inverse_scale_factor();
         let inset = node.content_inset();
-        let avail = (node.size().x - inset.left - inset.right) * scale;
+        let avail = (node.size().x - inset.min_inset.x - inset.max_inset.x) * scale;
         if avail <= 1.0 {
             continue;
         }
         let size = fit_label_font(&text.0, fit.base, avail, LOBBY_LABEL_MIN_FONT);
-        if (font.font_size - size).abs() > 0.01 {
-            font.font_size = size;
+        if (crate::engine_helpers::font_px(&font) - size).abs() > 0.01 {
+            font.font_size = FontSize::Px(size);
         }
     }
 }
@@ -1246,11 +1249,10 @@ impl DisplayMode {
 
     /// Safe Bevy window mode at initial window creation (`WindowPlugin`).
     ///
-    /// Bevy 0.15 passes `current_monitor = None` during window creation, so
-    /// `MonitorSelection::Current` cannot find a monitor there and causes
-    /// `WindowMode::Fullscreen` to panic (`Unable to get monitor.`). We open
-    /// `BorderlessFullscreen` on `Primary` (which never panics even when `Primary`
-    /// is `None`) and defer exclusive `Fullscreen` until the window & monitors exist
+    /// Bevy knows no current monitor during window creation, so
+    /// `MonitorSelection::Current` cannot find one there (up to 0.15 that ended the
+    /// program: `Unable to get monitor.`). We open `BorderlessFullscreen` on `Primary`
+    /// (fine even when `Primary` is `None`) and defer exclusive `Fullscreen` until the window & monitors exist
     /// (`display_mode::apply_display_mode`).
     pub fn startup_window_mode(self) -> bevy::window::WindowMode {
         use bevy::window::{MonitorSelection, WindowMode};
@@ -3777,6 +3779,7 @@ pub struct BrassCartridge {
 #[allow(clippy::type_complexity)]
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct LobbyUi<'w, 's> {
+    shaders: Option<Res<'w, crate::shaders_ready::ShadersWaiting>>,
     pub root_q: Query<'w, 's, &'static mut Node, With<LobbyRoot>>,
     pub button_q: Query<
         'w,
@@ -3965,8 +3968,7 @@ struct LobbyPaneUi<'w, 's> {
             Without<ListScroll>,
         ),
     >,
-    /// Laid-out size of the scroller and of each section inside it.
-    /// Bevy 0.15 does not store content size on [`ComputedNode`]; the section
+    /// Laid-out size of the scroller and of each section inside it. The section
     /// sizes are the content height the wheel clamp uses.
     pub scroll_nodes: Query<'w, 's, &'static ComputedNode>,
     pub archetype_scroll: Query<
@@ -4003,9 +4005,9 @@ struct LobbyPaneUi<'w, 's> {
         ),
         (Without<LoadoutPickerScroll>, Without<ArchetypeListScroll>),
     >,
-    pub wheel: EventReader<'w, 's, MouseWheel>,
+    pub wheel: MessageReader<'w, 's, MouseWheel>,
     /// Where each scroll list sits on screen, for wheel hit tests ([`ListScroll::Sidebar`]).
-    pub list_rects: Query<'w, 's, (&'static ListScroll, &'static ComputedNode, &'static GlobalTransform)>,
+    pub list_rects: Query<'w, 's, (&'static ListScroll, &'static ComputedNode, &'static UiGlobalTransform)>,
     pub windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
 }
 
@@ -4049,7 +4051,7 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
         .with_children(|root| {
             let wall = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
             root.spawn((LobbyBackdrop, wall, war_room::whole(), FocusPolicy::Pass));
-            root.spawn((Skin::Scrim, war_room::whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, PickingBehavior::IGNORE));
+            root.spawn((Skin::Scrim, war_room::whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, Pickable::IGNORE));
             Veil::Left.spawn(root, Val::Px(LOBBY_LEFT_VEIL));
             Veil::Right.spawn(root, Val::Px(LOBBY_RIGHT_VEIL));
             Veil::Top.spawn(root, Val::Px(LOBBY_TOP_VEIL));
@@ -4123,7 +4125,7 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
 
 /// Milestone 65: the version-mismatch banner, pinned across the top of the lobby and hidden
 /// until [`update_lobby_version_banner`] has something to say.
-fn spawn_version_banner(root: &mut ChildBuilder<'_>) {
+fn spawn_version_banner(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyVersionBanner,
         Node {
@@ -4140,21 +4142,21 @@ fn spawn_version_banner(root: &mut ChildBuilder<'_>) {
             ..default()
         },
         BackgroundColor(Color::srgba(0.45, 0.06, 0.05, 0.97)),
-        BorderColor(VERSION_RED_EDGE),
+        BorderColor::all(VERSION_RED_EDGE),
         ZIndex(30),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_children(|banner| {
         banner.spawn((
             LobbyVersionBannerText,
             Text::new(""),
             TextFont {
-                font_size: 16.0,
+                font_size: FontSize::Px(16.0),
                 ..default()
             },
             TextColor(Color::srgb(1.0, 0.95, 0.90)),
-            TextLayout::new_with_justify(JustifyText::Center),
-            PickingBehavior::IGNORE,
+            TextLayout::justify(Justify::Center),
+            Pickable::IGNORE,
         ));
         // Milestone 67: shown only when the bundle has an `update.json`
         // (`updater::sync_lobby_update_button`).
@@ -4173,23 +4175,23 @@ fn spawn_version_banner(root: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.12, 0.10, 0.08, 0.95)),
-                BorderColor(Color::srgb(1.0, 0.85, 0.70)),
+                BorderColor::all(Color::srgb(1.0, 0.85, 0.70)),
                 FocusPolicy::Block,
             ))
             .with_child((
                 Text::new("[Update & Restart]"),
                 TextFont {
-                    font_size: 14.0,
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(Color::srgb(1.0, 0.95, 0.90)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
     });
 }
 
 /// The [`LobbyStatsBadge`], hidden until [`update_lobby_stats_badge`] shows it.
-fn spawn_stats_badge(col: &mut ChildBuilder<'_>) {
+fn spawn_stats_badge(col: &mut ChildSpawnerCommands<'_>) {
     col.spawn((
         LobbyStatsBadge,
         Node {
@@ -4201,20 +4203,20 @@ fn spawn_stats_badge(col: &mut ChildBuilder<'_>) {
             ..default()
         },
         BackgroundColor(Color::srgba(0.30, 0.20, 0.03, 0.97)),
-        BorderColor(GOLD),
-        PickingBehavior::IGNORE,
+        BorderColor::all(GOLD),
+        Pickable::IGNORE,
     ))
     .with_child((
         Text::new("NON-STANDARD STATS"),
-        TextFont { font_size: 13.0, ..default() },
+        TextFont { font_size: FontSize::Px(13.0), ..default() },
         TextColor(GOLD),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
 /// Milestone 65: bottom-right corner of the Main Menu & Lobby, beside the friends' dock: a small
 /// Report Bug button and the build stamp (`v0.65.0 (abc1234)`).
-fn spawn_version_corner(root: &mut ChildBuilder<'_>) {
+fn spawn_version_corner(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -4244,27 +4246,27 @@ fn spawn_version_corner(root: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.10, 0.12, 0.15, 0.92)),
-                BorderColor(BRASS_DIM),
+                BorderColor::all(BRASS_DIM),
                 FocusPolicy::Block,
             ))
             .with_child((
                 Text::new("Report Bug"),
                 TextFont {
-                    font_size: 14.0,
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(PAPER),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         corner.spawn((
             LobbyVersionStamp,
             Text::new(poz2_version::build_version_label()),
             TextFont {
-                font_size: 13.0,
+                font_size: FontSize::Px(13.0),
                 ..default()
             },
             TextColor(Color::srgba(0.80, 0.82, 0.84, 0.85)),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
@@ -4311,7 +4313,7 @@ pub fn update_lobby_stats_badge(state: Res<LobbyState>, mut badges: Query<&mut N
 }
 
 /// Show the brass-bullet loading screen for `map_title`. It stays while the match is read
-/// ([`LobbyState::loading_held`]) and 1.2 s after that.
+/// ([`LobbyState::loading_held`]) and 1.2 s after that, or till everything in view can be drawn.
 ///
 /// The overlay entity is created by [`spawn_lobby_overlay`]. This arms
 /// [`LobbyState::loading_timer`] and [`LobbyState::loading_progress`]; the UI system
@@ -4333,7 +4335,7 @@ pub fn show_loading_screen(state: &mut LobbyState, map_title: impl Into<String>)
 #[allow(clippy::too_many_arguments)]
 pub fn handle_lobby_ui_and_network(
     keys: Res<ButtonInput<KeyCode>>,
-    mut char_ev: EventReader<bevy::input::keyboard::KeyboardInput>,
+    mut char_ev: MessageReader<bevy::input::keyboard::KeyboardInput>,
     mut lobby: ResMut<LobbyState>,
     mut ctrl: ResMut<PlayerControlState>,
     mut ui: LobbyUi,
@@ -4408,12 +4410,13 @@ pub fn handle_lobby_ui_and_network(
     clamp_loadout_page(&mut lobby);
     close_stale_faction_picker(&mut lobby);
     close_stale_archetype_menu(&mut lobby);
-    tick_loading(&mut lobby, time.delta_secs());
+    let whole = ui.shaders.as_ref().is_none_or(|waiting| waiting.count() == 0);
+    tick_loading(&mut lobby, time.delta_secs(), whole);
     sync_minimap_cache(&mut lobby, vfs.as_deref(), &mut images);
     sync_start_spots(&mut lobby, vfs.as_deref());
     sync_backdrop(&mut lobby, vfs.as_deref(), &mut images);
 
-    if let Ok(mut root) = ui.root_q.get_single_mut() {
+    if let Ok(mut root) = ui.root_q.single_mut() {
         set_display(&mut root, lobby.open);
     }
     for (layer, mut node) in &mut ui.layer_q {
@@ -4430,7 +4433,7 @@ pub fn handle_lobby_ui_and_network(
         };
         set_display(&mut node, shown);
     }
-    if let Ok(mut loading) = ui.loading_q.get_single_mut() {
+    if let Ok(mut loading) = ui.loading_q.single_mut() {
         set_display(&mut loading, lobby.loading_visible);
     }
 
@@ -4451,7 +4454,7 @@ pub fn handle_lobby_ui_and_network(
         let (bg, edge) =
             button_hover_style(bg, edge, interaction.copied().unwrap_or(Interaction::None));
         background.set_if_neq(BackgroundColor(bg));
-        border.set_if_neq(BorderColor(edge));
+        border.set_if_neq(BorderColor::all(edge));
         set_display(&mut node, shown);
     }
     sync_loadout_panes(&mut ui.plates.panes, &lobby);
@@ -4522,7 +4525,7 @@ pub(crate) fn lobby_widgets_need_sync(open: bool, loading_visible: bool) -> bool
     open || loading_visible
 }
 
-pub(crate) fn spawn_atmosphere(parent: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_atmosphere(parent: &mut ChildSpawnerCommands<'_>) {
     parent.spawn((
         LobbyBackdrop,
         ImageNode {
@@ -4554,7 +4557,7 @@ pub(crate) fn spawn_atmosphere(parent: &mut ChildBuilder<'_>) {
     ));
 }
 
-fn spawn_title_banner(root: &mut ChildBuilder<'_>) {
+fn spawn_title_banner(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         Node {
             width: Val::Percent(100.0),
@@ -4570,7 +4573,7 @@ fn spawn_title_banner(root: &mut ChildBuilder<'_>) {
         },
         SteelBox::plated(Chrome::Auto),
         BackgroundColor(GUNMETAL_PANEL),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_children(|banner| {
         label(banner, TITLE, 30.0, PAPER);
@@ -4581,7 +4584,7 @@ fn spawn_title_banner(root: &mut ChildBuilder<'_>) {
 
 /// The column between the two rosters: a thin line, and halfway down it the arrows that swap the
 /// sides, for whoever may.
-fn spawn_versus_divider(parent: &mut ChildBuilder<'_>) {
+fn spawn_versus_divider(parent: &mut ChildSpawnerCommands<'_>) {
     let column = Node {
         width: Val::Px(VERSUS_DIVIDER_W),
         flex_shrink: 0.0,
@@ -4610,7 +4613,7 @@ fn spawn_versus_divider(parent: &mut ChildBuilder<'_>) {
                 ..default()
             },
             BackgroundColor(ROW_BG),
-            BorderColor(BRASS),
+            BorderColor::all(BRASS),
             FocusPolicy::Block,
         ))
         .with_children(|swap| {
@@ -4619,7 +4622,7 @@ fn spawn_versus_divider(parent: &mut ChildBuilder<'_>) {
                     Arrow { left },
                     Node { width: Val::Px(20.0), height: Val::Px(20.0), ..default() },
                     FocusPolicy::Pass,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
         });
@@ -4630,7 +4633,7 @@ fn spawn_versus_divider(parent: &mut ChildBuilder<'_>) {
 /// BUG-144: a roster's header bar in its side's colour (steel-blue Allies, crimson-rust
 /// Axis). BUG-298: title and colour follow the armies seated there
 /// ([`team_sides::sync_team_header_colors`]).
-fn spawn_team_header(parent: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
+fn spawn_team_header(parent: &mut ChildSpawnerCommands<'_>, team: u8, side: TeamSide) {
     parent
         .spawn((
             LobbyTeamHeader(team),
@@ -4647,7 +4650,7 @@ fn spawn_team_header(parent: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
             },
             SteelBox::plated(Chrome::Plate(Plate::Banner)),
             BackgroundColor(side.color().with_alpha(0.88)),
-            BorderColor(MILITARY_BRASS),
+            BorderColor::all(MILITARY_BRASS),
         ))
         .with_children(|bar| {
             plain_text(bar, &team_sides::team_title(team, side), 22.0, PAPER, LobbyTextRole::TeamTitle(team));
@@ -4657,17 +4660,17 @@ fn spawn_team_header(parent: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
     parent.spawn((team_sides::LobbyTeamLine(team), OnlyIn::Flat, Skin::SideLine(side.plate_side()), line, BackgroundColor(Color::NONE)));
 }
 
-fn spawn_team_column(root: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
+fn spawn_team_column(root: &mut ChildSpawnerCommands<'_>, team: u8, side: TeamSide) {
     root.spawn((
         team_frame_node(),
         SteelBox::plated(Chrome::Plate(Plate::RivetedFrame)),
         BackgroundColor(PANEL_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_children(|frame| spawn_team_panel(frame, team, side));
 }
 
-fn spawn_team_panel(frame: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
+fn spawn_team_panel(frame: &mut ChildSpawnerCommands<'_>, team: u8, side: TeamSide) {
     frame.spawn((
         LobbyRosterColumn(team),
         ListScroll::Roster(team),
@@ -4701,13 +4704,13 @@ fn spawn_team_panel(frame: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
             crate::ui_chrome::NoChrome,
             ZIndex(-1),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
 
 /// Room under the last row of a wheel-scrolled panel ([`PanelScrollTail`]).
-fn spawn_panel_scroll_tail(col: &mut ChildBuilder<'_>) {
+fn spawn_panel_scroll_tail(col: &mut ChildSpawnerCommands<'_>) {
     col.spawn((
         PanelScrollTail,
         Node {
@@ -4717,11 +4720,11 @@ fn spawn_panel_scroll_tail(col: &mut ChildBuilder<'_>) {
             ..default()
         },
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
-fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
+fn spawn_player_card(col: &mut ChildSpawnerCommands<'_>, slot: u8) {
     col.spawn((
         LobbySlotRow(slot),
         Node {
@@ -4735,7 +4738,7 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
         },
         SteelBox::plated(Chrome::Plate(Plate::Seat)),
         BackgroundColor(ROW_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_children(|card| {
         card.spawn(row_node(8.0)).with_children(|line| {
@@ -4768,7 +4771,7 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
                             ..default()
                         },
                         BackgroundColor(ALLIES),
-                        BorderColor(STEEL_EDGE),
+                        BorderColor::all(STEEL_EDGE),
                     ))
                     .with_children(|badge| {
                         plain_text(badge, "SOV", 11.0, PAPER, LobbyTextRole::FactionBadge(slot));
@@ -4780,7 +4783,7 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
             }
             let remove = (LobbyButton::Remove(slot), ThemedButton::Tool, Hint::line("Take this seat out."));
             let node = Node { align_self: AlignSelf::FlexStart, ..pick_node(Val::Px(SWITCH_ARROW_PX), 0.0) };
-            line.spawn((Button, remove, node, BackgroundColor(AXIS), BorderColor(STEEL_EDGE), FocusPolicy::Block))
+            line.spawn((Button, remove, node, BackgroundColor(AXIS), BorderColor::all(STEEL_EDGE), FocusPolicy::Block))
                 .with_children(|b| pick_label(b, "\u{d7}", 22.0, ()));
         });
         card.spawn(row_node(PICK_GAP)).with_children(|line| {
@@ -4843,39 +4846,39 @@ fn pick_node(width: Val, pad: f32) -> Node {
     }
 }
 
-fn pick_label(b: &mut ChildBuilder<'_>, label: &str, size: f32, role: impl Bundle) {
+fn pick_label(b: &mut ChildSpawnerCommands<'_>, label: &str, size: f32, role: impl Bundle) {
     b.spawn((
         Text::new(label),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(BUTTON_TEXT),
-        TextLayout::new_with_linebreak(LineBreak::NoWrap),
+        TextLayout::linebreak(LineBreak::NoWrap),
         LobbyLabelFit { base: size },
         Face::Strong,
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         role,
     ));
 }
 
 /// What is chosen on a seat's card: words on a ruled line, half as wide as the card, with an arrow at
 /// the end that says there is more to choose from.
-fn spawn_seat_pick(line: &mut ChildBuilder<'_>, button: LobbyButton, label: &str, role: LobbyTextRole, edge: Color) {
+fn spawn_seat_pick(line: &mut ChildSpawnerCommands<'_>, button: LobbyButton, label: &str, role: LobbyTextRole, edge: Color) {
     spawn_pick(line, button, label, role, edge, true);
 }
 
-fn spawn_pick(line: &mut ChildBuilder<'_>, button: LobbyButton, label: &str, role: LobbyTextRole, edge: Color, arrow: bool) {
+fn spawn_pick(line: &mut ChildSpawnerCommands<'_>, button: LobbyButton, label: &str, role: LobbyTextRole, edge: Color, arrow: bool) {
     // Beside an arrow the words begin where their line does.
     let pad = if arrow { 0.0 } else { 2.0 };
     let node = Node { flex_grow: 1.0, flex_shrink: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..pick_node(Val::Auto, pad) };
-    line.spawn((Button, button, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor(edge), FocusPolicy::Block)).with_children(|b| {
+    line.spawn((Button, button, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor::all(edge), FocusPolicy::Block)).with_children(|b| {
         pick_label(b, label, PICK_FONT, role);
         if arrow {
             b.spawn((
                 OnlyIn::Flat,
                 Node { display: Display::None, margin: UiRect { left: Val::Auto, right: Val::Px(2.0), ..default() }, ..default() },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 Text::new("\u{203a}"),
-                TextFont { font_size: 18.0, ..default() },
+                TextFont { font_size: FontSize::Px(18.0), ..default() },
                 TextColor(BRASS),
                 Face::Display,
                 FocusPolicy::Pass,
@@ -4885,15 +4888,15 @@ fn spawn_pick(line: &mut ChildBuilder<'_>, button: LobbyButton, label: &str, rol
 }
 
 /// One level up or down, at an end of the line the level stands on.
-fn spawn_level_step(level: &mut ChildBuilder<'_>, button: LobbyButton, label: &str) {
+fn spawn_level_step(level: &mut ChildSpawnerCommands<'_>, button: LobbyButton, label: &str) {
     let node = pick_node(Val::Px(28.0), 0.0);
     level
-        .spawn((Button, button, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor(BRASS_DIM), FocusPolicy::Block))
+        .spawn((Button, button, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor::all(BRASS_DIM), FocusPolicy::Block))
         .with_children(|b| pick_label(b, label, 18.0, ()));
 }
 
 /// The small arrow that sends seat `slot` to the other team.
-fn spawn_switch_arrow(line: &mut ChildBuilder<'_>, slot: u8) {
+fn spawn_switch_arrow(line: &mut ChildSpawnerCommands<'_>, slot: u8) {
     line.spawn((
         Button,
         LobbyButton::Team(slot),
@@ -4910,7 +4913,7 @@ fn spawn_switch_arrow(line: &mut ChildBuilder<'_>, slot: u8) {
             ..default()
         },
         BackgroundColor(ROW_BG),
-        BorderColor(BRASS),
+        BorderColor::all(BRASS),
         FocusPolicy::Block,
     ))
     .with_children(|b| {
@@ -4918,12 +4921,12 @@ fn spawn_switch_arrow(line: &mut ChildBuilder<'_>, slot: u8) {
             Arrow { left: slot % 2 == 1 },
             Node { width: Val::Px(18.0), height: Val::Px(18.0), ..default() },
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
 
-fn spawn_loadout_tile(parent: &mut ChildBuilder<'_>, slot: u8, which: u8) {
+fn spawn_loadout_tile(parent: &mut ChildSpawnerCommands<'_>, slot: u8, which: u8) {
     let commander = which < 3;
     let (outer, picture) =
         if commander { (CHIP_COMMANDER_H, CHIP_PORTRAIT) } else { (CHIP_BULLETIN_H, CHIP_BULLETIN_ICON) };
@@ -4953,7 +4956,7 @@ fn spawn_loadout_tile(parent: &mut ChildBuilder<'_>, slot: u8, which: u8) {
             },
             Hint::default(),
             BackgroundColor(FIELD_BG),
-            BorderColor(BRASS_DIM),
+            BorderColor::all(BRASS_DIM),
             FocusPolicy::Block,
         ))
         .with_children(|tile| {
@@ -4975,22 +4978,22 @@ fn spawn_loadout_tile(parent: &mut ChildBuilder<'_>, slot: u8, which: u8) {
                 band.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: CHIP_FONT,
+                        font_size: FontSize::Px(CHIP_FONT),
                         ..default()
                     },
                     TextColor(MUTED),
                     Face::Strong,
-                    TextLayout::new(JustifyText::Center, LineBreak::NoWrap),
+                    TextLayout::new(Justify::Center, LineBreak::NoWrap),
                     LobbyTextRole::LoadoutChipText { slot, which },
                     BodyText,
                     FocusPolicy::Pass,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             });
         });
 }
 
-fn spawn_minimap(parent: &mut ChildBuilder<'_>, draft: bool, size: f32) {
+fn spawn_minimap(parent: &mut ChildSpawnerCommands<'_>, draft: bool, size: f32) {
     spawn_minimap_with(parent, draft, size, false);
 }
 
@@ -5006,7 +5009,7 @@ pub struct LobbyMapFrame {
 }
 
 /// The lobby minimap frame; `start_spots` lays the Team Pick start markers over it.
-fn spawn_minimap_with(parent: &mut ChildBuilder<'_>, draft: bool, size: f32, start_spots: bool) {
+fn spawn_minimap_with(parent: &mut ChildSpawnerCommands<'_>, draft: bool, size: f32, start_spots: bool) {
     parent
         .spawn((
             LobbyMapFrame { sidebar: start_spots },
@@ -5023,7 +5026,7 @@ fn spawn_minimap_with(parent: &mut ChildBuilder<'_>, draft: bool, size: f32, sta
                 ..default()
             },
             BackgroundColor(MAP_BED),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
         ))
         .with_children(|frame| {
             frame.spawn((
@@ -5051,7 +5054,7 @@ fn spawn_minimap_with(parent: &mut ChildBuilder<'_>, draft: bool, size: f32, sta
 }
 
 /// A picture `height` px tall at its sprite's own aspect ratio, so portraits never stretch.
-fn spawn_picture(parent: &mut ChildBuilder<'_>, marker: impl Bundle, height: f32) {
+fn spawn_picture(parent: &mut ChildSpawnerCommands<'_>, marker: impl Bundle, height: f32) {
     parent.spawn((
         marker,
         ImageNode::default(),
@@ -5065,7 +5068,7 @@ fn spawn_picture(parent: &mut ChildBuilder<'_>, marker: impl Bundle, height: f32
 }
 
 /// [`spawn_picture`] inside the retail item bezel.
-fn spawn_framed_picture(parent: &mut ChildBuilder<'_>, marker: impl Bundle, height: f32) {
+fn spawn_framed_picture(parent: &mut ChildSpawnerCommands<'_>, marker: impl Bundle, height: f32) {
     parent
         .spawn((
             Skin::Frame,
@@ -5080,13 +5083,13 @@ fn spawn_framed_picture(parent: &mut ChildBuilder<'_>, marker: impl Bundle, heig
                 ..default()
             },
             BackgroundColor(Color::srgba(0.04, 0.045, 0.05, 0.80)),
-            BorderColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             FocusPolicy::Pass,
         ))
         .with_children(|frame| spawn_picture(frame, marker, height));
 }
 
-fn spawn_parchment_block(parent: &mut ChildBuilder<'_>, role: LobbyTextRole, size: f32) {
+fn spawn_parchment_block(parent: &mut ChildSpawnerCommands<'_>, role: LobbyTextRole, size: f32) {
     parent
         .spawn((
             Node {
@@ -5098,14 +5101,14 @@ fn spawn_parchment_block(parent: &mut ChildBuilder<'_>, role: LobbyTextRole, siz
             },
             Chrome::Plate(Plate::PaperStrip),
             BackgroundColor(PARCHMENT),
-            BorderColor(PARCHMENT_DARK),
+            BorderColor::all(PARCHMENT_DARK),
         ))
         .with_children(|paper| {
             paper.spawn((
                 Text::new(""),
-                TextFont { font_size: size, ..default() },
+                TextFont { font_size: FontSize::Px(size), ..default() },
                 TextColor(INK),
-                TextLayout::new_with_justify(JustifyText::Center),
+                TextLayout::justify(Justify::Center),
                 role,
                 PaperText,
                 FocusPolicy::Pass,
@@ -5113,7 +5116,7 @@ fn spawn_parchment_block(parent: &mut ChildBuilder<'_>, role: LobbyTextRole, siz
         });
 }
 
-fn spawn_map_modal(root: &mut ChildBuilder<'_>) {
+fn spawn_map_modal(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyOverlayLayer::MapModal,
         Node {
@@ -5149,7 +5152,7 @@ fn spawn_map_modal(root: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 BackgroundColor(PANEL_BG),
-                BorderColor(BRASS_DIM),
+                BorderColor::all(BRASS_DIM),
             ))
             .with_children(|modal| {
                 heading(modal, "SELECT MAP");
@@ -5252,7 +5255,7 @@ fn spawn_map_modal(root: &mut ChildBuilder<'_>) {
                                 ..default()
                             },
                             BackgroundColor(PARCHMENT),
-                            BorderColor(PARCHMENT_DARK),
+                            BorderColor::all(PARCHMENT_DARK),
                         ))
                         .with_children(|info| {
                             plain_text(info, "", 15.0, INK, LobbyTextRole::MapInfoName);
@@ -5289,7 +5292,7 @@ fn spawn_map_modal(root: &mut ChildBuilder<'_>) {
 }
 
 /// Saved replays: newest first, `[Auto]` or `[Saved]`, with Watch / Rename / Delete.
-fn spawn_replays_modal(root: &mut ChildBuilder<'_>) {
+fn spawn_replays_modal(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyOverlayLayer::ReplaysModal,
         Node {
@@ -5323,7 +5326,7 @@ fn spawn_replays_modal(root: &mut ChildBuilder<'_>) {
                 },
                 Chrome::Plate(Plate::RivetedFrame),
                 BackgroundColor(PANEL_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ))
             .with_children(|modal| {
                 spawn_paper_header(modal, "REPLAYS");
@@ -5412,7 +5415,7 @@ fn spawn_replays_modal(root: &mut ChildBuilder<'_>) {
 }
 
 /// A sheet's title on torn dossier paper.
-pub(crate) fn spawn_paper_header(parent: &mut ChildBuilder<'_>, text: &str) {
+pub(crate) fn spawn_paper_header(parent: &mut ChildSpawnerCommands<'_>, text: &str) {
     parent
         .spawn((
             Chrome::Plate(Plate::PaperStrip),
@@ -5429,7 +5432,7 @@ pub(crate) fn spawn_paper_header(parent: &mut ChildBuilder<'_>, text: &str) {
         .with_children(|bar| {
             bar.spawn((
                 Text::new(text),
-                TextFont { font_size: 20.0, ..default() },
+                TextFont { font_size: FontSize::Px(20.0), ..default() },
                 TextColor(INK),
                 PaperText,
                 FocusPolicy::Pass,
@@ -5437,7 +5440,7 @@ pub(crate) fn spawn_paper_header(parent: &mut ChildBuilder<'_>, text: &str) {
         });
 }
 
-fn spawn_loadout_modal(root: &mut ChildBuilder<'_>) {
+fn spawn_loadout_modal(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyOverlayLayer::LoadoutModal,
         loadout_slots::scrim_node(),
@@ -5469,7 +5472,7 @@ fn spawn_loadout_modal(root: &mut ChildBuilder<'_>) {
                                             loadout_scroll_node(),
                                             ThemedButton::Bare,
                                             BackgroundColor(Color::NONE),
-                                            BorderColor(Color::NONE),
+                                            BorderColor::all(Color::NONE),
                                             FocusPolicy::Block,
                                         ))
                                         .with_children(
@@ -5498,7 +5501,7 @@ fn spawn_loadout_modal(root: &mut ChildBuilder<'_>) {
             });
         // A flat theme has the painting behind it, well in the dark.
         let whole = || Node { display: Display::None, ..war_room::whole() };
-        let unseen = || (OnlyIn::Flat, FocusPolicy::Pass, PickingBehavior::IGNORE);
+        let unseen = || (OnlyIn::Flat, FocusPolicy::Pass, Pickable::IGNORE);
         let wall = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
         scrim.spawn((LobbyBackdrop, wall, whole(), ZIndex(-2), unseen()));
         scrim.spawn((Skin::Shade, whole(), BackgroundColor(Color::NONE), ZIndex(-1), unseen())).with_children(|shade| {
@@ -5518,7 +5521,7 @@ pub(crate) const FACTION_PICKER_MIN_W: f32 = 5.0 * FACTION_CARD_W + 4.0 * 8.0 + 
 pub struct FactionPickerRow;
 
 /// Army picker: one card per faction, opened from a seat's faction button.
-fn spawn_faction_modal(root: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_faction_modal(root: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     root.spawn((
         LobbyOverlayLayer::FactionModal,
         Node {
@@ -5552,7 +5555,7 @@ fn spawn_faction_modal(root: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.07, 0.075, 0.08)),
-                BorderColor(BRASS),
+                BorderColor::all(BRASS),
             ))
             .with_children(|modal| {
                 plain_text(
@@ -5597,7 +5600,7 @@ fn spawn_faction_modal(root: &mut ChildBuilder<'_>, icons: &UiIconBank) {
 }
 
 fn spawn_faction_card(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     icons: &UiIconBank,
     index: u8,
     faction: Faction,
@@ -5624,7 +5627,7 @@ fn spawn_faction_card(
                 ..default()
             },
             BackgroundColor(ROW_BG),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
         ))
         .with_children(|card| {
@@ -5636,10 +5639,10 @@ fn spawn_faction_card(
             };
             match icons.get(faction_crest_symbol(faction.code(), false)) {
                 Some(image) => {
-                    card.spawn((ImageNode::new(image), crest_node, PickingBehavior::IGNORE));
+                    card.spawn((ImageNode::new(image), crest_node, Pickable::IGNORE));
                 }
                 None => {
-                    card.spawn((crest_node, PickingBehavior::IGNORE));
+                    card.spawn((crest_node, Pickable::IGNORE));
                 }
             }
             label(card, faction_label(faction.code()), 15.0, PAPER);
@@ -5730,7 +5733,7 @@ fn loadout_card_grid_node() -> Node {
     }
 }
 
-fn spawn_bulletin_tier(parent: &mut ChildBuilder<'_>, tier: u8) {
+fn spawn_bulletin_tier(parent: &mut ChildSpawnerCommands<'_>, tier: u8) {
     parent
         .spawn((
             LoadoutTierPane(tier),
@@ -5756,7 +5759,7 @@ fn spawn_bulletin_tier(parent: &mut ChildBuilder<'_>, tier: u8) {
                     },
                     SteelBox::plain(),
                     BackgroundColor(Color::srgb(0.16, 0.12, 0.05)),
-                    BorderColor(GOLD),
+                    BorderColor::all(GOLD),
                 ))
                 .with_children(|bar| {
                     plain_text(
@@ -5777,7 +5780,7 @@ fn spawn_bulletin_tier(parent: &mut ChildBuilder<'_>, tier: u8) {
         });
 }
 
-fn spawn_loadout_context_menu(root: &mut ChildBuilder<'_>) {
+fn spawn_loadout_context_menu(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyOverlayLayer::LoadoutContextMenu,
         Node {
@@ -5807,7 +5810,7 @@ fn spawn_loadout_context_menu(root: &mut ChildBuilder<'_>) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.01)),
-            BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.0)),
             FocusPolicy::Block,
         ));
         scrim
@@ -5824,7 +5827,7 @@ fn spawn_loadout_context_menu(root: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.07, 0.075, 0.08)),
-                BorderColor(GOLD),
+                BorderColor::all(GOLD),
                 FocusPolicy::Block,
                 ZIndex(2),
             ))
@@ -5874,13 +5877,13 @@ fn spawn_loadout_context_menu(root: &mut ChildBuilder<'_>) {
 
 /// Stacking layer of the AI personality scrim and its full-screen close button.
 const ARCHETYPE_MENU_Z: i32 = 206;
-/// The personality list panel sits one global layer above the scrim. Bevy 0.15 sorts
+/// The personality list panel sits one global layer above the scrim. Bevy sorts
 /// UI stacking roots by `(GlobalZIndex, ZIndex)`: at the scrim's own layer the panel
 /// (`ZIndex(2)`) sorted under the scrim (`ZIndex(206)`), so the invisible close button
 /// took every click meant for a personality and the seat stayed Standard.
 const ARCHETYPE_PANEL_Z: i32 = ARCHETYPE_MENU_Z + 1;
 
-fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
+fn spawn_archetype_menu(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyOverlayLayer::ArchetypeMenu,
         Node {
@@ -5912,7 +5915,7 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.01)),
-            BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.0)),
             FocusPolicy::Block,
         ));
         scrim
@@ -5927,7 +5930,7 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.07, 0.075, 0.08)),
-                BorderColor(BRASS),
+                BorderColor::all(BRASS),
                 FocusPolicy::Block,
                 ZIndex(2),
                 GlobalZIndex(ARCHETYPE_PANEL_Z),
@@ -5939,7 +5942,7 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
                     .with_children(|line| {
                         line.spawn((
                             Text::new(GENERALS_HINT),
-                            TextFont { font_size: 12.0, ..default() },
+                            TextFont { font_size: FontSize::Px(12.0), ..default() },
                             TextColor(PAPER),
                             LobbyTextRole::ArchetypeTooltip,
                             FocusPolicy::Pass,
@@ -5960,7 +5963,7 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.04, 0.045, 0.05, 0.5)),
-                        BorderColor(STEEL_EDGE),
+                        BorderColor::all(STEEL_EDGE),
                         FocusPolicy::Block,
                     ))
                     .with_children(|list| {
@@ -5983,7 +5986,7 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
 }
 
 fn spawn_filter_row(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     buttons: &[(LobbyButton, LobbyTextRole)],
 ) {
     parent.spawn(row_node(4.0)).with_children(|row| {
@@ -6125,11 +6128,11 @@ fn row_node(gap: f32) -> Node {
     }
 }
 
-fn heading(parent: &mut ChildBuilder<'_>, text: &str) {
+fn heading(parent: &mut ChildSpawnerCommands<'_>, text: &str) {
     parent.spawn((
         Text::new(text),
         TextFont {
-            font_size: 18.0,
+            font_size: FontSize::Px(18.0),
             ..default()
         },
         TextColor(BRASS),
@@ -6137,7 +6140,7 @@ fn heading(parent: &mut ChildBuilder<'_>, text: &str) {
 }
 
 fn plain_text(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     text: &str,
     size: f32,
     color: Color,
@@ -6146,7 +6149,7 @@ fn plain_text(
     parent.spawn((
         Text::new(text),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),
@@ -6155,11 +6158,11 @@ fn plain_text(
     ));
 }
 
-fn label(parent: &mut ChildBuilder<'_>, text: &str, size: f32, color: Color) {
+fn label(parent: &mut ChildSpawnerCommands<'_>, text: &str, size: f32, color: Color) {
     parent.spawn((
         Text::new(text),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),
@@ -6169,7 +6172,7 @@ fn label(parent: &mut ChildBuilder<'_>, text: &str, size: f32, color: Color) {
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     button: impl Bundle,
     label: &str,
     role: Option<LobbyTextRole>,
@@ -6185,7 +6188,7 @@ fn spawn_button(
 /// [`spawn_button`] with its caption at the end `justify_content` says.
 #[allow(clippy::too_many_arguments)]
 fn spawn_button_at(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     button: impl Bundle,
     label: &str,
     role: Option<LobbyTextRole>,
@@ -6213,49 +6216,49 @@ fn spawn_button_at(
                 ..default()
             },
             BackgroundColor(background),
-            BorderColor(border),
+            BorderColor::all(border),
             FocusPolicy::Block,
         ))
         .with_children(|inner| {
             if justify_content == JustifyContent::FlexEnd {
-                inner.spawn((Node { flex_grow: 1.0, ..default() }, PickingBehavior::IGNORE));
+                inner.spawn((Node { flex_grow: 1.0, ..default() }, Pickable::IGNORE));
             }
             let mut text = inner.spawn((
                 Text::new(label),
                 TextFont {
-                    font_size,
+                    font_size: FontSize::Px(font_size),
                     ..default()
                 },
                 TextColor(BUTTON_TEXT),
-                TextLayout::new_with_linebreak(LineBreak::NoWrap),
+                TextLayout::linebreak(LineBreak::NoWrap),
                 LobbyLabelFit { base: font_size },
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             if let Some(role) = role {
                 text.insert(role);
             }
             // Letters without a box end where the column does; in a steel button they stand in the middle.
             if justify_content == JustifyContent::FlexEnd {
-                inner.spawn((OnlyIn::Steel, Node { flex_grow: 1.0, ..default() }, PickingBehavior::IGNORE));
+                inner.spawn((OnlyIn::Steel, Node { flex_grow: 1.0, ..default() }, Pickable::IGNORE));
             }
         });
 }
 
-fn spawn_fill_image(parent: &mut ChildBuilder<'_>, image: Handle<Image>) {
+fn spawn_fill_image(parent: &mut ChildSpawnerCommands<'_>, image: Handle<Image>) {
     parent.spawn((
         ImageNode::new(image),
         fill_image_node(),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
 /// [`spawn_fill_image`] for a framed picture whose box has another aspect.
-fn spawn_sliced_image(parent: &mut ChildBuilder<'_>, image: Handle<Image>, insets: [f32; 4]) {
+fn spawn_sliced_image(parent: &mut ChildSpawnerCommands<'_>, image: Handle<Image>, insets: [f32; 4]) {
     parent.spawn((
         ImageNode { image, image_mode: crate::ui_chrome::nine_slice(insets), ..default() },
         fill_image_node(),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
@@ -6724,8 +6727,7 @@ fn loadout_list_scrolls(state: &LobbyState) -> bool {
 }
 
 /// `content_h - viewport_h`, or `None` when layout has not measured a viewport yet.
-/// Bevy 0.15's [`ComputedNode`] has no `content_size()`; callers pass the summed
-/// section heights and the scroller's [`ComputedNode::size`].
+/// Callers pass the summed section heights and the scroller's [`ComputedNode::size`].
 fn measured_scroll_limit(
     viewport_h: f32,
     child_heights: impl IntoIterator<Item = f32>,
@@ -6770,8 +6772,8 @@ fn panel_scroll_limit(panes: &LobbyPaneUi, panel: &ComputedNode, children: &Chil
     let height = logical_height(panel);
     let scale = panel.inverse_scale_factor();
     let (pad, border) = (panel.padding(), panel.border());
-    let above = (pad.top + border.top) * scale;
-    let below = (pad.bottom + border.bottom) * scale;
+    let above = (pad.min_inset.y + border.min_inset.y) * scale;
+    let below = (pad.max_inset.y + border.max_inset.y) * scale;
     let mut rows = Vec::new();
     let mut tail = 0.0;
     for &child in children {
@@ -6810,8 +6812,8 @@ fn clamp_scroll_offset(offset: f32, limit: Option<f32>) -> f32 {
 fn scroll_lobby_lists(state: &mut LobbyState, keys: &ButtonInput<KeyCode>, ui: &mut LobbyUi, dt: f32) {
     if state.loadout_scroll_reset {
         for (mut scroll, _, _) in &mut ui.plates.panes.loadout_scroll {
-            scroll.offset_x = 0.0;
-            scroll.offset_y = 0.0;
+            scroll.x = 0.0;
+            scroll.y = 0.0;
         }
         state.loadout_scroll_reset = false;
     }
@@ -6909,16 +6911,16 @@ fn scroll_lobby_lists(state: &mut LobbyState, keys: &ButtonInput<KeyCode>, ui: &
             let mut heights = Vec::new();
             if let Some(children) = children {
                 for child in children.iter() {
-                    if let Ok(node) = scroll_nodes.get(*child) {
+                    if let Ok(node) = scroll_nodes.get(child) {
                         heights.push(logical_height(node));
                     }
                 }
             }
             let viewport = computed.map(logical_height).unwrap_or(0.0);
             let limit = measured_scroll_limit(viewport, heights);
-            let base = target.unwrap_or(scroll.offset_y);
-            scroll.offset_x = 0.0;
-            scroll.offset_y = clamp_scroll_offset(base + delta, limit);
+            let base = target.unwrap_or(scroll.y);
+            scroll.x = 0.0;
+            scroll.y = clamp_scroll_offset(base + delta, limit);
         }
     }
     loadout_slots::scroll_cards(state, &mut ui.plates.panes, loadout_delta, dt);
@@ -6932,9 +6934,9 @@ fn scroll_lobby_lists(state: &mut LobbyState, keys: &ButtonInput<KeyCode>, ui: &
             ARCHETYPE_SCROLL_GAP,
             rows.map(logical_height),
         );
-        let offset = clamp_scroll_offset(scroll.offset_y + archetype_delta, limit);
-        if scroll.offset_y != offset {
-            scroll.offset_y = offset;
+        let offset = clamp_scroll_offset(scroll.y + archetype_delta, limit);
+        if scroll.y != offset {
+            scroll.y = offset;
         }
     }
     if !state.open {
@@ -6947,13 +6949,13 @@ fn scroll_lobby_lists(state: &mut LobbyState, keys: &ButtonInput<KeyCode>, ui: &
         .map(|(kind, scroll, computed, children)| {
             let limit = computed.zip(children).and_then(|(node, rows)| panel_scroll_limit(panes, node, rows));
             let delta = if Some(*kind) == panel_list { panel_delta } else { 0.0 };
-            (*kind, clamp_scroll_offset(scroll.offset_y + delta, limit))
+            (*kind, clamp_scroll_offset(scroll.y + delta, limit))
         })
         .collect();
     for (kind, mut scroll, _, _) in &mut panes.list_scroll {
         let Some(&(_, offset)) = moved.iter().find(|(of, _)| of == kind) else { continue };
-        if scroll.offset_y != offset {
-            scroll.offset_y = offset;
+        if scroll.y != offset {
+            scroll.y = offset;
         }
     }
 }
@@ -6969,7 +6971,7 @@ fn hovered_panel_scroll(panes: &LobbyPaneUi) -> Option<ListScroll> {
         .and_then(|w| w.physical_cursor_position())?;
     panel_scroll_at(
         panes.list_rects.iter().map(|(kind, node, at)| {
-            (*kind, Rect::from_center_size(at.translation().truncate(), node.size()))
+            (*kind, Rect::from_center_size(at.translation, node.size()))
         }),
         cursor,
     )
@@ -8997,7 +8999,7 @@ const M41_IDLE: Color = Color::srgba(0.11, 0.118, 0.128, 0.94);
 const M41_HOVER: Color = Color::srgba(0.18, 0.22, 0.28, 0.96);
 
 fn spawn_m41_button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     button: M41LobbyButton,
     text: Option<M41LobbyText>,
     label: &str,
@@ -9021,18 +9023,18 @@ fn spawn_m41_button(
                 ..default()
             },
             BackgroundColor(M41_IDLE),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
         ))
         .with_children(|inner| {
             let mut ent = inner.spawn((
                 Text::new(label),
-                TextFont { font_size, ..default() },
+                TextFont { font_size: FontSize::Px(font_size), ..default() },
                 TextColor(PAPER),
-                TextLayout::new_with_linebreak(LineBreak::NoWrap),
+                TextLayout::linebreak(LineBreak::NoWrap),
                 LobbyLabelFit { base: font_size },
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             if let Some(role) = text {
                 ent.insert(role);
@@ -9056,9 +9058,9 @@ pub const CUSTOM_TAX_LABEL: &str = "Custom Tax (0-50%)";
 
 /// One Match Rules row: `text` on the left in a clipped, growing cell, then `value`.
 fn spawn_rule_row(
-    rules: &mut ChildBuilder<'_>,
+    rules: &mut ChildSpawnerCommands<'_>,
     text: &str,
-    value: impl FnOnce(&mut ChildBuilder<'_>),
+    value: impl FnOnce(&mut ChildSpawnerCommands<'_>),
 ) {
     rules
         .spawn((
@@ -9085,11 +9087,11 @@ fn spawn_rule_row(
                     LobbyRuleLabel,
                     Text::new(text),
                     TextFont {
-                        font_size: RULE_LABEL_FONT,
+                        font_size: FontSize::Px(RULE_LABEL_FONT),
                         ..default()
                     },
                     TextColor(PAPER),
-                    TextLayout::new_with_linebreak(LineBreak::NoWrap),
+                    TextLayout::linebreak(LineBreak::NoWrap),
                     FocusPolicy::Pass,
                 ));
             });
@@ -9106,7 +9108,7 @@ pub struct LobbyRuleRow;
 pub struct LobbyRuleLabel;
 
 /// The Ranked Rotation Team & Map Draft and dedicated-server modal (hidden until opened).
-fn spawn_m41_draft_modal(root: &mut ChildBuilder<'_>) {
+fn spawn_m41_draft_modal(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         M41DraftModal,
         Node {
@@ -9127,7 +9129,7 @@ fn spawn_m41_draft_modal(root: &mut ChildBuilder<'_>) {
             ..default()
         },
         BackgroundColor(Color::srgba(0.05, 0.055, 0.06, 0.97)),
-        BorderColor(BRASS),
+        BorderColor::all(BRASS),
         FocusPolicy::Block,
         ZIndex(240),
         GlobalZIndex(240),
@@ -9144,7 +9146,7 @@ fn spawn_m41_draft_modal(root: &mut ChildBuilder<'_>) {
         });
         modal.spawn((
             Text::new(""),
-            TextFont { font_size: 11.0, ..default() },
+            TextFont { font_size: FontSize::Px(11.0), ..default() },
             TextColor(MUTED),
             M41LobbyText::DraftStatus,
         ));
@@ -9165,7 +9167,7 @@ fn spawn_m41_draft_modal(root: &mut ChildBuilder<'_>) {
                     .with_children(|col| {
                         col.spawn((
                             Text::new(""),
-                            TextFont { font_size: 12.0, ..default() },
+                            TextFont { font_size: FontSize::Px(12.0), ..default() },
                             TextColor(BRASS),
                             M41LobbyText::DraftTeamHeader(team),
                         ));
@@ -9292,7 +9294,7 @@ pub(crate) struct EnemyStart(u8);
 const ENEMY_START_HALF: f32 = 5.0;
 const ENEMY_START_ALPHA: f32 = 0.55;
 
-fn spawn_enemy_starts(image: &mut ChildBuilder<'_>) {
+fn spawn_enemy_starts(image: &mut ChildSpawnerCommands<'_>) {
     for k in 0..MAX_START_SPOTS {
         image.spawn((
             EnemyStart(k),
@@ -9308,13 +9310,13 @@ fn spawn_enemy_starts(image: &mut ChildBuilder<'_>) {
                 },
                 border: UiRect::all(Val::Px(1.0)),
                 display: Display::None,
+                border_radius: BorderRadius::all(Val::Px(ENEMY_START_HALF)),
                 ..default()
             },
             BackgroundColor(StartPin::Taken.color(false).with_alpha(ENEMY_START_ALPHA)),
-            BorderColor(START_PIN_INK.with_alpha(ENEMY_START_ALPHA)),
-            BorderRadius::all(Val::Px(ENEMY_START_HALF)),
+            BorderColor::all(START_PIN_INK.with_alpha(ENEMY_START_ALPHA)),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             ZIndex(START_PIN_Z.0 - 1),
         ));
     }
@@ -9342,7 +9344,7 @@ pub(crate) fn sync_enemy_starts(
 /// Milestone 47d: the Team Pick start markers laid over the lobby minimap image. Each is
 /// a small numbered circle to click, in its [`StartPin`]'s colour; who holds it is a tooltip
 /// of the hovered one only. Positions follow [`StartSpotLayout::uv`] each frame.
-fn spawn_start_spot_markers(image: &mut ChildBuilder<'_>) {
+fn spawn_start_spot_markers(image: &mut ChildSpawnerCommands<'_>) {
     for k in 0..MAX_START_SPOTS {
         image
             .spawn((
@@ -9363,27 +9365,27 @@ fn spawn_start_spot_markers(image: &mut ChildBuilder<'_>) {
                     align_items: AlignItems::Center,
                     overflow: Overflow::visible(),
                     display: Display::None,
+                    border_radius: BorderRadius::all(Val::Px(START_SPOT_HALF)),
                     ..default()
                 },
                 BackgroundColor(StartPin::Open.color(false)),
-                BorderColor(START_PIN_INK),
-                BorderRadius::all(Val::Px(START_SPOT_HALF)),
+                BorderColor::all(START_PIN_INK),
                 FocusPolicy::Block,
                 ZIndex(START_PIN_Z.0),
             ))
             .with_children(|flag| {
                 flag.spawn((
                     Text::new(format!("{}", k + 1)),
-                    TextFont { font_size: 11.0, ..default() },
+                    TextFont { font_size: FontSize::Px(11.0), ..default() },
                     TextColor(START_PIN_INK),
                     FocusPolicy::Pass,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
                 flag.spawn((
                     Text::new(""),
-                    TextFont { font_size: 11.0, ..default() },
+                    TextFont { font_size: FontSize::Px(11.0), ..default() },
                     TextColor(PAPER),
-                    TextLayout::new_with_no_wrap(),
+                    TextLayout::no_wrap(),
                     Node {
                         position_type: PositionType::Absolute,
                         top: Val::Px(START_SPOT_HALF * 2.0 + 2.0),
@@ -9394,7 +9396,7 @@ fn spawn_start_spot_markers(image: &mut ChildBuilder<'_>) {
                     BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
                     M41LobbyText::StartSpot(k),
                     FocusPolicy::Pass,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             });
     }
@@ -9442,7 +9444,7 @@ fn type_server_addr(state: &mut LobbyState, ev: &bevy::input::keyboard::Keyboard
 #[allow(clippy::type_complexity)]
 pub fn handle_m41_lobby_panels(
     lobby: Option<ResMut<LobbyState>>,
-    mut char_ev: EventReader<bevy::input::keyboard::KeyboardInput>,
+    mut char_ev: MessageReader<bevy::input::keyboard::KeyboardInput>,
     presses: Query<(&Interaction, &M41LobbyButton), (Changed<Interaction>, With<Button>)>,
     mut buttons: Query<
         (&M41LobbyButton, &Interaction, &mut BackgroundColor, &mut Node, Option<&mut ZIndex>),
@@ -11811,7 +11813,7 @@ pub fn close_map_picker_on_outside_click(
     lobby: Option<ResMut<LobbyState>>,
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    panels: Query<(&ComputedNode, &GlobalTransform), With<LobbyMapModalPanel>>,
+    panels: Query<(&ComputedNode, &UiGlobalTransform), With<LobbyMapModalPanel>>,
     mut was_open: Local<bool>,
 ) {
     let Some(mut lobby) = lobby else { return };
@@ -11823,7 +11825,7 @@ pub fn close_map_picker_on_outside_click(
     let Some(cursor) = windows.iter().next().and_then(|w| w.physical_cursor_position()) else { return };
     let mut panel_rects = panels
         .iter()
-        .map(|(node, at)| Rect::from_center_size(at.translation().truncate(), node.size()))
+        .map(|(node, at)| Rect::from_center_size(at.translation, node.size()))
         .filter(|rect| rect.width() > 1.0 && rect.height() > 1.0)
         .peekable();
     if panel_rects.peek().is_none() {
@@ -11835,7 +11837,7 @@ pub fn close_map_picker_on_outside_click(
     }
 }
 
-fn tick_loading(state: &mut LobbyState, dt: f32) {
+fn tick_loading(state: &mut LobbyState, dt: f32, whole: bool) {
     if !state.loading_visible {
         return;
     }
@@ -11853,7 +11855,7 @@ fn tick_loading(state: &mut LobbyState, dt: f32) {
     if let Some(slot) = state.loading_progress.as_mut() {
         slot.1 = progress;
     }
-    if state.loading_timer >= LOADING_SECS {
+    if state.loading_timer >= if whole { LOADING_SECS } else { LOADING_SECS + LOADING_SHADERS_SECS } {
         state.loading_visible = false;
     }
 }
@@ -12566,6 +12568,7 @@ fn loading_rules(state: &LobbyState) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ui_button::{Button, Interaction};
     use super::*;
 
     fn entry(path: &str, name: &str, max_players: u32, winter: bool) -> MapCatalogEntry {
@@ -12809,6 +12812,27 @@ mod tests {
         assert!(title.contains("test.sgb") || title.contains("No map") || !title.is_empty());
         assert_eq!(progress, 0.0);
         assert!(!state.open);
+    }
+
+    /// The loading screen outlasts its own time while something in view cannot be drawn yet, but
+    /// not for ever.
+    #[test]
+    fn the_loading_screen_waits_for_a_whole_battlefield() {
+        let shown_for = |whole_after: f32| {
+            let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+            show_loading_screen(&mut state, "Langres");
+            let mut at = 0.0;
+            while state.loading_visible {
+                at += 0.1;
+                tick_loading(&mut state, 0.1, at >= whole_after);
+                assert!(at < 60.0);
+            }
+            at
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 0.15;
+        assert!(close(shown_for(0.0), LOADING_SECS));
+        assert!(close(shown_for(2.5), 2.5));
+        assert!(close(shown_for(f32::MAX), LOADING_SECS + LOADING_SHADERS_SECS));
     }
 
     #[test]
@@ -13486,7 +13510,7 @@ mod tests {
     fn chip_labels_stay_inside_the_chip() {
         assert!(chip_stack_height(true) <= CHIP_COMMANDER_H);
         assert!(chip_stack_height(false) <= CHIP_BULLETIN_H);
-        // bevy_text 0.15 uses line height `font_size * 1.2`.
+        // bevy_text uses line height `font_size * 1.2`.
         let line_box = CHIP_FONT * 1.2;
         assert!(line_box * CHIP_LABEL_LINES as f32 <= CHIP_LABEL_H);
 
@@ -13576,7 +13600,7 @@ mod tests {
         assert_eq!(launch.archetype_id(human_id), None);
     }
 
-    /// Bevy 0.15 `ui_stack_system` order, reimplemented over the spawned components:
+    /// Bevy's `ui_stack_system` order, reimplemented over the spawned components:
     /// stacking roots (no parent, or a `GlobalZIndex`) sort by `(global, local)`, then
     /// each root's children by `ZIndex` in spawn order. Returns top-most last.
     fn ui_stack_order(world: &mut World) -> Vec<Entity> {
@@ -13587,7 +13611,6 @@ mod tests {
             };
             let mut kids: Vec<(Entity, i32)> = children
                 .iter()
-                .copied()
                 .filter(|kid| world.get::<GlobalZIndex>(*kid).is_none())
                 .map(|kid| (kid, world.get::<ZIndex>(kid).map_or(0, |z| z.0)))
                 .collect();
@@ -13597,7 +13620,7 @@ mod tests {
             }
         }
         let mut roots: Vec<(Entity, (i32, i32))> = world
-            .query::<(Entity, Option<&Parent>, Option<&GlobalZIndex>, Option<&ZIndex>)>()
+            .query::<(Entity, Option<&ChildOf>, Option<&GlobalZIndex>, Option<&ZIndex>)>()
             .iter(world)
             .filter(|(_, parent, global, _)| parent.is_none() || global.is_some())
             .map(|(e, _, global, local)| {
@@ -14242,8 +14265,8 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<ButtonInput<KeyCode>>();
         app.init_resource::<ButtonInput<MouseButton>>();
-        app.add_event::<bevy::input::keyboard::KeyboardInput>();
-        app.add_event::<MouseWheel>();
+        app.add_message::<bevy::input::keyboard::KeyboardInput>();
+        app.add_message::<MouseWheel>();
         app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true));
         app.init_resource::<PlayerControlState>();
         app.init_resource::<Assets<Image>>();
@@ -14258,7 +14281,7 @@ mod tests {
             ScrollPosition::default(),
             Node::default(),
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
-            BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.0)),
         ));
         app.world_mut()
             .spawn((Button, Interaction::Hovered, LobbyButton::LoadoutCard(0)));
@@ -14277,12 +14300,13 @@ mod tests {
             let mut query = app
                 .world_mut()
                 .query_filtered::<&ScrollPosition, With<LoadoutPickerScroll>>();
-            query.single(app.world()).offset_y
+            query.single(app.world()).unwrap().y
         };
         let send_wheel = |app: &mut App, unit: MouseScrollUnit, y: f32| {
             app.world_mut()
-                .resource_mut::<Events<MouseWheel>>()
-                .send(MouseWheel {
+                .resource_mut::<Messages<MouseWheel>>()
+                .write(MouseWheel {
+                    phase: bevy::input::touch::TouchPhase::Moved,
                     unit,
                     x: 0.0,
                     y,
@@ -14606,6 +14630,7 @@ mod tests {
 
     fn key_event(key_code: KeyCode, logical_key: Key) -> bevy::input::keyboard::KeyboardInput {
         bevy::input::keyboard::KeyboardInput {
+            text: None,
             key_code,
             logical_key,
             state: bevy::input::ButtonState::Pressed,
@@ -15615,8 +15640,8 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<ButtonInput<KeyCode>>();
         app.init_resource::<ButtonInput<MouseButton>>();
-        app.add_event::<bevy::input::keyboard::KeyboardInput>();
-        app.add_event::<MouseWheel>();
+        app.add_message::<bevy::input::keyboard::KeyboardInput>();
+        app.add_message::<MouseWheel>();
         app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", false));
         app.init_resource::<PlayerControlState>();
         app.init_resource::<Assets<Image>>();
@@ -16119,6 +16144,7 @@ mod m39_lane_b1_options_tests {
 
 #[cfg(test)]
 mod m41_lobby_tests {
+    use crate::ui_button::Interaction;
     use super::*;
     use poz2_map::{CoverGrid, Heightfield, MapPoint, ScenarioInfo, ScenarioMap};
     use poz2_net::{DraftMode, DraftPhase, TeamSize};
@@ -16641,7 +16667,7 @@ mod m41_lobby_tests {
     fn m41_lobby_panel_buttons_cycle_rules_open_the_draft_and_rewrite_labels() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
-        app.add_event::<bevy::input::keyboard::KeyboardInput>();
+        app.add_message::<bevy::input::keyboard::KeyboardInput>();
         app.insert_resource(LobbyState::new(Vec::new(), "x.sgb", true));
         app.world_mut()
             .commands()
@@ -16659,7 +16685,7 @@ mod m41_lobby_tests {
         };
         let modal = |app: &mut App| {
             let mut q = app.world_mut().query_filtered::<&Node, With<M41DraftModal>>();
-            q.single(app.world()).display
+            q.single(app.world()).unwrap().display
         };
         let press = |app: &mut App, button: M41LobbyButton| {
             let ent = {
@@ -16692,6 +16718,7 @@ mod m41_lobby_tests {
 
 #[cfg(test)]
 mod m47d_lobby_tests {
+    use crate::ui_button::{Button, Interaction};
     use super::*;
     use bevy::input::keyboard::KeyboardInput;
     use bevy::input::mouse::MouseWheel;
@@ -16699,6 +16726,7 @@ mod m47d_lobby_tests {
 
     fn key(key_code: KeyCode, logical_key: Key) -> KeyboardInput {
         KeyboardInput {
+            text: None,
             key_code,
             logical_key,
             state: bevy::input::ButtonState::Pressed,
@@ -16783,8 +16811,8 @@ mod m47d_lobby_tests {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<ButtonInput<KeyCode>>();
         app.init_resource::<ButtonInput<MouseButton>>();
-        app.add_event::<KeyboardInput>();
-        app.add_event::<MouseWheel>();
+        app.add_message::<KeyboardInput>();
+        app.add_message::<MouseWheel>();
         app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true));
         app.init_resource::<PlayerControlState>();
         app.init_resource::<Assets<Image>>();
@@ -16798,7 +16826,7 @@ mod m47d_lobby_tests {
                 LobbyButton::LoadoutCard(index),
                 Node::default(),
                 BackgroundColor(Color::NONE),
-                BorderColor(Color::NONE),
+                BorderColor::all(Color::NONE),
             ));
             app.world_mut().spawn((Text::new(""), TextColor(PAPER), LobbyTextRole::LoadoutCardTitle(index)));
         }
@@ -16994,7 +17022,7 @@ mod m47d_lobby_tests {
         assert!(state.team_pick_active(), "a new lobby's starts are picked");
         state.team_start_picks = vec![(2, 0), (1, 1)];
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins).add_event::<KeyboardInput>().insert_resource(state);
+        app.add_plugins(MinimalPlugins).add_message::<KeyboardInput>().insert_resource(state);
         let map = app.world_mut().spawn(Node::default()).id();
         app.world_mut().commands().entity(map).with_children(spawn_start_spot_markers);
         app.add_systems(Update, handle_m41_lobby_panels);
@@ -17675,6 +17703,7 @@ mod m51_net_lobby_tests {
 /// panel that holds it.
 #[cfg(test)]
 mod bug144_lobby_layout_tests {
+    use crate::ui_button::{Button, Interaction};
     use super::*;
     use std::collections::HashMap;
 
@@ -17719,7 +17748,7 @@ mod bug144_lobby_layout_tests {
     fn children_of(world: &World, e: Entity) -> Vec<Entity> {
         world
             .get::<Children>(e)
-            .map(|c| c.iter().copied().collect())
+            .map(|c| c.iter().collect())
             .unwrap_or_default()
     }
 
@@ -17731,7 +17760,7 @@ mod bug144_lobby_layout_tests {
         }
         let chrome = horiz(node.border) + horiz(node.padding);
         if let (Some(text), Some(font)) = (world.get::<Text>(e), world.get::<TextFont>(e)) {
-            return label_width_px(&text.0, font.font_size) + chrome;
+            return label_width_px(&text.0, crate::engine_helpers::font_px(font)) + chrome;
         }
         let kids: Vec<Entity> = children_of(world, e)
             .into_iter()
@@ -17877,7 +17906,7 @@ mod bug144_lobby_layout_tests {
     fn owning_button(world: &World, text: Entity) -> Option<Entity> {
         let mut e = text;
         for _ in 0..3 {
-            let parent = world.get::<Parent>(e)?.get();
+            let parent = world.get::<ChildOf>(e)?.parent();
             if world.get::<Button>(parent).is_some() {
                 return Some(parent);
             }
@@ -17980,9 +18009,9 @@ mod bug144_lobby_layout_tests {
         let area = single::<LobbyRosterArea>(&mut world);
         let sidebar = single::<LobbySidebar>(&mut world);
         // Rosters then sidebar, side by side in one row.
-        let left = world.get::<Parent>(area).unwrap().get();
-        let body = world.get::<Parent>(left).unwrap().get();
-        assert_eq!(world.get::<Parent>(sidebar).unwrap().get(), body);
+        let left = world.get::<ChildOf>(area).unwrap().parent();
+        let body = world.get::<ChildOf>(left).unwrap().parent();
+        assert_eq!(world.get::<ChildOf>(sidebar).unwrap().parent(), body);
         assert_eq!(world.get::<Node>(body).unwrap().flex_direction, FlexDirection::Row);
         let order = children_of(&world, body);
         let pos = |e| order.iter().position(|x| *x == e).unwrap();
@@ -18072,7 +18101,7 @@ mod bug144_lobby_layout_tests {
         let mut world = spawn_menu();
         let mut shown = Vec::new();
         let mut stack = vec![single::<LobbyRosterArea>(&mut world), single::<LobbySidebar>(&mut world)];
-        stack[0] = world.get::<Parent>(stack[0]).unwrap().get();
+        stack[0] = world.get::<ChildOf>(stack[0]).unwrap().parent();
         while let Some(e) = stack.pop() {
             shown.push(e);
             stack.extend(children_of(&world, e));
@@ -18236,7 +18265,7 @@ mod bug144_lobby_layout_tests {
             let mut problems = Vec::new();
             for &text in &texts {
                 let spawned = world.get::<Text>(text).unwrap().0.clone();
-                let base = world.get::<TextFont>(text).unwrap().font_size;
+                let base = crate::engine_helpers::font_px(world.get::<TextFont>(text).unwrap());
                 let button = owning_button(&world, text);
                 // Loadout chips ellipsize their own two-line captions, and the Team Pick
                 // flags on the minimap hang their tooltip under the flag on purpose.
@@ -18254,7 +18283,7 @@ mod bug144_lobby_layout_tests {
                     if world.get::<LobbyTextRole>(text).is_some() || spawned.is_empty() {
                         continue;
                     }
-                    let parent = world.get::<Parent>(text).unwrap().get();
+                    let parent = world.get::<ChildOf>(text).unwrap().parent();
                     let avail = lay.inner[&parent];
                     if label_width_px(&spawned, base) > avail + 0.5 {
                         problems.push(format!("label {spawned:?} {base}px > {avail:.0}px"));
@@ -18435,7 +18464,7 @@ mod bug144_lobby_layout_tests {
             .spawn((
                 Text::new("x"),
                 TextFont {
-                    font_size: 13.0,
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 LobbyLabelFit { base: 13.0 },
@@ -18444,11 +18473,11 @@ mod bug144_lobby_layout_tests {
         app.world_mut().entity_mut(button).add_child(label);
         // A zero-size (not yet laid out) button leaves the label alone.
         app.update();
-        assert_eq!(app.world().get::<TextFont>(label).unwrap().font_size, 13.0);
+        assert_eq!(app.world().get::<TextFont>(label).unwrap().font_size, FontSize::Px(13.0));
         // Lay the button out 100px wide by hand (no window in the test).
         let mut computed = ComputedNode::default();
         // `ComputedNode`'s fields are private to bevy_ui; set them through reflection.
-        let mut dynamic = bevy::reflect::DynamicStruct::default();
+        let mut dynamic = bevy::reflect::structs::DynamicStruct::default();
         dynamic.insert("size", Vec2::new(100.0, 30.0));
         dynamic.insert("inverse_scale_factor", 1.0f32);
         bevy::reflect::PartialReflect::apply(&mut computed, &dynamic);
@@ -18456,12 +18485,12 @@ mod bug144_lobby_layout_tests {
         // 11 capitals at 13px need 103px of the 100px button.
         app.world_mut().get_mut::<Text>(label).unwrap().0 = "A".repeat(11);
         app.update();
-        let shrunk = app.world().get::<TextFont>(label).unwrap().font_size;
+        let shrunk = crate::engine_helpers::font_px(app.world().get::<TextFont>(label).unwrap());
         assert!((LOBBY_LABEL_MIN_FONT..13.0).contains(&shrunk));
         assert!(label_width_px(&"A".repeat(11), shrunk) <= 100.0);
         app.world_mut().get_mut::<Text>(label).unwrap().0 = "Mods".into();
         app.update();
-        assert_eq!(app.world().get::<TextFont>(label).unwrap().font_size, 13.0);
+        assert_eq!(app.world().get::<TextFont>(label).unwrap().font_size, FontSize::Px(13.0));
     }
 }
 
@@ -18519,6 +18548,7 @@ mod m66_lane_c_options_tests {
 /// Custom Match screen, so the sidebar's heights are the ones a player sees.
 #[cfg(test)]
 mod bug269_sidebar_layout_tests {
+    use crate::ui_button::Interaction;
     use super::*;
     use bevy::window::{ExitCondition, WindowResolution};
 
@@ -18537,21 +18567,22 @@ mod bug269_sidebar_layout_tests {
             AssetPlugin::default(),
             bevy::window::WindowPlugin {
                 primary_window: Some(Window {
-                    resolution: WindowResolution::new(w, h).with_scale_factor_override(1.0),
+                    resolution: WindowResolution::new(w as u32, h as u32).with_scale_factor_override(1.0),
                     ..default()
                 }),
                 exit_condition: ExitCondition::DontExit,
                 close_when_requested: false,
+                ..default()
             },
             TransformPlugin,
             bevy::input::InputPlugin,
-            bevy::render::camera::CameraPlugin,
+            crate::engine_helpers::tests::CameraPlugin,
             ImagePlugin::default(),
             bevy::text::TextPlugin,
-            bevy::ui::UiPlugin {
-                enable_rendering: false,
-                add_picking: false,
-            },
+            bevy::picking::DefaultPickingPlugins,
+            bevy::ui::UiPlugin,
+            crate::ui_scroll::UiScrollPlugin,
+            crate::ui_layout_fixes::UiLayoutFixesPlugin,
         ));
         app.init_asset::<TextureAtlasLayout>();
         let scale = crate::hud_scale::ui_scale_for(Vec2::new(w, h), HudScale::Auto, false);
@@ -18595,14 +18626,14 @@ mod bug269_sidebar_layout_tests {
     }
 
     fn marked<T: Component>(app: &mut App) -> Entity {
-        app.world_mut().query_filtered::<Entity, With<T>>().single(app.world())
+        app.world_mut().query_filtered::<Entity, With<T>>().single(app.world()).unwrap()
     }
 
     /// Laid-out border box in physical window pixels.
     fn rect(app: &App, e: Entity) -> Rect {
         let node = app.world().get::<ComputedNode>(e).expect("laid out");
-        let at = app.world().get::<GlobalTransform>(e).expect("placed");
-        Rect::from_center_size(at.translation().truncate(), node.size())
+        let at = app.world().get::<UiGlobalTransform>(e).expect("placed");
+        Rect::from_center_size(at.translation, node.size())
     }
 
     fn strictly_inside(inner: Rect, outer: Rect) -> bool {
@@ -18671,7 +18702,7 @@ mod bug269_sidebar_layout_tests {
                 app.world_mut().query_filtered::<Entity, With<LobbyRuleRow>>().iter(app.world()).collect();
             assert_eq!(rows.len(), values.len());
             for row in rows {
-                let kids: Vec<Entity> = app.world().get::<Children>(row).unwrap().iter().copied().collect();
+                let kids: Vec<Entity> = app.world().get::<Children>(row).unwrap().iter().collect();
                 let (cell, button) = (kids[0], kids[1]);
                 let label = app.world().get::<Children>(cell).unwrap()[0];
                 let caption = app.world().get::<Text>(label).unwrap().0.clone();
@@ -18711,11 +18742,11 @@ mod bug269_sidebar_layout_tests {
                 .find(|(_, layer)| matches!(layer, LobbyOverlayLayer::MapModal))
                 .map(|(e, _)| e)
                 .unwrap();
-            let window = app.world_mut().query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(app.world());
+            let window = app.world_mut().query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(app.world()).unwrap();
             let click = |app: &mut App, at: Vec2| {
                 app.world_mut().get_mut::<Window>(window).unwrap().set_cursor_position(Some(at));
                 for state in [ButtonState::Pressed, ButtonState::Released] {
-                    app.world_mut().send_event(MouseButtonInput { button: MouseButton::Left, state, window });
+                    app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
                     app.update();
                 }
             };
@@ -18805,11 +18836,11 @@ mod bug269_sidebar_layout_tests {
         }
         assert!(rect(&app, status).max.y > view.max.y);
         // Scroll far past the end: layout clamps to the content, which ends at the status.
-        app.world_mut().get_mut::<ScrollPosition>(middle).unwrap().offset_y = 10_000.0;
+        app.world_mut().get_mut::<ScrollPosition>(middle).unwrap().y = 10_000.0;
         for _ in 0..2 {
             app.update();
         }
-        let offset = app.world().get::<ScrollPosition>(middle).unwrap().offset_y;
+        let offset = app.world().get::<ScrollPosition>(middle).unwrap().y;
         assert!(offset > 0.0 && offset < 10_000.0, "clamped offset {offset}");
         let end = rect(&app, status).max.y;
         assert!(end <= view.max.y + 1.0 && end >= view.min.y, "the last line at {end} is outside the middle {view:?}");
@@ -18844,7 +18875,7 @@ mod bug269_sidebar_layout_tests {
     }
 
     fn offset_of(app: &App, e: Entity) -> f32 {
-        app.world().get::<ScrollPosition>(e).unwrap().offset_y
+        app.world().get::<ScrollPosition>(e).unwrap().y
     }
 
     /// `notches` of the wheel, one a frame, with the pointer in the middle of `over`.
@@ -18856,7 +18887,7 @@ mod bug269_sidebar_layout_tests {
         (0..notches.abs())
             .map(|_| {
                 let y = -notches.signum() as f32;
-                app.world_mut().send_event(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y, window });
+                app.world_mut().write_message(MouseWheel { phase: bevy::input::touch::TouchPhase::Moved, unit: MouseScrollUnit::Line, x: 0.0, y, window });
                 app.update();
                 offset_of(app, over)
             })
@@ -18866,19 +18897,19 @@ mod bug269_sidebar_layout_tests {
     /// The lowest edge of the scroller's rows, leaving out its vignette and its tail.
     fn rows_end(app: &App, list: Entity) -> f32 {
         let world = app.world();
-        let row = |e: &&Entity| {
-            world.get::<PanelScrollTail>(**e).is_none() && world.get::<team_panels::LobbyPanelVignette>(**e).is_none()
+        let row = |e: &Entity| {
+            world.get::<PanelScrollTail>(*e).is_none() && world.get::<team_panels::LobbyPanelVignette>(*e).is_none()
         };
         let rows = world.get::<Children>(list).unwrap().iter().filter(row);
-        rows.filter(|e| !world.get::<ComputedNode>(**e).unwrap().is_empty())
-            .map(|e| rect(app, *e).max.y)
+        rows.filter(|e| !world.get::<ComputedNode>(*e).unwrap().is_empty())
+            .map(|e| rect(app, e).max.y)
             .fold(f32::MIN, f32::max)
     }
 
     fn resize(app: &mut App, w: f32, h: f32) {
         let window = marked::<bevy::window::PrimaryWindow>(app);
         app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(w, h);
-        app.world_mut().send_event(bevy::window::WindowResized { window, width: w, height: h });
+        app.world_mut().write_message(bevy::window::WindowResized { window, width: w, height: h });
         for _ in 0..4 {
             app.update();
         }
@@ -18962,18 +18993,19 @@ mod bug269_sidebar_layout_tests {
         };
         open(&mut app);
         assert!(!app.world().get::<ComputedNode>(list).unwrap().is_empty(), "the dropdown is open");
-        app.world_mut().get_mut::<ScrollPosition>(list).unwrap().offset_y = 10_000.0;
+        app.world_mut().get_mut::<ScrollPosition>(list).unwrap().y = 10_000.0;
         for _ in 0..3 {
             app.update();
         }
         let ui = app.world().resource::<UiScale>().0;
-        let rows: Vec<Entity> = app.world().get::<Children>(list).unwrap().iter().copied().collect();
+        let rows: Vec<Entity> = app.world().get::<Children>(list).unwrap().iter().collect();
         let content = rows_end(&app, list) - rect(&app, rows[0]).min.y;
         let want = ((content - rect(&app, list).height()) / ui).max(0.0);
         assert!((offset_of(&app, list) - want).abs() <= 1.0, "{} of {want}", offset_of(&app, list));
         *app.world_mut().get_mut::<Interaction>(list).unwrap() = Interaction::Hovered;
         for _ in 0..50 {
-            app.world_mut().send_event(MouseWheel {
+            app.world_mut().write_message(MouseWheel {
+                phase: bevy::input::touch::TouchPhase::Moved,
                 unit: MouseScrollUnit::Line,
                 x: 0.0,
                 y: -1.0,
@@ -18983,7 +19015,7 @@ mod bug269_sidebar_layout_tests {
             assert!(offset_of(&app, list) <= want + 1.0, "{} of {want}", offset_of(&app, list));
         }
         for row in &rows[3..] {
-            app.world_mut().entity_mut(*row).despawn_recursive();
+            app.world_mut().entity_mut(*row).despawn();
         }
         for _ in 0..3 {
             app.update();

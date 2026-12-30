@@ -63,22 +63,18 @@
 // foot of a structure: the earth banked up against it and the lowest sandbags. The point
 // takes exactly the ground's colour at that spot, with whatever is painted there, and
 // changes over to the structure's own surface by the share its mesh carries in `uv_b.x`.
-#define_import_path poz2_render::coh2_terrain
-
-#import bevy_pbr::{
+import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     forward_io::{VertexOutput, FragmentOutput},
-}
-#ifdef COH2_WATER
-#import bevy_pbr::mesh_view_bindings::{globals, view}
-#endif
-#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
-#import bevy_pbr::mesh_view_bindings::screen_space_ambient_occlusion_texture
-#import bevy_pbr::ssao_utils::ssao_multibounce
-#endif
+    mesh_view_bindings::{globals, view},
+};
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::ssao::utils::ssao_multibounce;
 
 // Shared value noise (crater grit, scorched edges, water ripples and foam).
 fn crater_hash2(p: vec2<f32>) -> f32 {
@@ -102,7 +98,6 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-#ifdef COH2_WATER
 // ---------------------------------------------------------------------------
 // Animated water (terrain.rs `Coh2WaterMaterial`).
 // ---------------------------------------------------------------------------
@@ -117,7 +112,8 @@ struct Coh2WaterGpuParams {
     wind: vec4<f32>,
 }
 
-@group(2) @binding(100) var<uniform> water: Coh2WaterGpuParams;
+@if(COH2_WATER)
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: Coh2WaterGpuParams;
 
 const WATER_TAU: f32 = 6.2831853;
 // terrain.rs WATER_DEEP_M and WATER_FOAM_* (unit tests keep the two in step).
@@ -152,6 +148,7 @@ fn noise_grad(q: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(crater_value_noise(q + vec2<f32>(e, 0.0)) - c, crater_value_noise(q + vec2<f32>(0.0, e)) - c) / e;
 }
 
+@if(COH2_WATER)
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -167,12 +164,12 @@ fn fragment(
     var shore = 0.0;
     var ford = 0.0;
     var edge = 1.0;
-#ifdef VERTEX_COLORS
-    depth01 = clamp(in.color.r, 0.0, 1.0);
-    shore = clamp(in.color.g, 0.0, 1.0);
-    ford = clamp(in.color.b, 0.0, 1.0);
-    edge = clamp(in.color.a, 0.0, 1.0);
-#endif
+    @if(VERTEX_COLORS) {
+        depth01 = clamp(in.color.r, 0.0, 1.0);
+        shore = clamp(in.color.g, 0.0, 1.0);
+        ford = clamp(in.color.b, 0.0, 1.0);
+        edge = clamp(in.color.a, 0.0, 1.0);
+    }
     // M81: the share of its opacity the water keeps here (terrain.rs `water_edge_alpha`):
     // none at the waterline, all of it a hand of water deeper, eased between, so the
     // sheet thins out over the wet bank instead of ending on its own triangles.
@@ -247,13 +244,14 @@ fn fragment(
     // Lit as a body weighted by its own share, under reflections at full strength.
     pbr_input.material.base_color = vec4<f32>(col.rgb * body, cover);
     pbr_input.material.perceptual_roughness = mix(water_rough, 0.55, foam);
-    pbr_input.material.reflectance = sqrt(WATER_F0 / 0.16);
+    pbr_input.material.reflectance = vec3<f32>(sqrt(WATER_F0 / 0.16));
     pbr_input.material.metallic = 0.0;
     pbr_input.N = n;
     // The sheet is no part of the prepass: the occlusion here is the river bed's.
     pbr_input.diffuse_occlusion = vec3<f32>(1.0, 1.0, 1.0);
     pbr_input.specular_occlusion = 1.0;
-    pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+    pbr_input.material.base_color =
+        alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
 
     var out: FragmentOutput;
     if ((pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u) {
@@ -269,7 +267,6 @@ fn fragment(
     return out;
 }
 
-#else
 // ---------------------------------------------------------------------------
 // Terrain (terrain.rs `Coh2TerrainMaterial`).
 // ---------------------------------------------------------------------------
@@ -289,37 +286,40 @@ struct Coh2TerrainGpuParams {
     surface: vec4<f32>,
 }
 
-@group(2) @binding(100) var<uniform> terrain: Coh2TerrainGpuParams;
-@group(2) @binding(101) var dif_array: texture_2d_array<f32>;
-@group(2) @binding(102) var dif_sampler: sampler;
-@group(2) @binding(103) var nrm_array: texture_2d_array<f32>;
-@group(2) @binding(104) var nrm_sampler: sampler;
-@group(2) @binding(105) var spc_array: texture_2d_array<f32>;
-@group(2) @binding(106) var spc_sampler: sampler;
-@group(2) @binding(107) var weight_array: texture_2d_array<f32>;
-@group(2) @binding(108) var weight_sampler: sampler;
-@group(2) @binding(109) var wet_mask: texture_2d<f32>;
-@group(2) @binding(110) var wet_sampler: sampler;
+@if(!COH2_WATER)
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> terrain: Coh2TerrainGpuParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var dif_array: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var dif_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var nrm_array: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var nrm_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var spc_array: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var spc_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var weight_array: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var weight_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var wet_mask: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var wet_sampler: sampler;
 
-#ifdef COH2_SEATED
 // seated.rs `SeatedGpuParams`: world xz of each map's corner and 1 / its size in metres
 // (a size of zero: nothing is painted here).
 struct SeatedGpuParams {
     relief_rect: vec4<f32>,
     paint_rect: vec4<f32>,
 }
-@group(2) @binding(111) var<uniform> seated: SeatedGpuParams;
+@if(COH2_SEATED)
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var<uniform> seated: SeatedGpuParams;
 // The terrain mesh's own vertex shade, a texel a vertex: relief / SEATED_RELIEF_SPAN in
 // red, the trampled share in green.
-@group(2) @binding(112) var relief_map: texture_2d<f32>;
+@if(COH2_SEATED)
+@group(constants::MATERIAL_BIND_GROUP) @binding(112) var relief_map: texture_2d<f32>;
 // What lies on the ground (stamps, roads, decals), colour premultiplied by its cover.
-@group(2) @binding(113) var paint_map: texture_2d<f32>;
-@group(2) @binding(114) var paint_sampler: sampler;
+@if(COH2_SEATED)
+@group(constants::MATERIAL_BIND_GROUP) @binding(113) var paint_map: texture_2d<f32>;
+@if(COH2_SEATED)
+@group(constants::MATERIAL_BIND_GROUP) @binding(114) var paint_sampler: sampler;
 // seated.rs RELIEF_SPAN; terrain.rs OVERLAY_ROUGHNESS and OVERLAY_REFLECTANCE.
 const SEATED_RELIEF_SPAN: f32 = 1.25;
 const SEATED_PAINT_ROUGHNESS: f32 = 0.9;
 const SEATED_PAINT_REFLECTANCE: f32 = 0.4;
-#endif
 
 // Layer flag bits (terrain.rs LAYER_FLAG_*): 1 nrm, 2 spc, 4 gls, then the layer's
 // surface kind.
@@ -533,16 +533,17 @@ fn apply_tangent_normal(geo: vec3<f32>, tangent_normal: vec3<f32>) -> vec3<f32> 
     return normalize(tangent * tangent_normal.x + bitangent * tangent_normal.y + geo * tangent_normal.z);
 }
 
+@if(!COH2_WATER)
 @fragment
 fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-#ifdef COH2_SEATED
+    @if(COH2_SEATED)
     let own = pbr_input;
+    @if(COH2_SEATED)
     let own_share = clamp(in.uv_b.x, 0.0, 1.0);
-#endif
 
     let world_w = max(terrain.world_w, 1e-3);
     let world_h = max(terrain.world_h, 1e-3);
@@ -718,44 +719,41 @@ fn fragment(
     // Scaling xz by 1.65 turns that berm into about 13° in the light, so a
     // high sun separates the two faces of a hill, a ditch, and a riverbank.
     // Tile normals are applied after this and are not gained.
-#ifdef COH2_SEATED
     // A bank of earth is lit by its real shape.
+    @if(COH2_SEATED)
     let macro_geo = geo;
-#else
+    @else
     let macro_geo = normalize(vec3<f32>(geo.x * 1.65, geo.y, geo.z * 1.65));
-#endif
     // Vertex color is the heightfield concavity shade plus a small crest lift.
     // The standard material would have multiplied it in; this shader replaces
     // base_color, so apply it here or trenches stay as bright as the hilltops.
     var relief = 1.0;
     var scorch = 0.0;
     var trample = 0.0;
-#ifdef COH2_SEATED
-    let relief_uv = (in.world_position.xz - seated.relief_rect.xy) * seated.relief_rect.zw;
-    let ground_shade = textureSampleLevel(relief_map, paint_sampler, relief_uv, 0.0);
-    relief = clamp(ground_shade.r * SEATED_RELIEF_SPAN, 0.45, 1.05);
-    trample = ground_shade.g;
-#else
-#ifdef VERTEX_COLORS
-    // The crater burn also darkens rgb; take relief from the brightest channel and
-    // undo the burn's share so a crater floor is not counted as a deep trench too.
-    scorch = clamp(1.0 - in.color.a, 0.0, 1.0);
-    let peak = max(in.color.r, max(in.color.g, in.color.b));
-    // The dig's burn (terrain.rs CRATER_SCORCH_DARKEN) is divided back out; a deep
-    // pit's baked bowl occlusion stays in relief on purpose.
-    relief = clamp(peak / max(1.0 - 0.55 * scorch, 0.2), 0.45, 1.05);
-    // Prop contact grounding (terrain.rs `encode_contact_shade`): blue sits below the
-    // peak by TRAMPLE_CHANNEL_SPAN x the trampled share.
-    trample = clamp((1.0 - in.color.b / max(peak, 1e-3)) / TRAMPLE_CHANNEL_SPAN, 0.0, 1.0);
-#endif
-#endif
+    @if(COH2_SEATED) {
+        let relief_uv = (in.world_position.xz - seated.relief_rect.xy) * seated.relief_rect.zw;
+        let ground_shade = textureSampleLevel(relief_map, paint_sampler, relief_uv, 0.0);
+        relief = clamp(ground_shade.r * SEATED_RELIEF_SPAN, 0.45, 1.05);
+        trample = ground_shade.g;
+    }
+    @elif(VERTEX_COLORS) {
+        // The crater burn also darkens rgb; take relief from the brightest channel and
+        // undo the burn's share so a crater floor is not counted as a deep trench too.
+        scorch = clamp(1.0 - in.color.a, 0.0, 1.0);
+        let peak = max(in.color.r, max(in.color.g, in.color.b));
+        // The dig's burn (terrain.rs CRATER_SCORCH_DARKEN) is divided back out; a deep
+        // pit's baked bowl occlusion stays in relief on purpose.
+        relief = clamp(peak / max(1.0 - 0.55 * scorch, 0.2), 0.45, 1.05);
+        // Prop contact grounding (terrain.rs `encode_contact_shade`): blue sits below the
+        // peak by TRAMPLE_CHANNEL_SPAN x the trampled share.
+        trample = clamp((1.0 - in.color.b / max(peak, 1e-3)) / TRAMPLE_CHANNEL_SPAN, 0.0, 1.0);
+    }
     // Slope dirt: steep banks shed their grass and snow and show bare, darker earth. The
     // foot of a structure keeps the colour of the ground it stands on, however steep it is.
-#ifdef COH2_SEATED
+    @if(COH2_SEATED)
     let slope_dirt = 0.0;
-#else
+    @else
     let slope_dirt = smoothstep(SLOPE_DIRT_START, SLOPE_DIRT_FULL, 1.0 - geo.y) * (1.0 - 0.5 * snow);
-#endif
     albedo = mix(albedo, worn_earth(albedo) * 0.82, SLOPE_DIRT_MIX * slope_dirt);
     // Trampled ground at the foot of hedges and trees and along roads: churned dark
     // earth (grey slush on snow), a little damper.
@@ -852,44 +850,44 @@ fn fragment(
     pbr_input.N = apply_tangent_normal(macro_geo, tangent_n);
     var cover = 1.0;
     var metallic = 0.0;
-#ifdef COH2_SEATED
-    // The yard's worn earth, its tracks and the map's own roads lie over the ground, as
-    // their sheets do on the terrain beside it.
-    let paint_uv = (in.world_position.xz - seated.paint_rect.xy) * seated.paint_rect.zw;
-    if (seated.paint_rect.z > 0.0 && all(paint_uv >= vec2<f32>(0.0, 0.0)) && all(paint_uv <= vec2<f32>(1.0, 1.0))) {
-        let duv_dx = vec2<f32>(dpos_dx.x, -dpos_dx.y) * seated.paint_rect.zw;
-        let duv_dy = vec2<f32>(dpos_dy.x, -dpos_dy.y) * seated.paint_rect.zw;
-        let paint = textureSampleGrad(paint_map, paint_sampler, paint_uv, duv_dx, duv_dy);
-        albedo = albedo * (1.0 - paint.a) + paint.rgb * relief;
-        rough = mix(rough, SEATED_PAINT_ROUGHNESS, paint.a);
-        reflectance = mix(reflectance, SEATED_PAINT_REFLECTANCE, paint.a);
+    @if(COH2_SEATED) {
+        // The yard's worn earth, its tracks and the map's own roads lie over the ground, as
+        // their sheets do on the terrain beside it.
+        let paint_uv = (in.world_position.xz - seated.paint_rect.xy) * seated.paint_rect.zw;
+        if (seated.paint_rect.z > 0.0 && all(paint_uv >= vec2<f32>(0.0, 0.0)) && all(paint_uv <= vec2<f32>(1.0, 1.0))) {
+            let duv_dx = vec2<f32>(dpos_dx.x, -dpos_dx.y) * seated.paint_rect.zw;
+            let duv_dy = vec2<f32>(dpos_dy.x, -dpos_dy.y) * seated.paint_rect.zw;
+            let paint = textureSampleGrad(paint_map, paint_sampler, paint_uv, duv_dx, duv_dy);
+            albedo = albedo * (1.0 - paint.a) + paint.rgb * relief;
+            rough = mix(rough, SEATED_PAINT_ROUGHNESS, paint.a);
+            reflectance = mix(reflectance, SEATED_PAINT_REFLECTANCE, paint.a);
+        }
+        // Then the structure's own surface over the ground's.
+        albedo = mix(albedo, own.material.base_color.rgb, own_share);
+        rough = mix(rough, own.material.perceptual_roughness, own_share);
+        reflectance = mix(reflectance, own.material.reflectance.x, own_share);
+        metallic = own.material.metallic * own_share;
+        cover = mix(1.0, own.material.base_color.a, own_share);
+        pbr_input.N = normalize(mix(pbr_input.N, own.N, own_share));
+        pbr_input.diffuse_occlusion = mix(vec3<f32>(1.0, 1.0, 1.0), own.diffuse_occlusion, own_share);
+        // Nothing but the screen's own occlusion is in it, which is the ground's as well.
+        @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+        pbr_input.specular_occlusion = own.specular_occlusion;
+        @else
+        pbr_input.specular_occlusion = mix(1.0, own.specular_occlusion, own_share);
     }
-    // Then the structure's own surface over the ground's.
-    albedo = mix(albedo, own.material.base_color.rgb, own_share);
-    rough = mix(rough, own.material.perceptual_roughness, own_share);
-    reflectance = mix(reflectance, own.material.reflectance, own_share);
-    metallic = own.material.metallic * own_share;
-    cover = mix(1.0, own.material.base_color.a, own_share);
-    pbr_input.N = normalize(mix(pbr_input.N, own.N, own_share));
-    pbr_input.diffuse_occlusion = mix(vec3<f32>(1.0, 1.0, 1.0), own.diffuse_occlusion, own_share);
-#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
-    // Nothing but the screen's own occlusion is in it, which is the ground's as well.
-    pbr_input.specular_occlusion = own.specular_occlusion;
-#else
-    pbr_input.specular_occlusion = mix(1.0, own.specular_occlusion, own_share);
-#endif
-#endif
-#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
-    // The standard material worked out how much light comes back out of a crease from its own
-    // white base colour. Dark earth gives back far less than that.
-    let open = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy), 0i).r;
-    pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, ssao_multibounce(open, albedo));
-#endif
+    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+        // The standard material worked out how much light comes back out of a crease from its own
+        // white base colour. Dark earth gives back far less than that.
+        let open = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy - view.viewport.xy), 0i).r;
+        pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, ssao_multibounce(open, albedo));
+    }
     pbr_input.material.base_color = vec4<f32>(albedo, cover);
     pbr_input.material.perceptual_roughness = rough;
-    pbr_input.material.reflectance = reflectance;
+    pbr_input.material.reflectance = vec3<f32>(reflectance);
     pbr_input.material.metallic = metallic;
-    pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+    pbr_input.material.base_color =
+        alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
 
     var out: FragmentOutput;
     if ((pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u) {
@@ -900,4 +898,3 @@ fn fragment(
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
-#endif

@@ -203,7 +203,7 @@ pub fn track_net_status(
     bridge: Res<SessionPeerBridge>,
     mut status: ResMut<NetStatus>,
     mut last: Local<Option<Roster>>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
 ) {
     let session = bridge.link_status();
     let link = match session {
@@ -232,7 +232,7 @@ pub fn track_net_status(
     if let (Some(now), Some(before)) = (roster.as_ref(), last.as_ref())
         && let Some(chime) = now.chime_since(before)
     {
-        sfx.send(GameSfx::Lobby(chime));
+        sfx.write(GameSfx::Lobby(chime));
     }
     if *last != roster {
         *last = roster;
@@ -253,7 +253,7 @@ pub struct PingChipLamp;
 pub struct PingChipText;
 
 /// The chip at the right end of the lobby's title bar, hidden until there is a connection.
-pub fn spawn_ping_chip(parent: &mut ChildBuilder<'_>) {
+pub fn spawn_ping_chip(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             PingChip,
@@ -271,21 +271,20 @@ pub fn spawn_ping_chip(parent: &mut ChildBuilder<'_>) {
                 ..default()
             },
             BackgroundColor(Color::srgb(0.05, 0.055, 0.06)),
-            BorderColor(Color::srgb(0.30, 0.31, 0.32)),
+            BorderColor::all(Color::srgb(0.30, 0.31, 0.32)),
         ))
         .with_children(|chip| {
             chip.spawn((
                 PingChipLamp,
-                Node { width: Val::Px(9.0), height: Val::Px(9.0), flex_shrink: 0.0, ..default() },
-                BorderRadius::MAX,
+                Node { width: Val::Px(9.0), height: Val::Px(9.0), flex_shrink: 0.0, border_radius: BorderRadius::MAX, ..default() },
                 BackgroundColor(LinkHealth::Neutral.color()),
             ));
             chip.spawn((
                 PingChipText,
                 Text::new(""),
-                TextFont { font_size: 15.0, ..default() },
+                TextFont { font_size: FontSize::Px(15.0), ..default() },
                 TextColor(LinkHealth::Neutral.color()),
-                TextLayout::new_with_no_wrap(),
+                TextLayout::no_wrap(),
             ));
         });
 }

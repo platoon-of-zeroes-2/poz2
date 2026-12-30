@@ -119,7 +119,7 @@ fn a_free_lamp_goes_to_the_light_needed_most() {
     [lamp(1, 0.0, false), lamp(2, 5.0, false), lamp(3, 60.0, true)].iter().for_each(|l| canvas.light(*l));
     app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(16));
     app.update();
-    let lit = app.world_mut().query::<&CanvasLight>().single(app.world()).key;
+    let lit = app.world_mut().query::<&CanvasLight>().single(app.world()).unwrap().key;
     assert_eq!(lit, Some(3));
 }
 

@@ -107,8 +107,8 @@ pub(crate) fn joint_places(world: &World, kind: UnitArtKind, at: Transform, join
     let mut all: Vec<Mat4> = Vec::with_capacity(bones.len());
     for (b, j) in bones.iter().zip(joints) {
         let up = usize::try_from(b.parent).ok().and_then(|p| all.get(p)).copied();
-        let up = up.unwrap_or_else(|| at.compute_matrix());
-        all.push(up * world.get::<Transform>(*j)?.compute_matrix());
+        let up = up.unwrap_or_else(|| at.to_matrix());
+        all.push(up * world.get::<Transform>(*j)?.to_matrix());
     }
     Some(all.iter().map(|m| m.w_axis.truncate()).collect())
 }
@@ -187,9 +187,9 @@ impl Stage {
             .collect();
         let dead: Vec<(Entity, UnitArtKind, Transform, Vec<Entity>, Entity)> = self
             .world
-            .query::<(Entity, &anim::DyingCorpseSkeleton, &Transform, &Parent)>()
+            .query::<(Entity, &anim::DyingCorpseSkeleton, &Transform, &ChildOf)>()
             .iter(&self.world)
-            .map(|(e, s, t, p)| (e, s.art_kind, *t, s.joint_entities.clone(), p.get()))
+            .map(|(e, s, t, p)| (e, s.art_kind, *t, s.joint_entities.clone(), p.parent()))
             .collect();
         for (e, kind, t, joints, corpse) in dead {
             let at = self.world.get::<Transform>(corpse).copied().unwrap_or_default();

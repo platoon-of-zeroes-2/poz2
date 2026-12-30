@@ -5,6 +5,7 @@ use super::*;
 use crate::gui::bunker_card_tests::world as match_world;
 use crate::gui::{KitAbilityClick, KitCard, kit_ability_click};
 use crate::input::{KitAimOutcome, kit_aim_step};
+use crate::ui_button::{Button, Interaction};
 use crate::{FogPov, PlacementGhostPart, ReticleCanvas, SharedAssets, SimResource, sync_placement_ghost};
 
 fn officer(w: &mut SimWorld, sbps: &str, x: f32, z: f32) -> SquadId {
@@ -113,7 +114,7 @@ fn the_pathfinders_button_arms_their_beacon_and_puts_it_away() {
     let slot = (0..card.abilities.len()).find(|&i| kit_ability_click(&w, 0, &ctrl, &card, i) == legacy);
     let button = slot.map_or(GuiAction::ArmRadioBeacon, GuiAction::ActivateKitAbility);
     let mut app = crate::gui::bunker_card_tests::hud_app(&w, ctrl);
-    app.add_event::<crate::audio::GameSfx>()
+    app.add_message::<crate::audio::GameSfx>()
         .init_resource::<Time>()
         .init_resource::<ButtonInput<MouseButton>>()
         .add_systems(Update, handle_command_gui_clicks);
@@ -221,7 +222,7 @@ fn the_ghost_is_drawn_green_and_red() {
     let mut w = match_world(Faction::UsForces);
     let major = officer(&mut w, "major_squad_mp", -30.0, 0.0);
     let hq = w.buildings.iter().find(|b| b.owner == 0).map(|b| (b.x, b.z)).unwrap();
-    let (ok, bad) = (Handle::weak_from_u128(0x94_01), Handle::weak_from_u128(0x94_02));
+    let (ok, bad) = (crate::handle_from_u128(0x94_01), crate::handle_from_u128(0x94_02));
     let mut world = World::new();
     world.insert_resource(crate::m21_render_clarity_tests::sim_with(w, FogPov::Team0Blue));
     let mut shared = SharedAssets::default();

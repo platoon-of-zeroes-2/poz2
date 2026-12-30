@@ -12,6 +12,7 @@ use super::online::OnlineState;
 use super::profile_setup::is_default_name;
 use super::widgets::{set_color, set_text, text};
 use super::*;
+use crate::ui_button::Interaction;
 use crate::player_cards::{PlayerCardRegistry, PlayerCardView, PlayerNameLink};
 
 /// Around the name of a seat.
@@ -28,7 +29,7 @@ pub(crate) enum SeatRank {
 /// A player's name, and under it their rank and what the seat is doing. Each line is as wide as
 /// the card allows: a line sized by its own text comes out too low where the text has to wrap,
 /// and the next one is drawn over it.
-pub(super) fn spawn_seat_name(info: &mut ChildBuilder<'_>, slot: u8) {
+pub(super) fn spawn_seat_name(info: &mut ChildSpawnerCommands<'_>, slot: u8) {
     let line = || Node {
         width: Val::Percent(100.0),
         align_items: AlignItems::Baseline,
@@ -39,7 +40,7 @@ pub(super) fn spawn_seat_name(info: &mut ChildBuilder<'_>, slot: u8) {
         text(line, "\u{2605}", 14.0, GO_EDGE, None, SeatRank::Star(slot));
         line.spawn((
             Text::new(""),
-            TextFont { font_size: 20.0, ..default() },
+            TextFont { font_size: FontSize::Px(20.0), ..default() },
             TextColor(PAPER),
             LobbyTextRole::PlayerName(slot),
             PlayerNameLink::default(),

@@ -38,6 +38,7 @@ use crate::player_names::{NameSource, SeatPilot, pilot_of_person};
 use crate::player_profile::{MatchPlayerName, ProfileView, press_profile_buttons, scroll_profile, show_profile};
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Career, coh2_match_title};
+use crate::ui_button::Interaction;
 use crate::ui_chrome::NoChrome;
 
 /// Over the lobby, its sheets, the Tab overlay, Options (236) and the loading screen (240).
@@ -387,7 +388,7 @@ pub(crate) enum OddsPart {
 const ODDS_LEFT: Color = Color::srgb(0.30, 0.52, 0.80);
 const ODDS_RIGHT: Color = Color::srgb(0.72, 0.28, 0.22);
 
-pub(crate) fn spawn_odds_bar(parent: &mut ChildBuilder<'_>, width: Val) {
+pub(crate) fn spawn_odds_bar(parent: &mut ChildSpawnerCommands<'_>, width: Val) {
     let node = Node {
         width,
         flex_shrink: 0.0,
@@ -580,7 +581,7 @@ fn spawn_card_popup(mut commands: Commands) {
                     },
                     NoChrome,
                     BackgroundColor(GUNMETAL_PANEL),
-                    BorderColor(MILITARY_BRASS),
+                    BorderColor::all(MILITARY_BRASS),
                     FocusPolicy::Block,
                 ))
                 .with_children(|body| {
@@ -662,7 +663,7 @@ impl CardShown {
     }
 }
 
-fn spawn_part(part: CardPart, body: &mut ChildBuilder, shown: &CardShown) {
+fn spawn_part(part: CardPart, body: &mut ChildSpawnerCommands, shown: &CardShown) {
     match part {
         CardPart::Who => spawn_who(body, &shown.card, shown.pilot),
         CardPart::Standing => spawn_standing(body, &shown.card),
@@ -678,7 +679,7 @@ fn spawn_part(part: CardPart, body: &mut ChildBuilder, shown: &CardShown) {
     }
 }
 
-fn spawn_who(body: &mut ChildBuilder, card: &PlayerCardView, pilot: SeatPilot) {
+fn spawn_who(body: &mut ChildSpawnerCommands, card: &PlayerCardView, pilot: SeatPilot) {
     text(body, &clip_chars(&card.name, 24), 22.0, BRASS, None, ());
     if pilot != SeatPilot::Own {
         text(body, pilot.tag(), 13.0, pilot.color(), None, ());
@@ -699,7 +700,7 @@ fn spawn_who(body: &mut ChildBuilder, card: &PlayerCardView, pilot: SeatPilot) {
     });
 }
 
-fn spawn_standing(body: &mut ChildBuilder, card: &PlayerCardView) {
+fn spawn_standing(body: &mut ChildSpawnerCommands, card: &PlayerCardView) {
     text(body, &standing_line(card), 18.0, PAPER, None, ());
     text(body, &rank_text(card.rank), 13.0, MUTED, None, ());
     body.spawn((
@@ -712,7 +713,7 @@ fn spawn_standing(body: &mut ChildBuilder, card: &PlayerCardView) {
         },
         NoChrome,
         BackgroundColor(PANEL_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
     ))
     .with_children(|rows| {
         for (label, value) in card_rows(card) {
@@ -732,7 +733,7 @@ const CARD_MATCHES: usize = 3;
 const COH2_H: f32 = 176.0;
 
 /// What the player did in Company of Heroes 2, as the community site knows it.
-fn spawn_coh2_record(body: &mut ChildBuilder, shown: &Coh2Shown) {
+fn spawn_coh2_record(body: &mut ChildSpawnerCommands, shown: &Coh2Shown) {
     let (boards, matches) = match shown {
         Coh2Shown::Asking => return text(body, "Asking the community site for their record...", 13.0, MUTED, None, ()),
         Coh2Shown::Nothing => return text(body, "No Company of Heroes 2 record is known.", 13.0, MUTED, None, ()),
@@ -854,7 +855,7 @@ fn show_card(
     };
     for (entity, part) in &parts {
         if !shown.as_ref().is_some_and(|before| before.same(&want, *part)) {
-            commands.entity(entity).despawn_descendants().with_children(|body| spawn_part(*part, body, &want));
+            commands.entity(entity).despawn_children().with_children(|body| spawn_part(*part, body, &want));
         }
     }
 
@@ -872,7 +873,7 @@ fn show_card(
         set_display(&mut node, there);
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     for (CardLabel(kind), mut label) in &mut labels {
         let caption = match kind {
@@ -1025,7 +1026,7 @@ fn sound_match_found(
     }
     // Bevy's own `Window` has no such request. The default kind is the informational one: the
     // taskbar entry flashes until the window has the focus.
-    if let (Ok((entity, window)), Some(winit)) = (windows.get_single(), winit)
+    if let (Ok((entity, window)), Some(winit)) = (windows.single(), winit)
         && !window.focused
         && let Some(native) = winit.get_window(entity)
     {
@@ -1045,7 +1046,7 @@ impl Plugin for PlayerCardsPlugin {
             .init_resource::<MatchFoundAlert>()
             .init_resource::<ChatModeration>()
             .init_resource::<ProfileView>()
-            .add_event::<bevy::input::mouse::MouseWheel>()
+            .add_message::<bevy::input::mouse::MouseWheel>()
             .add_systems(Startup, spawn_card_popup)
             .add_systems(
                 Update,
@@ -1068,6 +1069,7 @@ mod tests {
     use super::*;
     use crate::lobby::LoadingMatch;
     use crate::observer_hud::{ObserverHud, ReplayNames, ViewerMode};
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, rect_of, spawn_screen, ui_app, with};
 
     fn anna() -> PlayerCardView {
@@ -1358,7 +1360,8 @@ mod tests {
         open(&mut app);
         for behind in [0, 1] {
             for state in [bevy::input::ButtonState::Pressed, bevy::input::ButtonState::Released] {
-                app.world_mut().send_event(bevy::input::keyboard::KeyboardInput {
+                app.world_mut().write_message(bevy::input::keyboard::KeyboardInput {
+                    text: None,
                     key_code: KeyCode::Escape,
                     logical_key: bevy::input::keyboard::Key::Escape,
                     state,

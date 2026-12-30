@@ -367,7 +367,7 @@ pub(crate) struct BuffIcon(BuffSlot);
 #[derive(Component)]
 pub(crate) struct BuffText(BuffSlot);
 
-fn spawn_slot(parent: &mut ChildBuilder, at: BuffSlot, node: Node, back: Color, icon_px: f32, font_size: f32) {
+fn spawn_slot(parent: &mut ChildSpawnerCommands, at: BuffSlot, node: Node, back: Color, icon_px: f32, font_size: f32) {
     parent
         .spawn((
             Node {
@@ -378,29 +378,29 @@ fn spawn_slot(parent: &mut ChildBuilder, at: BuffSlot, node: Node, back: Color, 
                 ..node
             },
             BackgroundColor(back),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             at,
         ))
         .with_children(|row| {
             row.spawn((
                 ImageNode::default(),
                 Node { width: Val::Px(icon_px), height: Val::Px(icon_px), flex_shrink: 0.0, ..default() },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 BuffIcon(at),
             ));
             row.spawn((
                 Text::new(""),
-                TextFont { font_size, ..default() },
+                TextFont { font_size: FontSize::Px(font_size), ..default() },
                 TextColor(BUFF_COLOR),
-                TextLayout::new_with_no_wrap(),
-                PickingBehavior::IGNORE,
+                TextLayout::no_wrap(),
+                Pickable::IGNORE,
                 BuffText(at),
             ));
         });
 }
 
 /// The unit card's lines, hidden until something runs on the selected squad.
-pub(crate) fn spawn_card_buffs(parent: &mut ChildBuilder) {
+pub(crate) fn spawn_card_buffs(parent: &mut ChildSpawnerCommands) {
     for slot in 0..CARD_SLOTS {
         let node = Node {
             width: Val::Percent(100.0),
@@ -432,7 +432,7 @@ pub(crate) fn sync_buff_indicators(
     // An enemy's orders are his own business; an observer sees everyone's.
     let viewer = crate::pov_team(sim.fog_pov);
     let shown = visible_squad_ids(&sim, fog.as_deref(), &interp);
-    let camera = cameras.get_single().ok().map(|t| t.translation());
+    let camera = cameras.single().ok().map(|t| t.translation());
     let mut want: HashMap<BuffSlot, (SquadBuff, String, f32)> = HashMap::new();
     let card = ctrl.focused_squad();
     for sq in world.squads.values() {

@@ -11,12 +11,13 @@
 //! The effect and multisampling exclude each other in Bevy. The battlefield camera goes over
 //! to FXAA with it, and back to 4x MSAA without it.
 
-use bevy::core_pipeline::fxaa::Fxaa;
+use bevy::anti_alias::fxaa::Fxaa;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Source, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
+use bevy::shader::Source;
 
 use crate::RtsCamera;
 use crate::graphics_presets::GraphicsQuality;
@@ -30,42 +31,39 @@ const OBJECT_THICKNESS_M: f32 = 0.6;
 /// Storage textures one stage of the effect's shaders writes to.
 const STORAGE_TEXTURES: u32 = 5;
 
-/// Two slips in Bevy 0.15's shader, each with what it should say. It marks which parts of the
-/// half circle over a pixel are blocked:
-///
-/// - `n` is a share of that half circle but the horizon is an angle. Left so, whatever stands
-///   beside or below a pixel counts as outside it, and the foot of a wall comes out as bright
-///   as open ground.
-/// - It has only as many parts as samples (four), and the least touch of one blocks all of it,
-///   so open ground goes blotchy from rounding in the depth. The method it follows has 32
-///   parts, each blocked when at least half of it is.
-const SHADER_CORRECTIONS: [(&str, &str); 4] = [
-    ("sampling_direction), -front_back_horizon, n)", "sampling_direction), -front_back_horizon * (1.0 / PI), n)"),
+/// A slip in Bevy 0.20's shader, with what it should say. It marks which parts of the half
+/// circle over a pixel are blocked, but has only as many parts as samples (four), and the least
+/// touch of one blocks all of it, so open ground goes blotchy from rounding in the depth. The
+/// method it follows has 32 parts, each blocked when at least half of it is.
+const SHADER_CORRECTIONS: [(&str, &str); 3] = [
     ("u32(ceil((max_horizon - min_horizon) * samples_per_slice))", "u32(round((max_horizon - min_horizon) * samples_per_slice))"),
     ("n, samples_per_slice_side * 2.0, &bitmask)", "n, 32.0, &bitmask)"),
     ("(slice_count * 2.0 * samples_per_slice_side)", "(slice_count * 32.0)"),
 ];
 
-/// Bevy's shader put right, or nothing when `text` is not that shader as it was in 0.15.
+/// Bevy's shader put right, or nothing when `text` is not that shader as it was in 0.20.
 fn corrected(text: &str) -> Option<String> {
     let known = SHADER_CORRECTIONS.iter().all(|(slip, _)| text.contains(slip));
     known.then(|| SHADER_CORRECTIONS.iter().fold(text.to_owned(), |t, (slip, right)| t.replace(slip, right)))
 }
 
-/// Corrects the effect's shader, once, before the first camera uses it. Any other version of
-/// it is left alone.
-pub(crate) fn correct_the_shader(shaders: Option<ResMut<Assets<Shader>>>) {
+/// Corrects the effect's shader, once, as soon as Bevy has read it. Any other version of it is
+/// left alone.
+pub(crate) fn correct_the_shader(mut read: MessageReader<AssetEvent<Shader>>, shaders: Option<ResMut<Assets<Shader>>>) {
     let Some(mut shaders) = shaders else {
         return;
     };
-    let found = shaders.iter().find_map(|(id, shader)| match &shader.source {
-        Source::Wgsl(text) => corrected(text).map(|text| (id, text)),
-        _ => None,
-    });
-    if let Some((id, text)) = found
-        && let Some(shader) = shaders.get_mut(id)
-    {
-        shader.source = Source::Wgsl(text.into());
+    for event in read.read() {
+        let AssetEvent::Added { id } = event else { continue };
+        let text = match shaders.get(*id).map(|shader| &shader.source) {
+            Some(Source::Wesl(text)) => corrected(text),
+            _ => None,
+        };
+        if let Some(text) = text
+            && let Some(mut shader) = shaders.get_mut(*id)
+        {
+            shader.source = Source::Wesl(text.into());
+        }
     }
 }
 
@@ -95,6 +93,7 @@ pub(crate) fn set_ambient_occlusion(camera: &mut EntityCommands, on: bool) {
             ScreenSpaceAmbientOcclusion {
                 quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
                 constant_object_thickness: OBJECT_THICKNESS_M,
+                ..default()
             },
             DepthPrepass,
             NormalPrepass,
@@ -150,7 +149,8 @@ mod tests {
         // Without a renderer (a server, a test) asking for it changes nothing.
         let mut world = World::new();
         world.insert_resource(options(true, GraphicsQuality::High));
-        let camera = world.spawn((Camera3d::default(), rts_camera())).id();
+        // The renderer gives every camera this.
+        let camera = world.spawn((Camera3d::default(), Msaa::default(), rts_camera())).id();
         world.run_system_once(apply_ambient_occlusion).unwrap();
         assert!(!world.entity(camera).contains::<ScreenSpaceAmbientOcclusion>());
         assert_eq!(world.get::<Msaa>(camera), Some(&PLAIN_MSAA));
@@ -179,14 +179,14 @@ mod tests {
         let Some(mut stage) = Stage::new(W, H, |app| {
             app.add_plugins((Coh2TerrainPlugin, HouseWallPlugin, SeatedPlugin));
             app.insert_resource(options(false, GraphicsQuality::High))
-                .add_systems(Startup, correct_the_shader)
+                .add_systems(Update, correct_the_shader)
                 .add_systems(Update, apply_ambient_occlusion);
         }) else {
             return;
         };
         let world = stage.app.world_mut();
         let able = ssao_supported(world.get_resource::<RenderAdapter>(), world.get_resource::<RenderDevice>());
-        world.insert_resource(AmbientLight { color: Color::WHITE, brightness: 600.0 });
+        world.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 600.0, ..default() });
         let grey = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
             base_color: Color::srgb(0.6, 0.6, 0.6),
             perceptual_roughness: 1.0,
@@ -243,7 +243,7 @@ mod tests {
         const H: u32 = 384;
         let Some(vfs) = crate::british_model_tests::live_vfs() else { return };
         let more = |app: &mut App| {
-            app.add_systems(Startup, correct_the_shader);
+            app.add_systems(Update, correct_the_shader);
         };
         let Some((mut stage, map)) = seated::real_ground(&vfs, "langres", W, H, more) else { return };
         let world = stage.app.world_mut();
@@ -257,9 +257,9 @@ mod tests {
         seated::stand(world, &lib.parts[&nest], &map, [x, z], 0.6);
         let foot = Vec3::new(x, map.heightfield.sample_world(x, z), z);
         // Light from all round only, which is what the effect works on.
-        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world);
+        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world).unwrap();
         world.despawn(sun);
-        world.resource_mut::<AmbientLight>().brightness = 3_000.0;
+        world.resource_mut::<GlobalAmbientLight>().brightness = 3_000.0;
         let camera = stage.look(Transform::from_translation(foot + Vec3::new(0.0, 9.0, 9.0)).looking_at(foot, Vec3::Y), 1.0, 1.0);
         stage.app.world_mut().entity_mut(camera).insert(Projection::Perspective(PerspectiveProjection::default()));
         let mut shoot = |on: bool| {

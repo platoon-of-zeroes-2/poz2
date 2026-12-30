@@ -38,7 +38,7 @@ pub(crate) fn load_live_map(vfs: &poz2_vfs::Vfs, db: &ArmyStatsDb, query: &str) 
 
 /// World-space triangles of `model` drawn with `bounds`.
 pub(crate) fn world_triangles(model: &RgmModel, bounds: &PropBounds) -> Vec<[Vec3; 3]> {
-    let m = bounds.transform.compute_matrix();
+    let m = bounds.transform.to_matrix();
     let mut out = Vec::new();
     for sub in &model.submeshes {
         for t in sub.indices.as_chunks::<3>().0 {

@@ -1,4 +1,4 @@
-use bevy::ecs::schedule::{ExecutorKind, ScheduleLabel};
+use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::input::ButtonState;
 use bevy::window::VideoMode;
 
@@ -257,7 +257,7 @@ impl Desktop {
         // The options file of a test belongs to its thread.
         for label in [Update.intern(), Last.intern()] {
             app.edit_schedule(label, |schedule| {
-                schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+                schedule.set_executor(SingleThreadedExecutor::new());
             });
         }
         for s in screens {
@@ -266,7 +266,7 @@ impl Desktop {
                 app.world_mut().entity_mut(id).insert(PrimaryMonitor);
             }
         }
-        let resolution = WindowResolution::new(1920.0, 1080.0);
+        let resolution = WindowResolution::new(1920, 1080);
         let position = WindowPosition::At(IVec2::ZERO);
         app.world_mut().spawn((Window { mode, resolution, position, ..default() }, PrimaryWindow));
         let mut desk = Self { app, dir };
@@ -291,12 +291,12 @@ impl Desktop {
 
     fn map(&mut self) -> Option<Mut<'_, Window>> {
         let mut maps = self.app.world_mut().query_filtered::<&mut Window, With<SecondMonitorTacMapWindow>>();
-        maps.get_single_mut(self.app.world_mut()).ok()
+        maps.single_mut(self.app.world_mut()).ok()
     }
 
     fn close_by_title_bar(&mut self) {
         let mut maps = self.app.world_mut().query_filtered::<Entity, With<SecondMonitorTacMapWindow>>();
-        let id = maps.single(self.app.world());
+        let id = maps.single(self.app.world()).unwrap();
         self.app.world_mut().despawn(id);
         self.frames(1);
     }
@@ -314,8 +314,8 @@ impl Desktop {
 
     fn standby(&mut self) -> Option<String> {
         let world = self.app.world_mut();
-        let shown = world.query_filtered::<&Node, With<StandbyPanel>>().single(world).display == Display::Flex;
-        let line = world.query_filtered::<&Text, With<StandbyLine>>().single(world).0.clone();
+        let shown = world.query_filtered::<&Node, With<StandbyPanel>>().single(world).unwrap().display == Display::Flex;
+        let line = world.query_filtered::<&Text, With<StandbyLine>>().single(world).unwrap().0.clone();
         shown.then_some(line)
     }
 
@@ -415,7 +415,7 @@ fn the_place_goes_to_the_options_file_and_back() {
     d.frames(6);
     d.map().unwrap().position.set(IVec2::new(-1700, 70));
     d.frames(1);
-    d.app.world_mut().send_event(AppExit::Success);
+    d.app.world_mut().write_message(AppExit::Success);
     d.frames(1);
     assert_eq!(d.saved().unwrap().corner, Some((-1700, 70)));
 }
@@ -423,10 +423,10 @@ fn the_place_goes_to_the_options_file_and_back() {
 /// One monitor and a full-screen game: over the game, and out of exclusive full screen.
 #[test]
 fn over_a_full_screen_game_it_can_be_seen() {
-    let exclusive = WindowMode::Fullscreen(MonitorSelection::Primary);
+    let exclusive = WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current);
     let game = |d: &mut Desktop| {
         let world = d.app.world_mut();
-        world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).mode
+        world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).unwrap().mode
     };
     let mut d = Desktop::new("one", &two()[..1], exclusive, false);
     d.f9();
@@ -468,7 +468,7 @@ pub(crate) fn tap_f9(app: &mut App) {
     let window = crate::ui_chrome_tests::with::<PrimaryWindow>(app)[0];
     for state in [ButtonState::Pressed, ButtonState::Released] {
         let (key_code, logical_key) = (KeyCode::F9, Key::F9);
-        app.world_mut().send_event(KeyboardInput { key_code, logical_key, state, repeat: false, window });
+        app.world_mut().write_message(KeyboardInput { text: None, key_code, logical_key, state, repeat: false, window });
         app.update();
     }
 }
@@ -493,7 +493,7 @@ fn the_mouse_works_on_the_laid_out_map_only_in_a_match() {
         let sim = crate::m21_render_clarity_tests::sim_with(world, crate::FogPov::Team0Blue);
         app.init_resource::<SecondMap>()
             .init_resource::<PlayerControlState>()
-            .add_event::<crate::audio::GameSfx>()
+            .add_message::<crate::audio::GameSfx>()
             .insert_resource(mm)
             .insert_resource(sim)
             .insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true))
@@ -518,22 +518,22 @@ fn the_mouse_works_on_the_laid_out_map_only_in_a_match() {
         tap_f9(&mut app);
         let window = with::<SecondMonitorTacMapWindow>(&mut app)[0];
         app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(size.x, size.y);
-        app.world_mut().send_event(bevy::window::WindowResized { window, width: size.x, height: size.y });
+        app.world_mut().write_message(bevy::window::WindowResized { window, width: size.x, height: size.y });
         (0..4).for_each(|_| app.update());
         // Where 256 m of map lie in the window.
         let map = with::<SecondMonitorTacMapImage>(&mut app)[0];
         let spot = |app: &App, x: f32, z: f32| {
             let node = app.world().get::<ComputedNode>(map).unwrap();
-            let at = app.world().get::<GlobalTransform>(map).unwrap();
+            let at = app.world().get::<UiGlobalTransform>(map).unwrap();
             assert!(node.size().x > 200.0, "{size}: {}", node.size());
-            at.translation().truncate() * node.inverse_scale_factor().recip() + Vec2::new(x, z) / 256.0 * node.size()
+            at.translation * node.inverse_scale_factor().recip() + Vec2::new(x, z) / 256.0 * node.size()
         };
         let click = |app: &mut App, x: f32, z: f32| {
             let at = spot(app, x, z);
             app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(at.as_dvec2()));
             mouse(app, MouseButton::Left, ButtonState::Pressed);
             mouse(app, MouseButton::Left, ButtonState::Released);
-            let focus = app.world_mut().query::<&RtsCamera>().single(app.world()).focus;
+            let focus = app.world_mut().query::<&RtsCamera>().single(app.world()).unwrap().focus;
             let drag = app.world_mut().resource_mut::<PlayerControlState>().map_drag.take();
             (focus, drag.map(|d| d.does))
         };

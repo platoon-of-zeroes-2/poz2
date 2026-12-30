@@ -26,6 +26,7 @@ use super::{
     spawn_paper_header,
 };
 use crate::gui::OptionsModalState;
+use crate::ui_button::Interaction;
 use crate::main_menu::MainMenu;
 
 /// The name of a player who never picked one.
@@ -432,7 +433,7 @@ pub(crate) fn spawn_profile_setup(mut commands: Commands) {
                     ..default()
                 },
                 BackgroundColor(PANEL_BG),
-                BorderColor(BRASS),
+                BorderColor::all(BRASS),
             ))
             .with_children(|p| {
                 let full = Val::Percent(100.0);
@@ -464,7 +465,7 @@ pub(crate) fn spawn_profile_setup(mut commands: Commands) {
 
 /// The Profile tab of the Options window: the name, the Steam link and what it is worth, and
 /// `rows`, the switches that go with them.
-pub(crate) fn spawn_options_profile(page: &mut ChildBuilder<'_>, rows: impl FnOnce(&mut ChildBuilder<'_>)) {
+pub(crate) fn spawn_options_profile(page: &mut ChildSpawnerCommands<'_>, rows: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     let host = ProfileHost::Options;
     let full = Val::Percent(100.0);
     page.spawn(Node {
@@ -578,7 +579,7 @@ pub(crate) fn sync_profile_ui(
         };
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     for (kind, mut label, mut color) in &mut texts {
         let (line, want) = match kind {

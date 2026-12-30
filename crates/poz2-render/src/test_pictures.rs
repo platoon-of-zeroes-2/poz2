@@ -4,10 +4,10 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::camera::{RenderTarget, ScalingMode};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy::render::camera::{RenderTarget, ScalingMode};
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{
     CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages,
@@ -64,6 +64,7 @@ impl Stage {
                     primary_window: None,
                     exit_condition: bevy::window::ExitCondition::DontExit,
                     close_when_requested: false,
+                    ..default()
                 })
                 .set(RenderPlugin { synchronous_pipeline_compilation: true, ..default() }),
         );
@@ -85,9 +86,9 @@ impl Stage {
         let target = world.resource_mut::<Assets<Image>>().add(target);
         let seen = Arc::new(Mutex::new((Vec::new(), 0)));
         let latest = seen.clone();
-        world.spawn(Readback::texture(target.clone())).observe(move |done: Trigger<ReadbackComplete>| {
+        world.spawn(Readback::texture(target.clone())).observe(move |done: On<ReadbackComplete>| {
             let mut latest = latest.lock().unwrap();
-            latest.0.clone_from(&done.event().0);
+            latest.0.clone_from(&done.event().data);
             latest.1 += 1;
         });
         Some(Self { app, target, size: UVec2::new(width, height), seen, frames: 0, _alone: alone })
@@ -101,15 +102,17 @@ impl Stage {
             .spawn((
                 Camera3d::default(),
                 Camera {
-                    target: RenderTarget::Image(self.target.clone()),
                     clear_color: ClearColorConfig::Custom(Color::BLACK),
                     ..default()
                 },
+                RenderTarget::Image(self.target.clone().into()),
                 Projection::Orthographic(OrthographicProjection {
                     scaling_mode: ScalingMode::Fixed { width, height },
                     ..OrthographicProjection::default_3d()
                 }),
-                Tonemapping::None,
+                Tonemapping::Linear,
+                // The same colour is the same number everywhere in the picture.
+                DebandDither::Disabled,
                 Msaa::Off,
                 at,
             ))

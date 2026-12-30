@@ -185,7 +185,7 @@ fn badges_over_the_rack_show_each_weapon_and_its_price_and_can_be_clicked() {
     let mut bank = UiIconBank::default();
     let pictures = [RackGun::Bar.silhouette(), RackGun::Bazooka.silhouette(), MUNITIONS_ICON];
     for (i, name) in pictures.iter().enumerate() {
-        bank.handles.insert((*name).to_string(), Handle::weak_from_u128(i as u128 + 1));
+        bank.handles.insert((*name).to_string(), crate::handle_from_u128(i as u128 + 1));
     }
     app.insert_resource(bank);
     app.update();
@@ -202,7 +202,7 @@ fn badges_over_the_rack_show_each_weapon_and_its_price_and_can_be_clicked() {
     let texts: Vec<String> = world.query::<&Text>().iter(world).map(|t| t.0.clone()).collect();
     assert_eq!(texts, ["60", "50"], "the price is all the writing there is");
     let shown = |world: &mut World, i: u128| {
-        world.query::<&ImageNode>().iter(world).filter(|n| n.image == Handle::weak_from_u128(i)).count()
+        world.query::<&ImageNode>().iter(world).filter(|n| n.image == crate::handle_from_u128(i)).count()
     };
     assert_eq!([1, 2, 3].map(|i| shown(world, i)), [1, 1, 2], "each silhouette once, munitions beside both prices");
     let red: Vec<f32> =

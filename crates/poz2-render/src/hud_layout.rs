@@ -34,6 +34,7 @@ use crate::lobby::GameOptions;
 use crate::minimap::TacticalMapToggleBtn;
 use crate::minimap_bezel::BezelButton;
 use crate::qol::{UnitBarPosition, UnitBarRoot};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::{Chrome, Plate};
 
 /// Options → HUD Layout.
@@ -217,7 +218,7 @@ fn all_with<T: Component>(world: &mut World) -> Vec<Entity> {
 fn steel(plate: Plate) -> impl Bundle {
     (
         BackgroundColor(Color::srgb(0.08, 0.09, 0.11)),
-        BorderColor(Color::srgb(0.30, 0.31, 0.32)),
+        BorderColor::all(Color::srgb(0.30, 0.31, 0.32)),
         Chrome::Plate(plate),
         Interaction::default(),
         FocusPolicy::Block,
@@ -225,7 +226,7 @@ fn steel(plate: Plate) -> impl Bundle {
     )
 }
 
-fn quick_button(parent: &mut WorldChildBuilder<'_>, kind: impl Bundle, label: &str, node: Node) {
+fn quick_button(parent: &mut ChildSpawner<'_>, kind: impl Bundle, label: &str, node: Node) {
     parent
         .spawn((
             Button,
@@ -238,15 +239,15 @@ fn quick_button(parent: &mut WorldChildBuilder<'_>, kind: impl Bundle, label: &s
                 ..node
             },
             BackgroundColor(Color::srgba(0.10, 0.13, 0.16, 0.95)),
-            BorderColor(Color::srgba(0.55, 0.62, 0.68, 0.90)),
+            BorderColor::all(Color::srgba(0.55, 0.62, 0.68, 0.90)),
             kind,
         ))
         .with_child((
             Text::new(label),
-            TextFont { font_size: 10.0, ..default() },
-            TextLayout::new_with_no_wrap(),
+            TextFont { font_size: FontSize::Px(10.0), ..default() },
+            TextLayout::no_wrap(),
             TextColor(Color::srgb(0.92, 0.94, 0.96)),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
 }
 
@@ -261,7 +262,7 @@ pub(crate) fn arrange_compact(world: &mut World) {
     let attic = world.spawn((Node { display: Display::None, ..default() }, FactionHudRoot)).id();
     for &piece in parts.get(&HudPart::Attic).into_iter().flatten() {
         // The shelf goes empty: its two halves are taken off it below.
-        world.entity_mut(piece).set_parent(attic);
+        world.entity_mut(piece).insert(ChildOf(attic));
     }
     for &row in parts.get(&HudPart::WrapRow).into_iter().flatten() {
         reshape(world, row, |n| (n.flex_wrap, n.column_gap) = (FlexWrap::Wrap, Val::Px(6.0)));
@@ -285,11 +286,11 @@ pub(crate) fn arrange_compact(world: &mut World) {
             (n.right, n.bottom) = (Val::Px((CALL_INS_W - 52.0) * 0.5), Val::Px(CONSOLE_TOP_PX + 6.0));
             (n.flex_direction, n.row_gap) = (FlexDirection::ColumnReverse, Val::Px(5.0));
         });
-        world.entity_mut(call_ins).remove_parent().insert((CompactDock::CallIns, FactionHudRoot));
+        world.entity_mut(call_ins).remove::<ChildOf>().insert((CompactDock::CallIns, FactionHudRoot));
     }
     if let Some(tabs) = one(HudPart::BaseTabs) {
         reshape(world, tabs, |n| (n.top, n.left) = (Val::Auto, Val::Px(BASE_TABS_LEFT)));
-        world.entity_mut(tabs).remove_parent().insert((CompactDock::BaseTabs, FactionHudRoot));
+        world.entity_mut(tabs).remove::<ChildOf>().insert((CompactDock::BaseTabs, FactionHudRoot));
     }
     // The ends of the shorter VP bars.
     for &cap in parts.get(&HudPart::VpCap).into_iter().flatten() {
@@ -359,14 +360,14 @@ fn arrange_unit_card(world: &mut World, attic: Entity, one: &impl Fn(HudPart) ->
             .spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, ..default() })
             .id();
         for vet in all_with::<SelectedUnitVetText>(world) {
-            world.entity_mut(vet).set_parent(health);
+            world.entity_mut(vet).insert(ChildOf(health));
         }
         world.entity_mut(column).insert_children(2, &[health]);
         for text in all_with::<SelectedUnitStatsText>(world) {
-            world.entity_mut(text).remove_parent().set_parent(column);
+            world.entity_mut(text).remove::<ChildOf>().insert(ChildOf(column));
         }
         for text in all_with::<SelectedUnitDescText>(world) {
-            world.entity_mut(text).set_parent(attic);
+            world.entity_mut(text).insert(ChildOf(attic));
         }
     }
     let Some(bar) = one(HudPart::MainBar) else { return };
@@ -383,7 +384,7 @@ fn arrange_unit_card(world: &mut World, attic: Entity, one: &impl Fn(HudPart) ->
             },
             CompactDock::Upgrades,
         ))
-        .set_parent(bar)
+        .insert(ChildOf(bar))
         .id();
     let mut slots = all_with::<SpecialUpgradeColumn>(world);
     slots.extend(all_with::<HqSideUpgradeSlot>(world));
@@ -393,7 +394,7 @@ fn arrange_unit_card(world: &mut World, attic: Entity, one: &impl Fn(HudPart) ->
             (n.margin, n.height) = (UiRect::ZERO, Val::Auto);
             n.column_gap = Val::Px(4.0);
         });
-        world.entity_mut(slot).set_parent(upgrades);
+        world.entity_mut(slot).insert(ChildOf(upgrades));
     }
 }
 
@@ -406,7 +407,7 @@ fn arrange_resources(world: &mut World, pill: Option<Entity>) {
         (n.flex_grow, n.border) = (1.0, UiRect::ZERO);
         n.padding = UiRect::horizontal(Val::Px(4.0));
     });
-    world.entity_mut(pill).insert((BackgroundColor(Color::NONE), BorderColor(Color::NONE)));
+    world.entity_mut(pill).insert((BackgroundColor(Color::NONE), BorderColor::all(Color::NONE)));
     let bar = world
         .spawn((
             Node {
@@ -424,7 +425,7 @@ fn arrange_resources(world: &mut World, pill: Option<Entity>) {
             FactionHudRoot,
         ))
         .id();
-    world.entity_mut(pill).set_parent(bar);
+    world.entity_mut(pill).insert(ChildOf(bar));
     world.entity_mut(bar).with_children(|bar| {
         let node = |w: f32| Node { width: Val::Px(w), ..default() };
         quick_button(bar, GuiAction::SelectBaseTab, "HQ", node(32.0));

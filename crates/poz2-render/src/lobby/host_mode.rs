@@ -34,6 +34,7 @@ use super::widgets::{set_color, set_text};
 use super::*;
 use crate::SessionPeerBridge;
 use crate::main_menu::MainMenu;
+use crate::ui_button::Interaction;
 use crate::postgame::clip_chars;
 
 /// How long the reason for a refused switch stands.
@@ -772,7 +773,7 @@ pub(crate) struct HostSwitchRow;
 pub(crate) struct HostSwitchLine;
 
 /// In the title bar, over the card of the match rules: a line of words, and the three modes.
-pub(super) fn spawn_host_switch(banner: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_host_switch(banner: &mut ChildSpawnerCommands<'_>) {
     let share = Node {
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
@@ -787,11 +788,11 @@ pub(super) fn spawn_host_switch(banner: &mut ChildBuilder<'_>) {
         cell.spawn((
             HostSwitchLine,
             Text::new(""),
-            TextFont { font_size: 14.0, ..default() },
+            TextFont { font_size: FontSize::Px(14.0), ..default() },
             TextColor(MUTED),
-            TextLayout::new_with_justify(JustifyText::Right),
+            TextLayout::justify(Justify::Right),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
     let modes = Node { column_gap: Val::Px(4.0), flex_shrink: 0.0, align_items: AlignItems::Center, ..default() };
@@ -864,7 +865,7 @@ pub(crate) fn show_host_switch(
             false => button_hover_style(ROW_BG, STEEL_EDGE, *interaction),
         };
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     let (line, bad) = now.map(|now| switch_line(&online, &lobby, now)).unwrap_or_default();
     for (mut label, mut tint) in &mut lines {

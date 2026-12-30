@@ -17,9 +17,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use bevy::render::primitives::Aabb;
-use bevy::render::view::VisibilitySystems;
-use bevy::transform::TransformSystem;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
+use bevy::camera::visibility::VisibilitySystems;
+use bevy::transform::TransformSystems;
 use poz2_art::{RgaArchive, RgaClip, normalize_clip_name};
 use poz2_sim::commanders::paradrops::{ParachuteModel, ParatrooperDrop};
 use poz2_sim::commanders::commander_cards::CrateKind;
@@ -44,7 +45,7 @@ impl Plugin for DropsPlugin {
         app.add_systems(Update, seat_lost_weapons.after(crate::sync_fire_grenades_and_drops));
         app.add_systems(
             PostUpdate,
-            hang_canopies.before(TransformSystem::TransformPropagate).before(VisibilitySystems::VisibilityPropagate),
+            hang_canopies.before(TransformSystems::Propagate).before(VisibilitySystems::VisibilityPropagate),
         );
     }
 }
@@ -424,7 +425,7 @@ impl<'a> Rig<'a> {
     /// to that as the canopy comes to hang still, so that it does not hop when it is down.
     fn hook(&self, left: f32) -> Transform {
         let Some(pose) = (left > 0.0).then(|| self.over_cargo(left)).flatten() else { return Transform::IDENTITY };
-        let hung = pose[self.load].compute_matrix() * self.at_rest(self.load).compute_matrix().inverse();
+        let hung = pose[self.load].to_matrix() * self.at_rest(self.load).to_matrix().inverse();
         let (_, turn, place) = hung.to_scale_rotation_translation();
         let still = smooth(1.0 - left / STEADY_SECS);
         Transform::from_translation(place * (1.0 - still)).with_rotation(turn.slerp(Quat::IDENTITY, still))
@@ -510,7 +511,7 @@ pub(crate) fn hang_canopies(
             _ => canopy.it.with_left(canopy.it.left - secs),
         };
         let Some(pose) = rig.over(&canopy.it, canopy.dead) else {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
             continue;
         };
         *stands = canopy_stands(&canopy.it, &ground);
@@ -527,11 +528,11 @@ pub(crate) fn hang_canopies(
         let Some(rigged) =
             anim::stand_on_joints(&mut commands, root, UnitArtKind::UsfParachute, &lib, pose.as_deref())
         else {
-            commands.entity(root).despawn_recursive();
+            commands.entity(root).despawn();
             return;
         };
         for part in rigged.parts {
-            commands.entity(part).insert(Aabb::from_min_max(REACH.0, REACH.1));
+            commands.entity(part).insert((Aabb::from_min_max(REACH.0, REACH.1), NoAutoAabb));
         }
         commands.entity(root).insert(Canopy { it, dead: false, joints: rigged.joints });
     }
@@ -584,7 +585,7 @@ pub(crate) fn sync_crates(
     let mut drawn = HashSet::new();
     for (entity, mut crate_, mut transform, mut visibility) in &mut crates {
         let Some(c) = world.supply_crates.iter().find(|c| c.id == crate_.id) else {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
             continue;
         };
         drawn.insert(c.id);
@@ -594,7 +595,7 @@ pub(crate) fn sync_crates(
         if crate_.falls && it.left <= 0.0 {
             crate_.falls = false;
             if let Some(dome) = crate_.dome.take() {
-                commands.entity(dome).despawn_recursive();
+                commands.entity(dome).despawn();
             }
             if let Some(vfx) = vfx.as_deref_mut().filter(|_| seen(c)) {
                 let foot = Vec3::new(c.x, ground(c.x, c.z), c.z);
@@ -1157,7 +1158,7 @@ pub(crate) mod tests {
                 let mut posed: Vec<Mat4> = Vec::new();
                 for (bone, local) in model.bones.iter().zip(rig.at(id, k as f32 / 60.0)) {
                     let up = usize::try_from(bone.parent).ok().map_or(Mat4::IDENTITY, |p| posed[p]);
-                    posed.push(up * local.compute_matrix());
+                    posed.push(up * local.to_matrix());
                 }
                 for sub in &model.submeshes {
                     let skin = |b: &poz2_art::RgmPaletteBone| {

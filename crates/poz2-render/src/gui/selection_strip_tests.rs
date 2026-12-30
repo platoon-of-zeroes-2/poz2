@@ -1,5 +1,6 @@
 //! The focus of a group (#131), through the real key, click and layout systems.
 use super::*;
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{spawn_screen, ui_app};
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -13,7 +14,7 @@ fn group_app(w: poz2_sim::SimWorld, ids: &[SquadId], compact: bool) -> App {
         .insert_resource(crate::qol_tests::select(ids))
         .init_resource::<crate::keybinds::KeybindConfig>()
         .init_resource::<CommanderModalState>()
-        .add_event::<GameSfx>()
+        .add_message::<GameSfx>()
         .add_systems(
             Update,
             (
@@ -45,8 +46,9 @@ fn two_of_a_kind() -> (poz2_sim::SimWorld, SquadId, SquadId) {
 
 fn key(app: &mut App, code: KeyCode, state: ButtonState) {
     let window =
-        app.world_mut().query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(app.world());
-    app.world_mut().send_event(KeyboardInput {
+        app.world_mut().query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(app.world()).unwrap();
+    app.world_mut().write_message(KeyboardInput {
+        text: None,
         key_code: code,
         logical_key: Key::Dead(None),
         state,
@@ -72,7 +74,7 @@ fn strip(app: &mut App) -> Vec<(SquadId, bool)> {
     let mut out: Vec<(usize, SquadId, bool)> = q
         .iter(world)
         .filter(|(_, n, _)| !n.is_empty())
-        .filter_map(|(c, _, b)| Some((c.slot, c.squad?, b.0 == HUD_GOLD_BRIGHT)))
+        .filter_map(|(c, _, b)| Some((c.slot, c.squad?, b.top == HUD_GOLD_BRIGHT)))
         .collect();
     out.sort_unstable();
     out.into_iter().map(|(_, id, gold)| (id, gold)).collect()
@@ -227,19 +229,19 @@ fn the_strip_stays_on_the_unit_card_at_every_hud_scale() {
                 app.update();
             }
             let world = app.world_mut();
-            let rect = |n: &ComputedNode, at: &GlobalTransform| Rect::from_center_size(at.translation().xy(), n.size());
-            let mut cards = world.query::<(&crate::hud_layout::HudPart, &ComputedNode, &GlobalTransform)>();
+            let rect = |n: &ComputedNode, at: &UiGlobalTransform| Rect::from_center_size(at.translation, n.size());
+            let mut cards = world.query::<(&crate::hud_layout::HudPart, &ComputedNode, &UiGlobalTransform)>();
             let card = cards
                 .iter(world)
                 .find(|(part, ..)| **part == crate::hud_layout::HudPart::MainBar)
                 .map(|(_, n, at)| rect(n, at))
                 .expect("the unit card");
             let title = world
-                .query_filtered::<(&ComputedNode, &GlobalTransform), With<SelectedUnitTitleText>>()
-                .get_single(world)
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SelectedUnitTitleText>>()
+                .single(world)
                 .map(|(n, at)| rect(n, at))
                 .unwrap();
-            let mut cells = world.query::<(&SelectionStripCell, &ComputedNode, &GlobalTransform)>();
+            let mut cells = world.query::<(&SelectionStripCell, &ComputedNode, &UiGlobalTransform)>();
             let shown: Vec<Rect> =
                 cells.iter(world).filter(|(_, n, _)| !n.is_empty()).map(|(_, n, at)| rect(n, at)).collect();
             assert!(shown.len() >= 4, "{scale:?} compact {compact}: {} portraits", shown.len());

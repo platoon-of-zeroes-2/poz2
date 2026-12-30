@@ -49,7 +49,8 @@ fn leaflet_curl(u: f32, v: f32) -> f32 {
 
 /// One sheet on `XZ`, a little curled, seen from both sides.
 pub(crate) fn leaflet_mesh() -> Mesh {
-    use bevy::render::{mesh::PrimitiveTopology, render_asset::RenderAssetUsages};
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::PrimitiveTopology;
     let (nx, ny) = LEAFLET_BENDS;
     let (mut pos, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());
     for j in 0..=ny {
@@ -69,7 +70,7 @@ pub(crate) fn leaflet_mesh() -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-        .with_inserted_indices(bevy::render::mesh::Indices::U32(idx))
+        .with_inserted_indices(bevy::mesh::Indices::U32(idx))
         .with_computed_smooth_normals()
 }
 
@@ -115,7 +116,7 @@ pub(crate) fn leaflet_texture() -> Image {
     use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     let size = Extent3d { width: LEAFLET_PX.0, height: LEAFLET_PX.1, depth_or_array_layers: 1 };
-    let usage = bevy::render::render_asset::RenderAssetUsages::default();
+    let usage = bevy::asset::RenderAssetUsages::default();
     let mut image = Image::new(size, TextureDimension::D2, leaflet_print(), TextureFormat::Rgba8UnormSrgb, usage);
     crate::props::attach_mip_chain(&mut image, crate::props::MipMode::Color);
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -215,8 +216,8 @@ pub(crate) fn sync_loose_shells(
         if shells.iter().any(|s| s.key() == *key) {
             return true;
         }
-        if let Some(e) = commands.get_entity(t.body.entity) {
-            e.despawn_recursive();
+        if let Ok(mut e) = commands.get_entity(t.body.entity) {
+            e.despawn();
         }
         let s = t.shell;
         // Gone while still high up: its match is over, or a replay was rewound.
@@ -264,7 +265,7 @@ fn burst_leaflets(
             Mesh3d(shared.leaflet_mesh.clone()),
             MeshMaterial3d(shared.mat_leaflet.clone()),
             Transform::from_translation(pos).with_rotation(rot),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             sheet,
             MapScopedEntity,
         ));

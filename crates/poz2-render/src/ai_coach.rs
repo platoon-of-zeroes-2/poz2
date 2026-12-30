@@ -6,7 +6,6 @@
 //! rows out once, [`fill_coach_page`] fills them while the tab is on show.
 
 use bevy::ecs::system::EntityCommands;
-use bevy::hierarchy::ChildBuilder;
 use bevy::prelude::*;
 use poz2_sim::match_play::match_analytics::{COACH_MAX_LINES, CoachHighlight, CoachTopic};
 
@@ -74,18 +73,18 @@ fn text_of(line: &CoachHighlight, part: CoachPart) -> (String, Color) {
 }
 
 fn spawn_label<'a>(
-    parent: &'a mut ChildBuilder<'_>,
+    parent: &'a mut ChildSpawnerCommands<'_>,
     text: &str,
     size: f32,
     ink: Color,
     node: Node,
 ) -> EntityCommands<'a> {
-    let font = TextFont { font_size: size, ..default() };
-    parent.spawn((Text::new(text), font, TextColor(ink), node, PickingBehavior::IGNORE))
+    let font = TextFont { font_size: FontSize::Px(size), ..default() };
+    parent.spawn((Text::new(text), font, TextColor(ink), node, Pickable::IGNORE))
 }
 
 /// The page inside the tab's panel.
-pub(crate) fn spawn_coach_page(panel: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_coach_page(panel: &mut ChildSpawnerCommands<'_>) {
     spawn_label(panel, "Turning Points", 20.0, INK, Node { flex_shrink: 0.0, ..default() });
     let margin = UiRect::bottom(Val::Px(10.0));
     let under = Node { flex_shrink: 0.0, margin, ..default() };
@@ -103,10 +102,10 @@ pub(crate) fn spawn_coach_page(panel: &mut ChildBuilder<'_>) {
                     border: UiRect::top(Val::Px(1.0)),
                     ..default()
                 },
-                BorderColor(LABEL_INK.with_alpha(0.45)),
+                BorderColor::all(LABEL_INK.with_alpha(0.45)),
             ))
             .with_children(|line| {
-                let put = |parent: &mut ChildBuilder<'_>, part, size, ink, width: Option<f32>| {
+                let put = |parent: &mut ChildSpawnerCommands<'_>, part, size, ink, width: Option<f32>| {
                     let node = match width {
                         Some(w) => Node { width: Val::Px(w), flex_shrink: 0.0, ..default() },
                         None => Node { max_width: Val::Percent(100.0), ..default() },

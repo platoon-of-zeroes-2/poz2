@@ -27,7 +27,7 @@ pub(crate) struct FacadeFillPlugin;
 
 impl Plugin for FacadeFillPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, fill_facades);
+        app.add_systems(PostUpdate, fill_facades.before(bevy::asset::AssetEventSystems));
     }
 }
 
@@ -65,7 +65,7 @@ fn fill_facades(
         let others = lib.looks.values().flat_map(|l| l.parts.iter().map(|(part, _): &(Part, u32)| part));
         for (_, handle) in whole.chain(others) {
             if let Some(lit) = materials.get(handle).and_then(|m| fill(m, share)) {
-                materials.insert(handle, lit);
+                crate::engine_helpers::put(&mut materials, handle, lit);
             }
         }
     }
@@ -75,7 +75,7 @@ fn fill_facades(
         *filled_walls = walls.len();
         let lit: Vec<_> = walls.iter().filter_map(|(id, wall)| Some((id, fill(&wall.base, share)?))).collect();
         for (id, base) in lit {
-            if let Some(wall) = walls.get_mut(id) {
+            if let Some(mut wall) = walls.get_mut(id) {
                 wall.base = base;
             }
         }
@@ -97,7 +97,7 @@ mod tests {
     fn only_structures_are_lifted_and_most_on_snow_maps() {
         let mut world = World::new();
         let mut materials = Assets::<StandardMaterial>::default();
-        let picture: Handle<Image> = Handle::weak_from_u128(7);
+        let picture: Handle<Image> = crate::handle_from_u128(7);
         let painted = || StandardMaterial { base_color_texture: Some(picture.clone()), ..default() };
         let mut lib = UnitRenderLibrary::default();
         let kinds = [UnitArtKind::for_building(0, poz2_sim::BuildingKind::Hq), UnitArtKind::SovietTank, UnitArtKind::SovietInfantry];
@@ -133,7 +133,7 @@ mod tests {
         // A third of the flat ambient alone, itself less than half of what reaches a shaded wall.
         let ambient = crate::RETAIL_AMBIENT_PER_SCALE * RetailAtmosphere::LANGRES.ambient_scale
             * crate::sky_ibl::FLAT_AMBIENT_SHARE_WITH_IBL
-            * bevy::render::camera::Exposure::default().exposure();
+            * bevy::camera::Exposure::default().exposure();
         assert!(SNOW_FILL < ambient * 0.4 && SNOW_FILL > ambient * 0.15, "{SNOW_FILL} beside {ambient}");
         const { assert!(SUMMER_FILL < SNOW_FILL) };
         let lamp = StandardMaterial { emissive: LinearRgba::rgb(3.0, 2.0, 1.0), base_color_texture: Some(Handle::default()), ..default() };

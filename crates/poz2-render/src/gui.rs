@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use poz2_art::{GfxIconAtlas, RgbaIcon};
 use poz2_sim::protocol::AbilityResolution;
@@ -41,6 +41,7 @@ use crate::SimResource;
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
 use crate::input::{BuildSubmenu, HudSelectionText, PlacementMode, PlayerControlState};
+use crate::ui_button::{Button, Interaction};
 use crate::keybinds::KeyAction;
 
 /// Retail tooltip / label colors from `coh2ui.gfx` (`LabelPTSerifCenter18Gold`,
@@ -2214,7 +2215,7 @@ fn spawn_vp_ticker_caps(commands: &mut Commands, icons: &UiIconBank) {
                 height: Val::Px(CAP_H),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             HudPart::VpCap,
             FactionHudRoot,
         ));
@@ -2354,7 +2355,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.96)),
-            BorderColor(Color::srgba(
+            BorderColor::all(Color::srgba(
                 239.0 / 255.0,
                 228.0 / 255.0,
                 154.0 / 255.0,
@@ -2370,7 +2371,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             tip.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 15.0,
+                    font_size: FontSize::Px(15.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD_BRIGHT),
@@ -2380,7 +2381,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             tip.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 12.0,
+                    font_size: FontSize::Px(12.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.88, 0.92, 0.96)),
@@ -2401,6 +2402,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             },
             FollowsMinimap::StartsAt,
             HudPart::Deck,
+            ZIndex(MAIN_BAR_LAYER),
             FactionHudRoot,
         ))
         .with_children(|deck| {
@@ -2453,7 +2455,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 ..default()
                             },
                             BackgroundColor(Color::NONE),
-                            BorderColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
                             GuiAction::HoverCommandPoints,
                         ))
                         .with_children(|dial| {
@@ -2482,7 +2484,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             dial.spawn((
                                 Text::new("0"),
                                 TextFont {
-                                    font_size: 17.0,
+                                    font_size: FontSize::Px(17.0),
                                     ..default()
                                 },
                                 TextColor(HUD_GOLD_BRIGHT),
@@ -2501,8 +2503,8 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     ..default()
                                 },
                                 BackgroundColor(Color::srgba(0.03, 0.04, 0.05, 0.92)),
-                                BorderColor(Color::srgba(0.46, 0.50, 0.55, 0.85)),
-                                PickingBehavior::IGNORE,
+                                BorderColor::all(Color::srgba(0.46, 0.50, 0.55, 0.85)),
+                                Pickable::IGNORE,
                             ))
                             .with_child((
                                 Node {
@@ -2511,7 +2513,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     ..default()
                                 },
                                 BackgroundColor(HUD_GOLD_BRIGHT),
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 CommanderCpProgressFill,
                             ));
                         });
@@ -2545,7 +2547,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         ..default()
                                     },
                                     BackgroundColor(Color::srgba(0.08, 0.10, 0.12, 0.96)),
-                                    BorderColor(Color::srgba(0.62, 0.66, 0.70, 0.92)),
+                                    BorderColor::all(Color::srgba(0.62, 0.66, 0.70, 0.92)),
                                     Chrome::Tile,
                                     GuiAction::PickRetailCommander(slot as u8),
                                 ))
@@ -2561,7 +2563,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                             ..default()
                                         },
                                         PortraitCrop,
-                                        PickingBehavior::IGNORE,
+                                        Pickable::IGNORE,
                                         CommanderPickIcon(slot as u8),
                                     ));
                                 });
@@ -2593,7 +2595,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         ..default()
                                     },
                                     BackgroundColor(Color::srgba(0.08, 0.10, 0.12, 0.95)),
-                                    BorderColor(Color::srgba(0.55, 0.60, 0.65, 0.88)),
+                                    BorderColor::all(Color::srgba(0.55, 0.60, 0.65, 0.88)),
                                     Chrome::Tile,
                                     GuiAction::CommanderSlot(idx),
                                 ))
@@ -2621,7 +2623,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                 display: Display::None,
                                                 ..default()
                                             },
-                                            PickingBehavior::IGNORE,
+                                            Pickable::IGNORE,
                                             CommanderSlotCheck(idx),
                                         ));
                                     }
@@ -2629,7 +2631,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     btn.spawn((
                                         Text::new(""),
                                         TextFont {
-                                            font_size: 13.0,
+                                            font_size: FontSize::Px(13.0),
                                             ..default()
                                         },
                                         TextColor(HUD_GOLD_BRIGHT),
@@ -2673,11 +2675,11 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::SpaceEvenly,
                             padding: UiRect::horizontal(Val::Px(8.0)),
-                            border: UiRect::all(Val::Px(1.5)),
+                            border: UiRect::all(Val::Px(RESOURCE_PILL_BORDER_PX)),
                             ..default()
                         },
                         BackgroundColor(pill_fill),
-                        BorderColor(pill_edge),
+                        BorderColor::all(pill_edge),
                         HudPart::Resources,
                     ))
                     .with_children(|bar| {
@@ -2685,15 +2687,17 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             bar.spawn((
                                 HudPart::Attic,
                                 ImageNode::new(bg),
+                                // Past the box's border on the right and below: onto the bar
+                                // and under the command card, so no join is left open.
                                 Node {
                                     position_type: PositionType::Absolute,
                                     left: Val::Px(0.0),
                                     top: Val::Px(0.0),
-                                    width: Val::Percent(100.0),
-                                    height: Val::Percent(100.0),
+                                    right: Val::Px(-2.0 * RESOURCE_PILL_BORDER_PX),
+                                    bottom: Val::Px(-2.0 * RESOURCE_PILL_BORDER_PX),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ));
                         }
                         spawn_resource_readouts(bar, icons, ResMpText, ResMunText, ResFuelText, ResPopText);
@@ -2739,7 +2743,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         },
                         // The retail portrait frame below is opaque steel.
                         BackgroundColor(Color::NONE),
-                        BorderColor(Color::NONE),
+                        BorderColor::all(Color::NONE),
                         HudPart::Portrait,
                     ))
                     .with_children(|pbox| {
@@ -2757,7 +2761,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     height: Val::Percent(100.0),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ));
                         }
                         // Portrait image + overlaid 3 Vet stars at bottom
@@ -2815,7 +2819,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                             ..default()
                                         },
                                         BackgroundColor(Color::NONE),
-                                        BorderColor(Color::NONE),
+                                        BorderColor::all(Color::NONE),
                                         GuiAction::HoverVetStars,
                                     ))
                                     .with_children(|stars| {
@@ -2856,7 +2860,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                             ..default()
                                         },
                                         BackgroundColor(Color::NONE),
-                                        BorderColor(Color::NONE),
+                                        BorderColor::all(Color::NONE),
                                         GuiAction::HoverKillCount,
                                     ))
                                     .with_children(|kb| {
@@ -2867,31 +2871,32 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                 justify_content: JustifyContent::Center,
                                                 align_items: AlignItems::Center,
                                                 border: UiRect::all(Val::Px(1.0)),
+                                                border_radius: BorderRadius::MAX,
                                                 ..default()
                                             },
-                                            BorderRadius::MAX,
                                             BackgroundColor(Color::srgba(0.06, 0.06, 0.05, 0.92)),
-                                            BorderColor(Color::srgba(0.80, 0.66, 0.30, 0.90)),
-                                            PickingBehavior::IGNORE,
+                                            BorderColor::all(Color::srgba(0.80, 0.66, 0.30, 0.90)),
+                                            Pickable::IGNORE,
                                             KillCounterCircle,
                                         ));
                                         if let Some(kc) = icons.get("TaskbarBridge_KC") {
-                                            circle.insert(ImageNode::new(kc));
+                                            // The picture has its own rim.
+                                            circle.insert((ImageNode::new(kc), BorderColor::all(Color::NONE)));
                                         }
                                         circle.with_child((
                                             Text::new(kill_count_label(0)),
                                             TextFont {
-                                                font_size: PORTRAIT_KILL_COUNTER_FONT,
+                                                font_size: FontSize::Px(PORTRAIT_KILL_COUNTER_FONT),
                                                 ..default()
                                             },
                                             TextColor(Color::WHITE),
-                                            TextLayout::new_with_justify(JustifyText::Center),
+                                            TextLayout::justify(Justify::Center),
                                             kill_counter_text_node(
                                                 KILL_COUNTER_CIRCLE_PX,
                                                 KILL_COUNTER_CIRCLE_PX,
                                                 PORTRAIT_KILL_COUNTER_FONT,
                                             ),
-                                            PickingBehavior::IGNORE,
+                                            Pickable::IGNORE,
                                             PortraitKillCountText,
                                         ));
                                     });
@@ -2908,7 +2913,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 ..default()
                             },
                             BackgroundColor(Color::srgba(0.04, 0.05, 0.06, 1.0)),
-                            BorderColor(Color::srgba(0.45, 0.50, 0.56, 0.85)),
+                            BorderColor::all(Color::srgba(0.45, 0.50, 0.56, 0.85)),
                         ))
                         .with_child((
                             Node {
@@ -2933,7 +2938,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 ..default()
                             },
                             BackgroundColor(Color::srgba(0.07, 0.05, 0.02, 1.0)),
-                            BorderColor(Color::srgba(0.62, 0.48, 0.18, 0.85)),
+                            BorderColor::all(Color::srgba(0.62, 0.48, 0.18, 0.85)),
                             SelectedVetXpBarFrame,
                         ))
                         .with_children(|vbar| {
@@ -2944,17 +2949,17 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     ..default()
                                 },
                                 BackgroundColor(VET_XP_BAR_GOLD),
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 SelectedVetXpBarFill,
                             ));
                             vbar.spawn((
                                 Text::new(""),
                                 TextFont {
-                                    font_size: 9.0,
+                                    font_size: FontSize::Px(9.0),
                                     ..default()
                                 },
                                 TextColor(Color::srgb(1.0, 0.97, 0.88)),
-                                TextLayout::new_with_justify(JustifyText::Center),
+                                TextLayout::justify(Justify::Center),
                                 Node {
                                     position_type: PositionType::Absolute,
                                     left: Val::Px(0.0),
@@ -2962,7 +2967,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     top: Val::Px(-1.0),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 SelectedVetXpBarLabel,
                             ));
                         });
@@ -2998,7 +3003,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     height: Val::Px(116.0),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 HudPart::Watermark,
                             ));
                         }
@@ -3032,7 +3037,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         head.spawn((
                                             Text::new(hq_default_card_lines(player_faction).0),
                                             TextFont {
-                                                font_size: 17.0,
+                                                font_size: FontSize::Px(17.0),
                                                 ..default()
                                             },
                                             TextColor(HUD_GOLD),
@@ -3053,10 +3058,10 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         .with_child((
                                             Text::new(faction_commander_title(player_faction)),
                                             TextFont {
-                                                font_size: 12.0,
+                                                font_size: FontSize::Px(12.0),
                                                 ..default()
                                             },
-                                            TextLayout::new_with_no_wrap(),
+                                            TextLayout::no_wrap(),
                                             TextColor(Color::srgb(0.36, 0.72, 1.0)),
                                             SelectedFactionHeaderText,
                                         ));
@@ -3095,7 +3100,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                 BackgroundColor(Color::srgba(
                                                     0.08, 0.10, 0.13, 0.94,
                                                 )),
-                                                BorderColor(Color::srgba(0.84, 0.68, 0.24, 0.90)),
+                                                BorderColor::all(Color::srgba(0.84, 0.68, 0.24, 0.90)),
                                                 SelectedUpgradeEmblemSlot(slot),
                                             ))
                                             .with_children(|chip| {
@@ -3106,17 +3111,17 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                         height: Val::Px(18.0),
                                                         ..default()
                                                     },
-                                                    PickingBehavior::IGNORE,
+                                                    Pickable::IGNORE,
                                                     SelectedUpgradeEmblemIcon(slot),
                                                 ));
                                                 chip.spawn((
                                                     Text::new(""),
                                                     TextFont {
-                                                        font_size: 10.5,
+                                                        font_size: FontSize::Px(10.5),
                                                         ..default()
                                                     },
                                                     TextColor(HUD_GOLD_BRIGHT),
-                                                    PickingBehavior::IGNORE,
+                                                    Pickable::IGNORE,
                                                     SelectedUpgradeEmblemTag(slot),
                                                 ));
                                             });
@@ -3137,7 +3142,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                             ..default()
                                         },
                                         BackgroundColor(Color::srgba(0.07, 0.08, 0.10, 0.95)),
-                                        BorderColor(Color::srgba(0.92, 0.70, 0.18, 0.92)),
+                                        BorderColor::all(Color::srgba(0.92, 0.70, 0.18, 0.92)),
                                         SelectedUpgradeProgressRow,
                                     ))
                                     .with_children(|prow| {
@@ -3151,17 +3156,17 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                 ..default()
                                             },
                                             BackgroundColor(Color::srgba(0.86, 0.60, 0.12, 0.52)),
-                                            PickingBehavior::IGNORE,
+                                            Pickable::IGNORE,
                                             SelectedUpgradeProgressFill,
                                         ));
                                         prow.spawn((
                                             Text::new(""),
                                             TextFont {
-                                                font_size: 11.0,
+                                                font_size: FontSize::Px(11.0),
                                                 ..default()
                                             },
                                             TextColor(HUD_GOLD_BRIGHT),
-                                            PickingBehavior::IGNORE,
+                                            Pickable::IGNORE,
                                             SelectedUpgradeProgressText,
                                         ));
                                     });
@@ -3170,7 +3175,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(hq_default_card_lines(player_faction).1),
                                     TextFont {
-                                        font_size: 11.5,
+                                        font_size: FontSize::Px(11.5),
                                         ..default()
                                     },
                                     TextColor(Color::srgb(0.84, 0.87, 0.90)),
@@ -3180,7 +3185,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: 11.5,
+                                        font_size: FontSize::Px(11.5),
                                         ..default()
                                     },
                                     TextColor(HUD_GOLD_BRIGHT),
@@ -3220,7 +3225,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                 BackgroundColor(Color::srgba(
                                                     0.06, 0.08, 0.11, 0.96,
                                                 )),
-                                                BorderColor(Color::srgba(0.76, 0.66, 0.28, 0.92)),
+                                                BorderColor::all(Color::srgba(0.76, 0.66, 0.28, 0.92)),
                                                 GuiAction::CancelQueued(0),
                                             ))
                                             .with_children(|bar| {
@@ -3231,7 +3236,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                         height: Val::Px(20.0),
                                                         ..default()
                                                     },
-                                                    PickingBehavior::IGNORE,
+                                                    Pickable::IGNORE,
                                                     ActiveTrainingBarIcon,
                                                 ));
                                                 bar.spawn((
@@ -3246,10 +3251,10 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                     BackgroundColor(Color::srgba(
                                                         0.03, 0.04, 0.05, 0.96,
                                                     )),
-                                                    BorderColor(Color::srgba(
+                                                    BorderColor::all(Color::srgba(
                                                         0.45, 0.48, 0.54, 0.85,
                                                     )),
-                                                    PickingBehavior::IGNORE,
+                                                    Pickable::IGNORE,
                                                 ))
                                                 .with_children(|track| {
                                                     track.spawn((
@@ -3264,28 +3269,28 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                         BackgroundColor(Color::srgba(
                                                             0.78, 0.64, 0.14, 0.85,
                                                         )),
-                                                        PickingBehavior::IGNORE,
+                                                        Pickable::IGNORE,
                                                         ActiveTrainingBarFill,
                                                     ));
                                                     track.spawn((
                                                         Text::new(""),
                                                         TextFont {
-                                                            font_size: 10.5,
+                                                            font_size: FontSize::Px(10.5),
                                                             ..default()
                                                         },
                                                         TextColor(Color::WHITE),
-                                                        PickingBehavior::IGNORE,
+                                                        Pickable::IGNORE,
                                                         ActiveTrainingBarText,
                                                     ));
                                                 });
                                                 bar.spawn((
                                                     Text::new(HUD_CANCEL_MARK),
                                                     TextFont {
-                                                        font_size: 13.0,
+                                                        font_size: FontSize::Px(13.0),
                                                         ..default()
                                                     },
                                                     TextColor(HUD_CRIMSON),
-                                                    PickingBehavior::IGNORE,
+                                                    Pickable::IGNORE,
                                                 ));
                                             });
                                         // Clickable queue icons for all queued items (`0..queue.len()`).
@@ -3312,7 +3317,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                         BackgroundColor(Color::srgba(
                                                             0.09, 0.11, 0.14, 0.96,
                                                         )),
-                                                        BorderColor(Color::srgba(
+                                                        BorderColor::all(Color::srgba(
                                                             0.48, 0.54, 0.60, 0.88,
                                                         )),
                                                         Chrome::Tile,
@@ -3326,7 +3331,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                                 height: Val::Px(20.0),
                                                                 ..default()
                                                             },
-                                                            PickingBehavior::IGNORE,
+                                                            Pickable::IGNORE,
                                                             ProductionQueueSlotIcon(slot),
                                                         ));
                                                         qb.spawn((
@@ -3340,7 +3345,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                                 ..default()
                                                             },
                                                             BackgroundColor(HUD_GOLD_BRIGHT),
-                                                            PickingBehavior::IGNORE,
+                                                            Pickable::IGNORE,
                                                             ProductionQueueSlotFill(slot),
                                                         ));
                                                     });
@@ -3351,7 +3356,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: 9.0,
+                                        font_size: FontSize::Px(9.0),
                                         ..default()
                                     },
                                     TextColor(Color::srgb(0.62, 0.88, 0.98)),
@@ -3365,7 +3370,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: 10.5,
+                                        font_size: FontSize::Px(10.5),
                                         ..default()
                                     },
                                     TextColor(HUD_GREEN),
@@ -3554,7 +3559,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     height: Val::Percent(100.0),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ));
                         }
                         q.spawn((
@@ -3594,7 +3599,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     height: Val::Percent(100.0),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ));
                         }
                     });
@@ -3631,6 +3636,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             }),
             Chrome::Plate(Plate::Panel),
             HudPart::CommandCard,
+            ZIndex(COMMAND_CARD_LAYER),
             FactionHudRoot,
         ))
         .with_children(|card| {
@@ -3650,7 +3656,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         ..default()
                     },
                     BackgroundColor(TASKBAR_STEEL),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
                 card.spawn((
                     ImageNode::new(cc_bg),
@@ -3662,7 +3668,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         height: Val::Percent(100.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             // Retail `CommandCardFrames` grid art at its `_CommandCard` spot (31, 53), so
@@ -3686,7 +3692,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         height: Val::Px(retail_card_gfx::FRAMES_ART_H * FIXED_CARD_SCALE),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             // Twelve recessed empty cells, always drawn under whatever the panel shows.
@@ -3736,7 +3742,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             ..default()
                         },
                         BackgroundColor(Color::NONE),
-                        BorderColor(Color::NONE),
+                        BorderColor::all(Color::NONE),
                         BuildingTabButton,
                         act,
                     ))
@@ -3756,7 +3762,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     height: Val::Percent(100.0),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 state,
                             ));
                         }
@@ -3766,7 +3772,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         btn.spawn((
                             Text::new(""),
                             TextFont {
-                                font_size: 11.0,
+                                font_size: FontSize::Px(11.0),
                                 ..default()
                             },
                             TextColor(HUD_GOLD),
@@ -3776,7 +3782,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         btn.spawn((
                             Text::new(caption),
                             TextFont {
-                                font_size: 9.5,
+                                font_size: FontSize::Px(9.5),
                                 ..default()
                             },
                             TextColor(Color::srgb(0.86, 0.84, 0.74)),
@@ -4471,7 +4477,7 @@ pub fn sync_hud_faction_rebuild(
         return;
     }
     for ent in &roots {
-        commands.entity(ent).despawn_recursive();
+        commands.entity(ent).despawn();
     }
     spawn_coh2_bottom_and_commander_hud(&mut commands, &icons, live_faction);
     if layout == HudLayout::Compact {
@@ -4482,7 +4488,7 @@ pub fn sync_hud_faction_rebuild(
 
 /// Manpower, munitions, fuel and population, each beside its retail icon.
 pub(crate) fn spawn_resource_readouts(
-    bar: &mut ChildBuilder,
+    bar: &mut ChildSpawnerCommands,
     icons: &UiIconBank,
     manpower: impl Component,
     munitions: impl Component,
@@ -4497,7 +4503,7 @@ pub(crate) fn spawn_resource_readouts(
 }
 
 fn spawn_inline_resource<M: Component>(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     icon: Option<Handle<Image>>,
     initial: &str,
     color: Color,
@@ -4524,7 +4530,7 @@ fn spawn_inline_resource<M: Component>(
             row.spawn((
                 Text::new(initial),
                 TextFont {
-                    font_size: 13.0,
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(color),
@@ -4622,7 +4628,7 @@ pub(crate) fn tile_caption_color(color: Color) -> Color {
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_coh2_grid_tile_inner(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     icon: Option<Handle<Image>>,
     cost_badge: &str,
     action: GuiAction,
@@ -4643,7 +4649,7 @@ fn spawn_coh2_grid_tile_inner(
                 ..default()
             },
             BackgroundColor(Color::srgba(0.09, 0.11, 0.14, 0.96)),
-            BorderColor(Color::srgba(0.48, 0.54, 0.60, 0.88)),
+            BorderColor::all(Color::srgba(0.48, 0.54, 0.60, 0.88)),
             switch_glow(false, 0.0),
             Chrome::Tile,
             action,
@@ -4658,7 +4664,7 @@ fn spawn_coh2_grid_tile_inner(
                         height: Val::Px(size),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             if let Some(h) = icon {
@@ -4692,19 +4698,19 @@ fn spawn_coh2_grid_tile_inner(
                     } else {
                         Color::srgba(0.02, 0.03, 0.05, 0.74)
                     }),
-                    BorderColor(if reinforce {
+                    BorderColor::all(if reinforce {
                         Color::srgba(0.45, 0.88, 1.0, 0.95)
                     } else {
                         Color::srgba(0.96, 0.76, 0.24, 0.95)
                     }),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     TileCooldownOverlay(action),
                 ));
                 // Centered bold status label (`42s`, `AIM`, `FIRE`, `12s`, `45% (+2)`).
                 btn.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: if reinforce { 10.0 } else { 13.0 },
+                        font_size: FontSize::Px(if reinforce { 10.0 } else { 13.0 }),
                         ..default()
                     },
                     TextColor(HUD_GOLD_BRIGHT),
@@ -4712,7 +4718,7 @@ fn spawn_coh2_grid_tile_inner(
                         position_type: PositionType::Absolute,
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     TileCooldownText(action),
                 ));
             }
@@ -4730,7 +4736,7 @@ fn spawn_coh2_grid_tile_inner(
                         ..default()
                     },
                     Visibility::Hidden,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     TileLockBadge(action),
                 ));
             }
@@ -4748,7 +4754,7 @@ fn spawn_coh2_grid_tile_inner(
                         ..default()
                     },
                     Visibility::Hidden,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     TileDoneBadge(action),
                 ));
             }
@@ -4772,7 +4778,7 @@ fn spawn_coh2_grid_tile_inner(
                         display: Display::None,
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     CommandSlotHighlight,
                 ));
             }
@@ -4781,7 +4787,7 @@ fn spawn_coh2_grid_tile_inner(
                 // `sync_tile_keys` writes the key of the place the tile is put on.
                 Text::new(if action == GuiAction::CloseBuildSubmenu { BUILD_MENU_BACK_HOTKEY } else { "" }),
                 TextFont {
-                    font_size: 11.0,
+                    font_size: FontSize::Px(11.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
@@ -4791,7 +4797,7 @@ fn spawn_coh2_grid_tile_inner(
                     left: Val::Px(4.0),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 TileHotkeyText(action),
                 TileRetailLetter(None),
                 tile_keys::TileKey::default(),
@@ -4800,7 +4806,7 @@ fn spawn_coh2_grid_tile_inner(
             btn.spawn((
                 Text::new(cost_badge),
                 TextFont {
-                    font_size: 10.0,
+                    font_size: FontSize::Px(10.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD_BRIGHT),
@@ -4813,7 +4819,7 @@ fn spawn_coh2_grid_tile_inner(
                 // The outline grows the backing past the letters; empty text draws neither.
                 BackgroundColor(TILE_CAPTION_BACKING),
                 Outline::new(Val::Px(1.5), Val::ZERO, TILE_CAPTION_BACKING),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 TileCostText(action),
             ));
         });
@@ -5752,7 +5758,7 @@ fn portrait_star_row_px(slots: u8) -> f32 {
 /// The row of retail five-pointed veterancy stars above a roster card: five slots (OKW
 /// squads reach Vet 5), each a `TaskbarBridge_Veterancy_Star_24x24` image hidden until the
 /// squad reaches it. The row keeps its height when no star shows, so every card lines up.
-fn spawn_roster_vet_stars(parent: &mut ChildBuilder, icons: &UiIconBank, squad_id: SquadId) {
+fn spawn_roster_vet_stars(parent: &mut ChildSpawnerCommands, icons: &UiIconBank, squad_id: SquadId) {
     let star = icons.get(VET_STAR_ICON);
     let (star_px, gap_px) = roster_star_layout(0);
     parent
@@ -5764,7 +5770,7 @@ fn spawn_roster_vet_stars(parent: &mut ChildBuilder, icons: &UiIconBank, squad_i
                 height: Val::Px(12.0),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             RosterVetText,
         ))
         .with_children(|row| {
@@ -5787,7 +5793,7 @@ fn spawn_roster_vet_stars(parent: &mut ChildBuilder, icons: &UiIconBank, squad_i
                         display: Display::None,
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     RosterVetStar { squad_id, index },
                 ));
             }
@@ -5802,26 +5808,27 @@ fn spawn_roster_vet_stars(parent: &mut ChildBuilder, icons: &UiIconBank, squad_i
                     align_items: AlignItems::Center,
                     flex_shrink: 0.0,
                     border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::MAX,
                     ..default()
                 },
-                BorderRadius::MAX,
                 BackgroundColor(Color::srgba(0.06, 0.06, 0.05, 0.92)),
-                BorderColor(Color::srgba(0.80, 0.66, 0.30, 0.90)),
-                PickingBehavior::IGNORE,
+                BorderColor::all(Color::srgba(0.80, 0.66, 0.30, 0.90)),
+                Pickable::IGNORE,
             ));
             if let Some(kc) = icons.get("TaskbarBridge_KC") {
-                circle.insert(ImageNode::new(kc));
+                // The picture has its own rim.
+                circle.insert((ImageNode::new(kc), BorderColor::all(Color::NONE)));
             }
             circle.with_child((
                 Text::new(kill_count_label(0)),
                 TextFont {
-                    font_size: ROSTER_KILL_COUNTER_FONT,
+                    font_size: FontSize::Px(ROSTER_KILL_COUNTER_FONT),
                     ..default()
                 },
                 TextColor(Color::WHITE),
-                TextLayout::new_with_justify(JustifyText::Center),
+                TextLayout::justify(Justify::Center),
                 kill_counter_text_node(kc_px, kc_px, ROSTER_KILL_COUNTER_FONT),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 RosterKillCount { squad_id },
             ));
         });
@@ -5985,7 +5992,7 @@ pub const INLINE_QUEUE_TILE_H_PX: f32 = ROSTER_CARD_H_PX;
 /// BUG-224: one queued / training squad tile in the top-right row: a dark shield with a
 /// dashed gold edge, the unit icon, the seconds left (or the queue place), and a progress
 /// bar along the bottom. A left or right click cancels it (100% refund).
-fn spawn_inline_queue_tile(strip: &mut ChildBuilder<'_>, slot: usize) {
+fn spawn_inline_queue_tile(strip: &mut ChildSpawnerCommands<'_>, slot: usize) {
     strip
         .spawn((
             Button,
@@ -6002,18 +6009,18 @@ fn spawn_inline_queue_tile(strip: &mut ChildBuilder<'_>, slot: usize) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.06, 0.08, 0.11, 0.82)),
-            BorderColor(Color::srgba(0.86, 0.72, 0.30, 0.90)),
+            BorderColor::all(Color::srgba(0.86, 0.72, 0.30, 0.90)),
             GuiAction::CancelGlobalTraining(slot),
         ))
         .with_children(|tile| {
             tile.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 10.0,
+                    font_size: FontSize::Px(10.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 GlobalTrainingSlotText(slot),
             ));
             tile.spawn((
@@ -6026,7 +6033,7 @@ fn spawn_inline_queue_tile(strip: &mut ChildBuilder<'_>, slot: usize) {
                     height: Val::Px(30.0),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 GlobalTrainingSlotIcon(slot),
             ));
             tile.spawn((
@@ -6037,8 +6044,8 @@ fn spawn_inline_queue_tile(strip: &mut ChildBuilder<'_>, slot: usize) {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.03, 0.04, 0.05, 0.95)),
-                BorderColor(Color::srgba(0.45, 0.48, 0.52, 0.78)),
-                PickingBehavior::IGNORE,
+                BorderColor::all(Color::srgba(0.45, 0.48, 0.52, 0.78)),
+                Pickable::IGNORE,
             ))
             .with_child((
                 Node {
@@ -6047,14 +6054,14 @@ fn spawn_inline_queue_tile(strip: &mut ChildBuilder<'_>, slot: usize) {
                     ..default()
                 },
                 BackgroundColor(HUD_GOLD_BRIGHT),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 GlobalTrainingSlotFill(slot),
             ));
             // Cancel mark in the top-right corner.
             tile.spawn((
                 Text::new(HUD_CANCEL_MARK),
                 TextFont {
-                    font_size: 10.0,
+                    font_size: FontSize::Px(10.0),
                     ..default()
                 },
                 TextColor(HUD_CRIMSON),
@@ -6064,7 +6071,7 @@ fn spawn_inline_queue_tile(strip: &mut ChildBuilder<'_>, slot: usize) {
                     right: Val::Px(2.0),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
@@ -6142,7 +6149,7 @@ pub fn sync_top_right_roster(
         ),
     >,
 ) {
-    let (Ok(inf_row), Ok(veh_row)) = (inf_row_q.get_single(), veh_row_q.get_single()) else {
+    let (Ok(inf_row), Ok(veh_row)) = (inf_row_q.single(), veh_row_q.single()) else {
         return;
     };
     let local_pid = sim.local_player_id;
@@ -6156,7 +6163,7 @@ pub fn sync_top_right_roster(
         if live_ids.contains(&entry.squad_id) {
             present.insert(entry.squad_id);
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
 
@@ -6189,7 +6196,7 @@ pub fn sync_top_right_roster(
                         ..default()
                     },
                     BackgroundColor(Color::NONE),
-                    BorderColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
                     RosterEntryUi { squad_id: sq.id },
                     GuiAction::SelectSquad(sq.id),
                 ))
@@ -6219,7 +6226,7 @@ pub fn sync_top_right_roster(
                                     height: Val::Px(ROSTER_SHIELD_PX.1),
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ));
                         }
                         // Top health strip across the shield
@@ -6247,7 +6254,7 @@ pub fn sync_top_right_roster(
                         sh.spawn((
                             Text::new(format!("{}", sq.models)),
                             TextFont {
-                                font_size: 10.5,
+                                font_size: FontSize::Px(10.5),
                                 ..default()
                             },
                             TextColor(Color::WHITE),
@@ -6286,7 +6293,7 @@ pub fn sync_top_right_roster(
                                 display: Display::None,
                                 ..default()
                             },
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                             RosterCoverBadge { squad_id: sq.id },
                         ))
                         .with_children(|badge| accessibility::spawn_cover_mark(badge, sq.id));
@@ -6303,7 +6310,7 @@ pub fn sync_top_right_roster(
                                     display: Display::None,
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 RosterCriticalBadge { squad_id: sq.id },
                             ));
                         }
@@ -6323,7 +6330,7 @@ pub fn sync_top_right_roster(
                                     display: Display::None,
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 RosterWarningBadge { squad_id: sq.id },
                             ));
                         }
@@ -6349,8 +6356,8 @@ pub fn sync_top_right_roster(
                                         ..default()
                                     },
                                     BackgroundColor(Color::srgba(0.06, 0.08, 0.10, 0.94)),
-                                    BorderColor(Color::srgb(0.88, 0.72, 0.26)),
-                                    PickingBehavior::IGNORE,
+                                    BorderColor::all(Color::srgb(0.88, 0.72, 0.26)),
+                                    Pickable::IGNORE,
                                     RosterUpgradeSlot {
                                         squad_id: sq.id,
                                         slot,
@@ -6364,7 +6371,7 @@ pub fn sync_top_right_roster(
                                             height: Val::Px(14.0),
                                             ..default()
                                         },
-                                        PickingBehavior::IGNORE,
+                                        Pickable::IGNORE,
                                         RosterUpgradeIcon {
                                             squad_id: sq.id,
                                             slot,
@@ -6373,7 +6380,7 @@ pub fn sync_top_right_roster(
                                     ubox.spawn((
                                         Text::new(""),
                                         TextFont {
-                                            font_size: 8.5,
+                                            font_size: FontSize::Px(8.5),
                                             ..default()
                                         },
                                         TextColor(HUD_GOLD_BRIGHT),
@@ -6381,7 +6388,7 @@ pub fn sync_top_right_roster(
                                             display: Display::None,
                                             ..default()
                                         },
-                                        PickingBehavior::IGNORE,
+                                        Pickable::IGNORE,
                                         RosterUpgradeTag {
                                             squad_id: sq.id,
                                             slot,
@@ -6402,12 +6409,12 @@ pub fn sync_top_right_roster(
                                 align_items: AlignItems::Center,
                                 border: UiRect::all(Val::Px(1.0)),
                                 display: Display::None,
+                                border_radius: BorderRadius::all(Val::Percent(50.0)),
                                 ..default()
                             },
                             BackgroundColor(Color::srgba(0.08, 0.09, 0.11, 0.95)),
-                            BorderColor(Color::srgb(0.96, 0.68, 0.18)),
-                            BorderRadius::all(Val::Percent(50.0)),
-                            PickingBehavior::IGNORE,
+                            BorderColor::all(Color::srgb(0.96, 0.68, 0.18)),
+                            Pickable::IGNORE,
                             RosterStatusBadge { squad_id: sq.id },
                         ))
                         .with_children(|pill| {
@@ -6421,17 +6428,17 @@ pub fn sync_top_right_roster(
                                     display: Display::None,
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 RosterStatusIcon { squad_id: sq.id },
                             ));
                             pill.spawn((
                                 Text::new(""),
                                 TextFont {
-                                    font_size: 10.5,
+                                    font_size: FontSize::Px(10.5),
                                     ..default()
                                 },
                                 TextColor(Color::WHITE),
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 RosterStatusText { squad_id: sq.id },
                             ));
                         });
@@ -6642,10 +6649,10 @@ pub fn sync_top_right_roster(
         let installed = sq.installed_upgrades();
         if let Some(_up) = installed.get(slot_ui.slot) {
             set_neq!(node.display, Display::Flex);
-            set_neq!(*border, BorderColor(Color::srgb(0.88, 0.72, 0.26)));
+            set_neq!(*border, BorderColor::all(Color::srgb(0.88, 0.72, 0.26)));
         } else if slot_ui.slot == installed.len() && sq.pending_upgrade.is_some() {
             set_neq!(node.display, Display::Flex);
-            set_neq!(*border, BorderColor(Color::srgb(0.98, 0.56, 0.14)));
+            set_neq!(*border, BorderColor::all(Color::srgb(0.98, 0.56, 0.14)));
         } else {
             set_neq!(node.display, Display::None);
         }
@@ -6917,16 +6924,16 @@ pub fn update_resource_and_portrait_hud(
         .unwrap_or(&sim.world.players[0]);
     let [manpower, munitions, fuel, popcap] = resource_lines(&sim.world, local_pid);
 
-    if let Ok(mut t) = mp_q.get_single_mut() {
+    if let Ok(mut t) = mp_q.single_mut() {
         set_neq!(t.0, manpower);
     }
-    if let Ok(mut t) = mun_q.get_single_mut() {
+    if let Ok(mut t) = mun_q.single_mut() {
         set_neq!(t.0, munitions);
     }
-    if let Ok(mut t) = fuel_q.get_single_mut() {
+    if let Ok(mut t) = fuel_q.single_mut() {
         set_neq!(t.0, fuel);
     }
-    if let Ok(mut t) = pop_q.get_single_mut() {
+    if let Ok(mut t) = pop_q.single_mut() {
         set_neq!(t.0, popcap);
     }
 
@@ -6945,7 +6952,7 @@ pub fn update_resource_and_portrait_hud(
     };
 
     // Update Portrait Image (faction-aware across all 5 official CoH2 armies!)
-    if let Ok(mut pimg) = portrait_q.get_single_mut() {
+    if let Ok(mut pimg) = portrait_q.single_mut() {
         let sym = if let Some(ref sq) = first_sq {
             let sq_faction = sim
                 .world
@@ -7042,7 +7049,7 @@ pub fn update_resource_and_portrait_hud(
     }
 
     // Update Health Bar under Portrait
-    if let Ok((mut hp_node, mut hp_bg)) = sel_hp_q.get_single_mut() {
+    if let Ok((mut hp_node, mut hp_bg)) = sel_hp_q.single_mut() {
         let r = if let Some(ref sq) = first_sq {
             sq.hp_ratio()
         } else if let Some(ref d) = sel_def {
@@ -7058,7 +7065,7 @@ pub fn update_resource_and_portrait_hud(
 
     // Update Unit Info + Better Info Mod Live Combat & Veterancy Lines
     if let Some(ref sq) = first_sq {
-        if let Ok(mut t) = title_q.get_single_mut() {
+        if let Ok(mut t) = title_q.single_mut() {
             let title = if ctrl.selected.len() > 1 {
                 format!(
                     "{}  (+{} squads selected)",
@@ -7071,7 +7078,7 @@ pub fn update_resource_and_portrait_hud(
             set_neq!(t.0, title);
         }
         let ambulance = poz2_sim::is_ambulance(sq);
-        if let Ok(mut t) = desc_q.get_single_mut() {
+        if let Ok(mut t) = desc_q.single_mut() {
             if let Some(line) = crew_card_desc(sq) {
                 set_neq!(t.0, line);
             } else if ambulance {
@@ -7086,7 +7093,7 @@ pub fn update_resource_and_portrait_hud(
                 set_neq!(t.0, format!("Weapon: {}", sq.weapon.name));
             }
         }
-        if let Ok(mut t) = stats_q.get_single_mut() {
+        if let Ok(mut t) = stats_q.single_mut() {
             let mut stats = if ambulance {
                 ambulance_card_stats(sq.hp_ratio())
             } else {
@@ -7103,7 +7110,7 @@ pub fn update_resource_and_portrait_hud(
             }
             set_neq!(t.0, stats);
         }
-        if let Ok(mut t) = vet_txt_q.get_single_mut() {
+        if let Ok(mut t) = vet_txt_q.single_mut() {
             set_neq!(t.0, sq.better_info_vet_line());
         }
         if inspected.as_ref().is_some_and(|e| e.id == sq.id) {
@@ -7113,44 +7120,44 @@ pub fn update_resource_and_portrait_hud(
             } else {
                 enemy_inspect_card(&sim.world, sq)
             };
-            if let Ok(mut t) = title_q.get_single_mut() {
+            if let Ok(mut t) = title_q.single_mut() {
                 set_neq!(t.0, card.title);
             }
-            if let Ok(mut t) = desc_q.get_single_mut() {
+            if let Ok(mut t) = desc_q.single_mut() {
                 set_neq!(t.0, card.desc);
             }
-            if let Ok(mut t) = stats_q.get_single_mut() {
+            if let Ok(mut t) = stats_q.single_mut() {
                 set_neq!(t.0, card.stats);
             }
-            if let Ok(mut t) = vet_txt_q.get_single_mut() {
+            if let Ok(mut t) = vet_txt_q.single_mut() {
                 set_neq!(t.0, card.hint);
             }
         }
     } else if let Some(ref d) = sel_def {
         let (title, desc, stats, hint) = field_defense_info_lines_in(&sim.world, d);
-        if let Ok(mut t) = title_q.get_single_mut() {
+        if let Ok(mut t) = title_q.single_mut() {
             set_neq!(t.0, title);
         }
-        if let Ok(mut t) = desc_q.get_single_mut() {
+        if let Ok(mut t) = desc_q.single_mut() {
             set_neq!(t.0, desc);
         }
-        if let Ok(mut t) = stats_q.get_single_mut() {
+        if let Ok(mut t) = stats_q.single_mut() {
             set_neq!(t.0, stats);
         }
-        if let Ok(mut t) = vet_txt_q.get_single_mut() {
+        if let Ok(mut t) = vet_txt_q.single_mut() {
             set_neq!(t.0, hint);
         }
     } else if let Some(card) = world_card {
-        if let Ok(mut t) = title_q.get_single_mut() {
+        if let Ok(mut t) = title_q.single_mut() {
             set_neq!(t.0, card.title);
         }
-        if let Ok(mut t) = desc_q.get_single_mut() {
+        if let Ok(mut t) = desc_q.single_mut() {
             set_neq!(t.0, card.desc);
         }
-        if let Ok(mut t) = stats_q.get_single_mut() {
+        if let Ok(mut t) = stats_q.single_mut() {
             set_neq!(t.0, card.stats);
         }
-        if let Ok(mut t) = vet_txt_q.get_single_mut() {
+        if let Ok(mut t) = vet_txt_q.single_mut() {
             set_neq!(t.0, card.hint);
         }
     } else if let Some(building) = ctrl.selected_building.and_then(|id| {
@@ -7172,20 +7179,20 @@ pub fn update_resource_and_portrait_hud(
         } else {
             structure_progress_line(p0.faction, building.kind, state)
         };
-        if let Ok(mut t) = title_q.get_single_mut() {
+        if let Ok(mut t) = title_q.single_mut() {
             set_neq!(t.0, title);
         }
-        if let Ok(mut t) = desc_q.get_single_mut() {
+        if let Ok(mut t) = desc_q.single_mut() {
             set_neq!(t.0, if training {
                 String::new()
             } else {
                 building_roster_line(&sim.world, local_pid, p0.faction, building.kind)
             });
         }
-        if let Ok(mut t) = stats_q.get_single_mut() {
+        if let Ok(mut t) = stats_q.single_mut() {
             set_neq!(t.0, queue);
         }
-        if let Ok(mut t) = vet_txt_q.get_single_mut() {
+        if let Ok(mut t) = vet_txt_q.single_mut() {
             set_neq!(t.0, building_card_hint_in_world(&sim.world, building));
         }
     } else if production_focus_building(&sim.world, local_pid, &ctrl)
@@ -7193,30 +7200,30 @@ pub fn update_resource_and_portrait_hud(
     {
         // Default HQ card while the HQ is training: keep top compact so the active training bar
         // and cancelable queue slots sit prominently in view.
-        if let Ok(mut t) = title_q.get_single_mut() {
+        if let Ok(mut t) = title_q.single_mut() {
             set_neq!(t.0, building_title(p0.faction, BuildingKind::Hq));
         }
-        if let Ok(mut t) = desc_q.get_single_mut() {
+        if let Ok(mut t) = desc_q.single_mut() {
             set_neq!(t.0, String::new());
         }
-        if let Ok(mut t) = stats_q.get_single_mut() {
+        if let Ok(mut t) = stats_q.single_mut() {
             set_neq!(t.0, String::new());
         }
-        if let Ok(mut t) = vet_txt_q.get_single_mut() {
+        if let Ok(mut t) = vet_txt_q.single_mut() {
             set_neq!(t.0, "Click a queued unit to cancel it for a full refund.".to_string());
         }
     } else {
         let (title, desc, stats, hint) = hq_default_card_lines(p0.faction);
-        if let Ok(mut t) = title_q.get_single_mut() {
+        if let Ok(mut t) = title_q.single_mut() {
             set_neq!(t.0, title.to_string());
         }
-        if let Ok(mut t) = desc_q.get_single_mut() {
+        if let Ok(mut t) = desc_q.single_mut() {
             set_neq!(t.0, desc.to_string());
         }
-        if let Ok(mut t) = stats_q.get_single_mut() {
+        if let Ok(mut t) = stats_q.single_mut() {
             set_neq!(t.0, stats.to_string());
         }
-        if let Ok(mut t) = vet_txt_q.get_single_mut() {
+        if let Ok(mut t) = vet_txt_q.single_mut() {
             set_neq!(t.0, if local_hq_destroyed(&sim.world, local_pid) {
                 HQ_DESTROYED_LINE.to_string()
             } else {
@@ -7263,14 +7270,14 @@ fn sync_taskbar_construction_chrome(
                     building.owner == local_pid && building.hp > 0.0 && !building.is_complete()
                 })
             });
-    if let Ok(mut node) = chrome.queue_root.get_single_mut() {
+    if let Ok(mut node) = chrome.queue_root.single_mut() {
         set_neq!(node.display, if job.is_some() {
             Display::Flex
         } else {
             Display::None
         });
     }
-    if let Ok((mut fill, mut bg)) = chrome.queue_fill.get_single_mut() {
+    if let Ok((mut fill, mut bg)) = chrome.queue_fill.single_mut() {
         let progress = job.map(|b| b.build_progress.clamp(0.0, 1.0)).unwrap_or(0.0);
         set_neq!(fill.height, Val::Percent((progress * 100.0).max(6.0)));
         set_neq!(*bg, BackgroundColor(if progress >= 0.66 {
@@ -7283,7 +7290,7 @@ fn sync_taskbar_construction_chrome(
     }
     let bunker_selected = selected_field_defense(&sim.world, local_pid, ctrl)
         .is_some_and(|d| d.kind == FieldDefenseKind::Bunker && !sim.world.is_flak_emplacement(d.id));
-    if let Ok(mut node) = chrome.upgrade_root.get_single_mut() {
+    if let Ok(mut node) = chrome.upgrade_root.single_mut() {
         set_neq!(node.display, if bunker_selected {
             Display::Flex
         } else {
@@ -7603,7 +7610,7 @@ fn selection_reinforce_progress(
 
 /// Status row under the selected title: cover shield, suppression pill, weapon slots and
 /// vehicle criticals. Hidden until something applies.
-fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
+fn spawn_selected_status_row(parent: &mut ChildSpawnerCommands, icons: &UiIconBank) {
     parent
         .spawn((
             Node {
@@ -7628,7 +7635,7 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.05, 0.07, 0.06, 0.94)),
-                BorderColor(COVER_GREEN),
+                BorderColor::all(COVER_GREEN),
                 SelectedStatusWidget::CoverChip,
             ))
             .with_children(|chip| {
@@ -7643,17 +7650,17 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                         height: Val::Px(16.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     SelectedStatusWidget::CoverIcon,
                 ));
                 chip.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: 10.5,
+                        font_size: FontSize::Px(10.5),
                         ..default()
                     },
                     TextColor(COVER_GREEN),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     SelectedStatusWidget::CoverText,
                 ));
             });
@@ -7661,10 +7668,10 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                 Node {
                     padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
                     display: Display::None,
+                    border_radius: BorderRadius::all(Val::Px(7.0)),
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.98, 0.84, 0.10)),
-                BorderRadius::all(Val::Px(7.0)),
                 SelectedStatusWidget::SuppressionPill,
             ))
             .with_children(|pill| {
@@ -7677,24 +7684,24 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                         display: Display::None,
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     SelectedStatusWidget::SuppressionIcon,
                 ));
                 pill.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: 10.5,
+                        font_size: FontSize::Px(10.5),
                         ..default()
                     },
                     TextColor(Color::BLACK),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     SelectedStatusWidget::SuppressionText,
                 ));
             });
             row.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 10.5,
+                    font_size: FontSize::Px(10.5),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
@@ -7702,7 +7709,7 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                     display: Display::None,
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 SelectedStatusWidget::SlotsText,
             ));
             for (widget, w, h) in [
@@ -7721,14 +7728,14 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                         display: Display::None,
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     widget,
                 ));
             }
             row.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 10.5,
+                    font_size: FontSize::Px(10.5),
                     ..default()
                 },
                 TextColor(HUD_CRITICAL_ORANGE),
@@ -7736,14 +7743,14 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                     display: Display::None,
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 SelectedStatusWidget::CriticalsText,
             ));
         });
 }
 
 /// Cyan reinforcement progress bar under the title and upgrade bar (hidden when idle).
-fn spawn_reinforce_progress_row(parent: &mut ChildBuilder) {
+fn spawn_reinforce_progress_row(parent: &mut ChildSpawnerCommands) {
     parent
         .spawn((
             Node {
@@ -7757,7 +7764,7 @@ fn spawn_reinforce_progress_row(parent: &mut ChildBuilder) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.04, 0.07, 0.10, 0.95)),
-            BorderColor(Color::srgba(0.30, 0.78, 0.98, 0.92)),
+            BorderColor::all(Color::srgba(0.30, 0.78, 0.98, 0.92)),
             SelectedStatusWidget::ReinforceRow,
         ))
         .with_children(|prow| {
@@ -7771,17 +7778,17 @@ fn spawn_reinforce_progress_row(parent: &mut ChildBuilder) {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.16, 0.62, 0.92, 0.55)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 SelectedStatusWidget::ReinforceFill,
             ));
             prow.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 10.0,
+                    font_size: FontSize::Px(10.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.82, 0.95, 1.0)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 SelectedStatusWidget::ReinforceText,
             ));
         });
@@ -7897,7 +7904,7 @@ impl SelectedStatusWidgets<'_, '_> {
                 SelectedStatusWidget::CoverChip => {
                     set_neq!(node.display, show(view.cover.is_some()));
                     if let (Some(c), Some(mut b)) = (view.cover, border) {
-                        set_neq!(b.0, c.color);
+                        b.set_if_neq(BorderColor::all(c.color));
                     }
                 }
                 SelectedStatusWidget::CoverIcon => {
@@ -8072,7 +8079,7 @@ pub fn sync_selected_upgrade_emblems(
         .map(|p| p.faction)
         .unwrap_or(default_fac);
 
-    if let Ok(mut row) = emblems_row_q.get_single_mut() {
+    if let Ok(mut row) = emblems_row_q.single_mut() {
         set_neq!(row.display, if installed.is_empty() {
             Display::None
         } else {
@@ -8108,7 +8115,7 @@ pub fn sync_selected_upgrade_emblems(
 
     // How far an enemy's upgrade is stays their secret.
     let pending = first_sq.and_then(|s| crate::unit_banner::upgrade_shown(&sim, s));
-    if let Ok(mut row) = prog_row_q.get_single_mut() {
+    if let Ok(mut row) = prog_row_q.single_mut() {
         set_neq!(row.display, if pending.is_some() {
             Display::Flex
         } else {
@@ -8116,10 +8123,10 @@ pub fn sync_selected_upgrade_emblems(
         });
     }
     if let Some((up, pct, rem)) = pending {
-        if let Ok(mut fill) = prog_fill_q.get_single_mut() {
+        if let Ok(mut fill) = prog_fill_q.single_mut() {
             set_neq!(fill.width, Val::Percent((pct * 100.0).clamp(2.0, 100.0)));
         }
-        if let Ok(mut txt) = prog_txt_q.get_single_mut() {
+        if let Ok(mut txt) = prog_txt_q.single_mut() {
             set_neq!(txt.0, upgrade_install_label(pct * 100.0, rem, up.label()));
         }
     }
@@ -8229,16 +8236,16 @@ pub fn update_commander_hud(
     let picked = commander.is_some() || retail.is_some();
     let cp = p0.command_points;
 
-    if let Ok(mut t) = cp_num_q.get_single_mut() {
+    if let Ok(mut t) = cp_num_q.single_mut() {
         set_neq!(t.0, format!("{cp}"));
     }
-    if let Ok(mut fill) = cp_fill_q.get_single_mut() {
+    if let Ok(mut fill) = cp_fill_q.single_mut() {
         set_neq!(fill.width, Val::Percent(p0.cp_progress() * 100.0));
     }
-    if let Ok(mut n) = picker_row_q.get_single_mut() {
+    if let Ok(mut n) = picker_row_q.single_mut() {
         set_neq!(n.display, if picked { Display::None } else { Display::Flex });
     }
-    if let Ok(mut n) = ab_row_q.get_single_mut() {
+    if let Ok(mut n) = ab_row_q.single_mut() {
         set_neq!(n.display, if picked { Display::Flex } else { Display::None });
     }
     if !picked {
@@ -8372,7 +8379,7 @@ pub fn update_commander_hud(
                 .is_none()
         })
         .and_then(|action| build_better_info_tooltip(&sim.world, sim.local_player_id, &ctrl, action));
-    if let Ok((mut n, mut vis)) = tip_box_q.get_single_mut() {
+    if let Ok((mut n, mut vis)) = tip_box_q.single_mut() {
         if tip.is_some() {
             set_neq!(n.display, Display::Flex);
             set_neq!(*vis, Visibility::Visible);
@@ -8382,10 +8389,10 @@ pub fn update_commander_hud(
         }
     }
     if let Some((title, body)) = tip {
-        if let Ok(mut t) = tip_title_q.get_single_mut() {
+        if let Ok(mut t) = tip_title_q.single_mut() {
             set_neq!(t.0, title);
         }
-        if let Ok(mut t) = tip_body_q.get_single_mut() {
+        if let Ok(mut t) = tip_body_q.single_mut() {
             set_neq!(t.0, body);
         }
     }
@@ -12141,10 +12148,10 @@ fn spawn_commander_preview_card(commands: &mut Commands) {
         .spawn((
             commander_card_node(),
             BackgroundColor(COMMANDER_CARD_BG),
-            BorderColor(COMMANDER_CARD_EDGE),
+            BorderColor::all(COMMANDER_CARD_EDGE),
             ZIndex(COMMANDER_PREVIEW_Z),
             GlobalZIndex(COMMANDER_PREVIEW_Z),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             CommanderPreviewCard,
             Chrome::Plate(Plate::Tooltip),
             FactionHudRoot,
@@ -12179,16 +12186,16 @@ pub(crate) fn commander_card_node() -> Node {
 
 /// BUG-294: portrait and name, then five tiles: picture with its CP badge, name, price and
 /// cooldown, description. Nothing on it takes the pointer.
-pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: CommanderCardHost) {
+pub(crate) fn spawn_commander_card_body(card: &mut ChildSpawnerCommands<'_>, host: CommanderCardHost) {
     let text = |size: f32, color: Color, role: CommanderPreviewText| {
         (
             Text::new(""),
             TextFont {
-                font_size: size,
+                font_size: FontSize::Px(size),
                 ..default()
             },
             TextColor(color),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             role,
             host,
         )
@@ -12202,8 +12209,8 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
             border: UiRect::bottom(Val::Px(1.0)),
             ..default()
         },
-        BorderColor(COMMANDER_CARD_EDGE.with_alpha(0.35)),
-        PickingBehavior::IGNORE,
+        BorderColor::all(COMMANDER_CARD_EDGE.with_alpha(0.35)),
+        Pickable::IGNORE,
     ))
     .with_children(|head| {
         head.spawn((
@@ -12214,7 +12221,7 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
                 ..default()
             },
             PortraitCrop,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             CommanderPreviewPortrait,
             host,
         ));
@@ -12224,7 +12231,7 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
                 row_gap: Val::Px(3.0),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ))
         .with_children(|titles| {
             titles.spawn((text(21.0, HUD_GOLD_BRIGHT, CommanderPreviewText::Title), HudTitle));
@@ -12238,7 +12245,7 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
             align_items: AlignItems::FlexStart,
             ..default()
         },
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_children(|strip| {
         let inner = COMMANDER_PREVIEW_WIDTH_PX - 2.0 * COMMANDER_CARD_PAD - 3.0;
@@ -12252,7 +12259,7 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
                         row_gap: Val::Px(4.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ))
                 .with_children(|col| {
                     col.spawn((
@@ -12263,8 +12270,8 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.08, 0.10, 0.12, 0.96)),
-                        BorderColor(COMMANDER_CARD_STEEL),
-                        PickingBehavior::IGNORE,
+                        BorderColor::all(COMMANDER_CARD_STEEL),
+                        Pickable::IGNORE,
                     ))
                     .with_children(|frame| {
                         frame.spawn((
@@ -12274,7 +12281,7 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
                                 height: Val::Percent(100.0),
                                 ..default()
                             },
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                             CommanderPreviewIcon(i),
                             host,
                         ));
@@ -12288,7 +12295,7 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
                                     ..default()
                                 },
                                 BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.92)),
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ))
                             .with_child(text(11.5, HUD_GOLD_BRIGHT, CommanderPreviewText::Cp(i)));
                     });
@@ -12296,14 +12303,14 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildBuilder<'_>, host: Comma
                     let grey = Color::srgb(0.82, 0.84, 0.86);
                     col.spawn((
                         text(13.0, white, CommanderPreviewText::Name(i)),
-                        TextLayout::new_with_justify(JustifyText::Center),
+                        TextLayout::justify(Justify::Center),
                         HudTitle,
                     ));
                     for line in [
                         text(11.5, HUD_GOLD, CommanderPreviewText::Terms(i)),
                         text(11.5, grey, CommanderPreviewText::Blurb(i)),
                     ] {
-                        col.spawn((line, TextLayout::new_with_justify(JustifyText::Center)));
+                        col.spawn((line, TextLayout::justify(Justify::Center)));
                     }
                 });
         }
@@ -12369,7 +12376,7 @@ pub fn sync_commander_preview_card(
 ) {
     let preview = commander_preview_slot(modal.hovered_action)
         .and_then(|slot| commander_preview(&sim.world, sim.local_player_id, slot).map(|p| (slot, p)));
-    let Ok(mut card) = card_q.get_single_mut() else {
+    let Ok(mut card) = card_q.single_mut() else {
         return;
     };
     let Some((slot, preview)) = preview else {
@@ -13864,10 +13871,10 @@ fn title_with_key(title: &str, key: &str) -> String {
 /// landed on and the player's own bindings ([`tile_keys::sync_tile_keys`]).
 pub fn name_the_tile_key_in_its_tooltip(
     modal: Option<Res<CommanderModalState>>,
-    tiles: Query<(&TileHotkeyText, &Text, &Parent), Without<TooltipTitleText>>,
-    tabs: Query<(&Text, &Parent), (With<tile_keys::ActionKeyLabel>, Without<TooltipTitleText>)>,
+    tiles: Query<(&TileHotkeyText, &Text, &ChildOf), Without<TooltipTitleText>>,
+    tabs: Query<(&Text, &ChildOf), (With<tile_keys::ActionKeyLabel>, Without<TooltipTitleText>)>,
     buttons: Query<(&GuiAction, Option<&Interaction>)>,
-    nodes: Query<(&Node, Option<&Parent>)>,
+    nodes: Query<(&Node, Option<&ChildOf>)>,
     mut titles: Query<&mut Text, With<TooltipTitleText>>,
 ) {
     let Some(hovered) = modal.and_then(|m| m.hovered_action) else {
@@ -13879,23 +13886,23 @@ pub fn name_the_tile_key_in_its_tooltip(
                 return false;
             }
             let Some(parent) = parent else { break };
-            e = parent.get();
+            e = parent.parent();
         }
         true
     };
     // A building tab and the tile that raises the building share an action: the one under the
     // pointer is meant.
     let pointed = |e: Entity| buttons.get(e).is_ok_and(|(_, i)| i.is_some_and(|i| *i != Interaction::None));
-    let of_tabs = tabs.iter().filter(|(_, tab)| buttons.get(tab.get()).is_ok_and(|(action, _)| *action == hovered));
+    let of_tabs = tabs.iter().filter(|(_, tab)| buttons.get(tab.parent()).is_ok_and(|(action, _)| *action == hovered));
     let key = tiles
         .iter()
         .filter(|(tag, ..)| tag.0 == hovered)
         .map(|(_, text, tile)| (text, tile))
         .chain(of_tabs)
-        .filter(|(text, tile)| !text.0.is_empty() && laid_out(tile.get()))
-        .min_by_key(|(_, tile)| !pointed(tile.get()))
+        .filter(|(text, tile)| !text.0.is_empty() && laid_out(tile.parent()))
+        .min_by_key(|(_, tile)| !pointed(tile.parent()))
         .map(|(text, _)| text.0.clone());
-    if let (Some(key), Ok(mut title)) = (key, titles.get_single_mut())
+    if let (Some(key), Ok(mut title)) = (key, titles.single_mut())
         && !title.0.is_empty()
     {
         let named = title_with_key(&title.0, &key);
@@ -14662,13 +14669,8 @@ fn minesweeper_tile(stem: &str) -> Option<bool> {
 /// slowly, so the state reads from the corner of an eye.
 fn switch_glow(on: bool, secs: f32) -> BoxShadow {
     let breath = 0.5 + 0.5 * (secs * 2.6).sin();
-    BoxShadow {
-        color: if on { TOGGLE_ON_COLOR.with_alpha(0.45 + 0.45 * breath) } else { Color::NONE },
-        x_offset: Val::ZERO,
-        y_offset: Val::ZERO,
-        spread_radius: Val::Px(2.0),
-        blur_radius: Val::Px(7.0),
-    }
+    let color = if on { TOGGLE_ON_COLOR.with_alpha(0.45 + 0.45 * breath) } else { Color::NONE };
+    BoxShadow::new(color, Val::ZERO, Val::ZERO, Val::Px(2.0), Val::Px(7.0))
 }
 
 /// `ON` / `OFF` badge of a bridged field toggle tile ([`kit_field_toggle_state`]).
@@ -17143,7 +17145,7 @@ fn better_info_tooltip_body(
 /// so a stuck `Interaction::Hovered` cannot keep a tooltip on screen.
 fn pointer_over_hud_node(
     cursor: Option<Vec2>,
-    transform: &GlobalTransform,
+    transform: &UiGlobalTransform,
     node: &ComputedNode,
 ) -> bool {
     let Some(cursor) = cursor else {
@@ -17152,7 +17154,7 @@ fn pointer_over_hud_node(
     if node.is_empty() {
         return false;
     }
-    let rect = Rect::from_center_size(transform.translation().truncate(), node.size());
+    let rect = Rect::from_center_size(transform.translation, node.size());
     rect.contains(cursor)
 }
 
@@ -17167,7 +17169,7 @@ fn pointer_over_hud_node(
 fn hud_button_claims_pointer(
     interaction: Interaction,
     cursor: Option<Vec2>,
-    geom: Option<(&GlobalTransform, &ComputedNode)>,
+    geom: Option<(&UiGlobalTransform, &ComputedNode)>,
 ) -> bool {
     if interaction == Interaction::None {
         return false;
@@ -17188,8 +17190,9 @@ pub struct CardClickInput<'w, 's> {
     chat: Option<Res<'w, crate::chat_ping::ChatState>>,
     lobby: Option<Res<'w, crate::lobby::LobbyState>>,
     windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
-    node_geom: Query<'w, 's, (&'static GlobalTransform, &'static ComputedNode)>,
-    tile_keys: Query<'w, 's, (&'static tile_keys::TileKey, &'static Parent)>,
+    node_geom: Query<'w, 's, (&'static UiGlobalTransform, &'static ComputedNode)>,
+    node_ranks: Query<'w, 's, &'static bevy::ui::ComputedStackIndex>,
+    tile_keys: Query<'w, 's, (&'static tile_keys::TileKey, &'static ChildOf)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -17197,7 +17200,7 @@ pub fn handle_command_gui_clicks(
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
     mut modal: ResMut<CommanderModalState>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     mut cam_q: Query<&mut RtsCamera>,
     mut interaction_q: Query<
         (
@@ -17231,6 +17234,7 @@ pub fn handle_command_gui_clicks(
         lobby,
         windows,
         node_geom,
+        node_ranks,
         tile_keys,
     } = input;
     // While a replay plays the card still inspects squads and events, but sends no orders.
@@ -17239,7 +17243,7 @@ pub fn handle_command_gui_clicks(
         *pending_target = None;
     }
     let physical_cursor = windows
-        .get_single()
+        .single()
         .ok()
         .and_then(|window| window.physical_cursor_position());
     let mut ui_hovered = false;
@@ -17263,7 +17267,7 @@ pub fn handle_command_gui_clicks(
         let pressed = tile_keys
             .iter()
             .filter(|(key, _)| key.0.as_ref().is_some_and(|chord| chord.just_pressed(keys)))
-            .map(|(_, parent)| parent.get());
+            .map(|(_, parent)| parent.parent());
         grid_tiles.extend(pressed.filter(|tile| node_geom.get(*tile).is_ok_and(|(_, node)| !node.is_empty())));
     }
     grid_tiles.sort_unstable();
@@ -17409,7 +17413,7 @@ pub fn handle_command_gui_clicks(
         if matches!(*interaction, Interaction::Hovered | Interaction::Pressed)
             && let Ok((transform, computed)) = node_geom.get(entity)
                 && pointer_over_hud_node(physical_cursor, transform, computed) {
-                    let rank = computed.stack_index();
+                    let rank = node_ranks.get(entity).map_or(0, |rank| rank.0);
                     if hovered_action.is_none() || rank >= tooltip_rank {
                         tooltip_rank = rank;
                         hovered_action = Some(action);
@@ -17430,7 +17434,7 @@ pub fn handle_command_gui_clicks(
                     if !cancel.is_empty() {
                         cancel_sent = true;
                         ctrl.human_playing_team0 = true;
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         sim.issue_player_commands(&cancel);
                     }
                 }
@@ -18035,7 +18039,7 @@ pub fn handle_command_gui_clicks(
             let informs = tile_only_informs(&sim.world, local_pid, &kit_card, action);
             let show_hl = (*interaction != Interaction::None && !informs) || active;
             for child in children.iter() {
-                if let Ok(mut hn) = highlight_q.get_mut(*child) {
+                if let Ok(mut hn) = highlight_q.get_mut(child) {
                     set_neq!(hn.display, if show_hl {
                         Display::Flex
                     } else {
@@ -18048,7 +18052,7 @@ pub fn handle_command_gui_clicks(
         if tab_mark.is_some() {
             // Summer tab art is the button face. A flat fill would cover the retail plate.
             set_neq!(*bg, BackgroundColor(Color::NONE));
-            set_neq!(*border, BorderColor(Color::NONE));
+            set_neq!(*border, BorderColor::all(Color::NONE));
         } else if matches!(
             action,
             GuiAction::SelectSquad(_)
@@ -18058,7 +18062,7 @@ pub fn handle_command_gui_clicks(
         ) {
             // Keep top-right unit shields transparent (no boxy rectangle!)
             set_neq!(*bg, BackgroundColor(Color::NONE));
-            set_neq!(*border, BorderColor(if active {
+            set_neq!(*border, BorderColor::all(if active {
                 Color::srgba(1.0, 0.90, 0.35, 0.90)
             } else {
                 Color::NONE
@@ -18069,7 +18073,7 @@ pub fn handle_command_gui_clicks(
                 Interaction::Hovered => BackgroundColor(Color::srgba(0.12, 0.16, 0.22, 0.88)),
                 Interaction::None => BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.78)),
             });
-            set_neq!(*border, BorderColor(match *interaction {
+            set_neq!(*border, BorderColor::all(match *interaction {
                 Interaction::Hovered | Interaction::Pressed => Color::srgba(0.95, 0.76, 0.28, 0.85),
                 Interaction::None => Color::srgba(0.32, 0.36, 0.42, 0.45),
             }));
@@ -18098,13 +18102,13 @@ pub fn handle_command_gui_clicks(
                 set_neq!(*glow, switch_glow(prioritizing, time.elapsed_secs()));
             }
             set_neq!(*border, if prioritizing {
-                BorderColor(TOGGLE_ON_COLOR)
+                BorderColor::all(TOGGLE_ON_COLOR)
             } else if active {
-                BorderColor(Color::srgb(0.98, 0.85, 0.35))
+                BorderColor::all(Color::srgb(0.98, 0.85, 0.35))
             } else if enabled && !built {
-                BorderColor(Color::srgba(0.54, 0.62, 0.70, 0.90))
+                BorderColor::all(Color::srgba(0.54, 0.62, 0.70, 0.90))
             } else {
-                BorderColor(Color::srgba(0.24, 0.26, 0.29, 0.55))
+                BorderColor::all(Color::srgba(0.24, 0.26, 0.29, 0.55))
             });
         }
 
@@ -18132,7 +18136,7 @@ pub fn handle_command_gui_clicks(
                 GuiAction::ActivateKitAbility(i) => {
                     match kit_ability_click(&sim.world, local_pid, &ctrl, &kit_card, i) {
                         KitAbilityClick::Send(cmd) => {
-                            sfx.send(GameSfx::EventCue);
+                            sfx.write(GameSfx::EventCue);
                             crate::input::disarm_kit_ability(&mut ctrl);
                             sim.issue_player_commands(&[cmd]);
                         }
@@ -18143,7 +18147,7 @@ pub fn handle_command_gui_clicks(
                             range_max,
                             aoe_radius,
                         } => {
-                            sfx.send(GameSfx::UiClick);
+                            sfx.write(GameSfx::UiClick);
                             *pending_target = None;
                             if kit_tile_armed(&ctrl, squad_id, &stem) {
                                 // A second press of the armed button puts it away.
@@ -18159,12 +18163,12 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::PurchaseKitUpgrade(i) => {
                     if let Some(cmd) = kit_upgrade_click(&kit_card, i) {
-                        sfx.send(GameSfx::ResearchStarted);
+                        sfx.write(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
                 GuiAction::BuildStructure(kind) => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     if tab_mark.is_some() {
                         if let Some(building) = sim.world.buildings.iter().find(|building| {
                             building.owner == local_pid
@@ -18216,18 +18220,18 @@ pub fn handle_command_gui_clicks(
                     }
                 }
                 GuiAction::BuildDefense(kind) => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::BuildDefense(kind);
                 }
                 GuiAction::BuildRetailConstruction(i) => {
                     if let Some(mode) = retail_build.placement(i) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         ctrl.mode = mode;
                     }
                 }
                 GuiAction::UpgradeBunker(upgrade) => {
                     if let Some(defense_id) = ctrl.selected_defense {
-                        sfx.send(GameSfx::ResearchStarted);
+                        sfx.write(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[SimCommand::UpgradeBunker {
                             defense_id,
                             upgrade,
@@ -18235,40 +18239,40 @@ pub fn handle_command_gui_clicks(
                     }
                 }
                 GuiAction::OpenPrimaryBuild => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.build_submenu = BuildSubmenu::Primary;
                 }
                 GuiAction::OpenSecondaryBuild => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.build_submenu = BuildSubmenu::Secondary;
                 }
                 GuiAction::CloseBuildSubmenu => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.build_submenu = BuildSubmenu::None;
                 }
                 GuiAction::BuildMenuPage => {
                     // `sync_cell_panels` wraps the last page back to the first.
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.build_menu_page = ctrl.build_menu_page.saturating_add(1);
                 }
                 GuiAction::AttackMove => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::AttackMove;
                 }
                 GuiAction::AttackGround => {
                     // Only squads with a ground-attack weapon (mortars, MGs, AT guns,
                     // artillery, tanks) take the order; Shock Troops and the like cannot.
                     if crate::input::selection_can_attack_ground(&sim.world, &ctrl.selected) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         ctrl.mode = PlacementMode::AttackGround;
                     }
                 }
                 GuiAction::ReverseMove => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::ReverseMove;
                 }
                 GuiAction::RepairVehicle => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::Repair;
                     // The battlefield click handler orders engineers only; Conscripts with
                     // the Repair Kit (and Volks with theirs) repair through the armed order.
@@ -18288,19 +18292,19 @@ pub fn handle_command_gui_clicks(
                     }
                 }
                 _ if forward_retreat_switch(&sim.world, local_pid, &ctrl, action).is_some() => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     let enabled = !sim.world.forward_retreat_enabled(local_pid);
                     sim.issue_player_commands(&[SimCommand::SetForwardRetreat { enabled }]);
                 }
                 GuiAction::ResearchBuildingTech(tech) => {
-                    sfx.send(GameSfx::ResearchStarted);
+                    sfx.write(GameSfx::ResearchStarted);
                     sim.issue_player_commands(&[SimCommand::ResearchBuildingTech { tech }]);
                 }
                 GuiAction::UpgradeSquadCommander(upgrade) => {
                     if let Some(squad_id) =
                         commander_upgrade_squad(&sim.world, local_pid, &ctrl, upgrade).map(|s| s.id)
                     {
-                        sfx.send(GameSfx::ResearchStarted);
+                        sfx.write(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[SimCommand::UpgradeSquadCommander {
                             squad_id,
                             upgrade,
@@ -18314,12 +18318,12 @@ pub fn handle_command_gui_clicks(
                 | GuiAction::DismountVehicleCrew => {
                     let cmds = field_toggle_commands(&sim.world, local_pid, &ctrl, action);
                     if !cmds.is_empty() {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         sim.issue_player_commands(&cmds);
                     }
                 }
                 GuiAction::ArmRadioBeacon => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     // A second press puts the beacon away again.
                     let was_aiming = ctrl.arm_radio_beacon;
                     crate::input::disarm_click_abilities(&mut ctrl);
@@ -18339,7 +18343,7 @@ pub fn handle_command_gui_clicks(
                 GuiAction::DeploySwsHq(kind) => {
                     // The player picks the site and heading; the truck drives there first.
                     if sws_deploy_state(&sim.world, local_pid, &ctrl, kind).1.is_none() {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         ctrl.mode = PlacementMode::DeploySws(kind);
                     }
                 }
@@ -18348,19 +18352,19 @@ pub fn handle_command_gui_clicks(
                 | GuiAction::ToggleLuchsCamo => {
                     let cmds = okw_toggle_commands(&sim.world, local_pid, &ctrl, action);
                     if !cmds.is_empty() {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         sim.issue_player_commands(&cmds);
                     }
                 }
                 GuiAction::TripwireFlare => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::Normal;
                     ctrl.arm_target_weak_point = false;
                     ctrl.arm_radio_beacon = false;
                     ctrl.arm_tripwire_flare = !ctrl.arm_tripwire_flare;
                 }
                 GuiAction::TargetWeakPoint => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::Normal;
                     ctrl.arm_tripwire_flare = false;
                     ctrl.arm_radio_beacon = false;
@@ -18368,7 +18372,7 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::TrainDoctrineTank(ability) => {
                     if let Some(cmd) = doctrine_tank_command(&sim.world, local_pid, ability) {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18378,7 +18382,7 @@ pub fn handle_command_gui_clicks(
                     // mission the player has not unlocked (M58 R1: counter-battery
                     // without its commander passive) never arms.
                     if sim.world.base_artillery_unlocked(local_pid, mode) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         ctrl.mode = PlacementMode::Normal;
                         ctrl.arm_tripwire_flare = false;
                         ctrl.arm_target_weak_point = false;
@@ -18396,7 +18400,7 @@ pub fn handle_command_gui_clicks(
                         .map(|squad_id| SimCommand::PopVehicleSmoke { squad_id })
                         .collect();
                     if !cmds.is_empty() {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&cmds);
                     }
                 }
@@ -18409,10 +18413,10 @@ pub fn handle_command_gui_clicks(
                         ctrl.selected_defense,
                         i,
                     ) {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[cmd]);
                     } else if crate::input::arm_emplacement_ability(&sim.world, local_pid, &mut ctrl, i) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                     }
                 }
                 GuiAction::ToggleEmplacementHoldFire => {
@@ -18421,7 +18425,7 @@ pub fn handle_command_gui_clicks(
                         local_pid,
                         ctrl.selected_defense,
                     ) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18429,7 +18433,7 @@ pub fn handle_command_gui_clicks(
                     if let Some(cmd) =
                         crate::input::second_mortar_command(&sim.world, local_pid, ctrl.selected_defense)
                     {
-                        sfx.send(GameSfx::ResearchStarted);
+                        sfx.write(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18437,7 +18441,7 @@ pub fn handle_command_gui_clicks(
                     if let Some(cmd) =
                         crate::input::assembly_repair_command(&sim.world, local_pid, ctrl.selected_defense)
                     {
-                        sfx.send(GameSfx::ResearchStarted);
+                        sfx.write(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18448,7 +18452,7 @@ pub fn handle_command_gui_clicks(
                         ctrl.selected_defense,
                         up,
                     ) {
-                        sfx.send(GameSfx::ResearchStarted);
+                        sfx.write(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18456,7 +18460,7 @@ pub fn handle_command_gui_clicks(
                     if let Some(cmd) =
                         crate::input::brace_command(&sim.world, local_pid, ctrl.selected_defense)
                     {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18464,28 +18468,28 @@ pub fn handle_command_gui_clicks(
                     if let Some(defense_id) =
                         fortify_target(&sim.world, local_pid, &ctrl).map(|d| d.id)
                     {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[SimCommand::FortifyEmplacement { defense_id }]);
                     }
                 }
                 GuiAction::Produce(role) => {
-                    sfx.send(GameSfx::TrainUnit(role));
+                    sfx.write(GameSfx::TrainUnit(role));
                     sim.issue_player_commands(&[SimCommand::Produce { role }]);
                 }
                 GuiAction::ProduceRetail(sbps) => {
                     if let Some(unit) = poz2_sim::roster_unit(sbps) {
-                        sfx.send(GameSfx::TrainUnit(unit.role));
+                        sfx.write(GameSfx::TrainUnit(unit.role));
                     }
                     sim.issue_player_commands(&[SimCommand::ProduceRetail {
                         sbps: sbps.to_string(),
                     }]);
                 }
                 GuiAction::ResearchFactionTech(tech) => {
-                    sfx.send(GameSfx::ResearchStarted);
+                    sfx.write(GameSfx::ResearchStarted);
                     sim.issue_player_commands(&[SimCommand::ResearchFactionTech { tech }]);
                 }
                 GuiAction::Reinforce => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     let cmds: Vec<SimCommand> = ctrl
                         .selected
                         .iter()
@@ -18503,7 +18507,7 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::CancelQueued(queue_index) => {
                     if let Some(building_id) = queue_building_id {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         sim.issue_player_commands(&[SimCommand::CancelProduction {
                             building_id,
                             queue_index,
@@ -18512,7 +18516,7 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::HoverCommandPoints => {}
                 GuiAction::HoldFire => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     // Mixed selection: first put every eligible squad on hold, then release all.
                     let cmds: Vec<SimCommand> = hold_fire_ids
                         .iter()
@@ -18532,7 +18536,7 @@ pub fn handle_command_gui_clicks(
                     sim.issue_player_commands(&cmds);
                 }
                 GuiAction::SquadUpgrade(upgrade) => {
-                    sfx.send(GameSfx::ResearchStarted);
+                    sfx.write(GameSfx::ResearchStarted);
                     let ids = if upgrade == SquadUpgrade::SevenMan {
                         seven_man_ids.clone()
                     } else {
@@ -18553,7 +18557,7 @@ pub fn handle_command_gui_clicks(
                         mun,
                     );
                     if !squads.is_empty() {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         ctrl.mode = PlacementMode::AttackGround;
                         *pending_target = Some(PendingSquadTarget {
                             action: GuiAction::Barrage,
@@ -18571,7 +18575,7 @@ pub fn handle_command_gui_clicks(
                         mun,
                     );
                     if arm_creeping_barrage(&mut ctrl, &squads) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         // The ground click (or click-drag) is aimed by `handle_player_rts_input`.
                         *pending_target = None;
                     }
@@ -18579,7 +18583,7 @@ pub fn handle_command_gui_clicks(
                 GuiAction::Merge => {
                     let donors = merge_donors(&sim.world, local_pid, p0_faction, &ctrl.selected);
                     if !donors.is_empty() {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         if let Some(target_squad_id) = merge_target_in_selection(
                             &sim.world,
                             local_pid,
@@ -18600,33 +18604,33 @@ pub fn handle_command_gui_clicks(
                     }
                 }
                 GuiAction::ProduceVariant(variant) => {
-                    sfx.send(GameSfx::TrainUnit(variant.role()));
+                    sfx.write(GameSfx::TrainUnit(variant.role()));
                     sim.issue_player_commands(&[SimCommand::ProduceVariant { variant }]);
                 }
                 GuiAction::CancelDefense => {
                     if let Some(defense_id) =
                         cancellable_defense(&sim.world, local_pid, &ctrl).map(|d| d.id)
                     {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         sim.issue_player_commands(&[SimCommand::CancelFieldDefense { defense_id }]);
                         ctrl.selected_defense = None;
                         ctrl.selected_beacon = None;
                     }
                 }
                 GuiAction::Smoke => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::Smoke;
                 }
                 GuiAction::Grenade => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::Grenade;
                 }
                 GuiAction::AtGrenade => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.mode = PlacementMode::AtGrenade;
                 }
                 GuiAction::Oorah => {
-                    sfx.send(GameSfx::EventCue);
+                    sfx.write(GameSfx::EventCue);
                     let cmds: Vec<SimCommand> = ctrl
                         .selected
                         .iter()
@@ -18643,7 +18647,7 @@ pub fn handle_command_gui_clicks(
                     sim.issue_player_commands(&cmds);
                 }
                 GuiAction::Stop => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     let cmds: Vec<SimCommand> = ctrl
                         .selected
                         .iter()
@@ -18654,7 +18658,7 @@ pub fn handle_command_gui_clicks(
                     sim.issue_player_commands(&cmds);
                 }
                 GuiAction::Retreat => {
-                    sfx.send(GameSfx::UnitRetreat);
+                    sfx.write(GameSfx::UnitRetreat);
                     crate::qol::take_command_of_garrison(&sim.world, local_pid, &mut ctrl);
                     let cmds: Vec<SimCommand> = ctrl
                         .selected
@@ -18677,7 +18681,7 @@ pub fn handle_command_gui_clicks(
                             p.retail_commanders.get(slot as usize).copied().flatten()
                         });
                     if let Some(server_id) = id {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.write(GameSfx::EventCue);
                         sim.issue_player_commands(&[SimCommand::SelectRetailCommander {
                             server_id,
                         }]);
@@ -18694,11 +18698,11 @@ pub fn handle_command_gui_clicks(
                     if let Some(view) = doctrine_slot_view(&sim.world, pid, slot) {
                         match commander_slot_click(&view, slot, hq) {
                             CommanderSlotClick::Aim(mode) => {
-                                sfx.send(GameSfx::UiClick);
+                                sfx.write(GameSfx::UiClick);
                                 ctrl.mode = mode;
                             }
                             CommanderSlotClick::Cast(cmd) => {
-                                sfx.send(GameSfx::EventCue);
+                                sfx.write(GameSfx::EventCue);
                                 sim.issue_player_commands(&[cmd]);
                             }
                             CommanderSlotClick::DepotUnlock => {}
@@ -18720,10 +18724,10 @@ pub fn handle_command_gui_clicks(
                             .unwrap_or_else(|| ab.spec().4);
                         if depot_tank {
                         } else if needs_target {
-                            sfx.send(GameSfx::UiClick);
+                            sfx.write(GameSfx::UiClick);
                             ctrl.mode = PlacementMode::CommanderAbility(ab);
                         } else {
-                            sfx.send(GameSfx::EventCue);
+                            sfx.write(GameSfx::EventCue);
                             sim.issue_player_commands(&[SimCommand::UseCommanderAbility {
                                 ability: ab,
                                 x: hq.0,
@@ -18739,7 +18743,7 @@ pub fn handle_command_gui_clicks(
                         // Double-click on a squad card centres the camera on that squad and
                         // selects every squad of its kind, wherever it stands.
                         if let (Some(sq), Ok(mut cam)) =
-                            (sim.world.squads.get(&sid), cam_q.get_single_mut())
+                            (sim.world.squads.get(&sid), cam_q.single_mut())
                         {
                             cam.focus.x = sq.x;
                             cam.focus.z = sq.z;
@@ -18765,7 +18769,7 @@ pub fn handle_command_gui_clicks(
                             opens_production_buildings(&sim.world, sid),
                             opens_field_defenses(&sim.world, sid),
                         );
-                        sfx.send(GameSfx::UnitSelect {
+                        sfx.write(GameSfx::UnitSelect {
                             role: sq.role,
                             name: sq.display_name.clone(),
                             is_mortar: sq.weapon.is_mortar,
@@ -18776,7 +18780,7 @@ pub fn handle_command_gui_clicks(
                     }
                 }
                 GuiAction::SelectBaseTab => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     ctrl.selected.clear();
                     ctrl.selected_defense = None;
                     ctrl.selected_beacon = None;
@@ -18796,23 +18800,23 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::SelectForwardBase => {
                     if crate::input::select_forward_base(&sim.world, local_pid, &mut ctrl) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         modal.force_base_card = false;
                     }
                 }
                 GuiAction::HoverVetStars | GuiAction::HoverKillCount => {}
                 GuiAction::ResearchTech(upgrade) => {
-                    sfx.send(GameSfx::ResearchStarted);
+                    sfx.write(GameSfx::ResearchStarted);
                     sim.issue_player_commands(&[SimCommand::ResearchUpgrade { upgrade }]);
                 }
                 GuiAction::Ungarrison => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     crate::qol::take_command_of_garrison(&sim.world, local_pid, &mut ctrl);
                     let cmds = crate::input::leave_building_commands(&sim.world, local_pid, &ctrl.selected);
                     sim.issue_player_commands(&cmds);
                 }
                 GuiAction::UnloadTransport => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     let cmds: Vec<SimCommand> = ctrl
                         .selected
                         .iter()
@@ -18831,7 +18835,7 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::CancelGlobalTraining(slot) => {
                     if let Some(&(building_id, _, queue_index, _)) = global_entries.get(slot) {
-                        sfx.send(GameSfx::UiClick);
+                        sfx.write(GameSfx::UiClick);
                         sim.issue_player_commands(&[SimCommand::CancelProduction {
                             building_id,
                             queue_index,
@@ -18839,9 +18843,9 @@ pub fn handle_command_gui_clicks(
                     }
                 }
                 GuiAction::JumpToEvent(ev_id) => {
-                    sfx.send(GameSfx::UiClick);
+                    sfx.write(GameSfx::UiClick);
                     if let Some(ev) = sim.world.events.iter().find(|e| e.id == ev_id)
-                        && let Ok(mut cam) = cam_q.get_single_mut() {
+                        && let Ok(mut cam) = cam_q.single_mut() {
                             cam.focus.x = ev.x;
                             cam.focus.z = ev.z;
                         }
@@ -18878,7 +18882,7 @@ fn resolve_pending_squad_target(
     ctrl: &mut PlayerControlState,
     mouse: &ButtonInput<MouseButton>,
     ui_hovered: bool,
-    sfx: &mut EventWriter<GameSfx>,
+    sfx: &mut MessageWriter<GameSfx>,
 ) {
     let Some(p) = pending.as_ref() else {
         return;
@@ -18909,11 +18913,11 @@ fn resolve_pending_squad_target(
     if cmds.is_empty() && p.action == GuiAction::Barrage && !p.squads.is_empty() {
         ctrl.min_range_flash = crate::input::MIN_RANGE_FLASH_SECS;
         ctrl.ui_pointer_busy = true;
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
         return;
     }
     if !cmds.is_empty() {
-        sfx.send(GameSfx::EventCue);
+        sfx.write(GameSfx::EventCue);
         sim.issue_player_commands(&cmds);
         ctrl.order_ping = Some((hit.x, hit.z, 0.9, p.action == GuiAction::Barrage));
     }
@@ -19327,7 +19331,7 @@ pub fn sync_command_card_context(
     });
     let sel_defense_kind = sel_defense_kind.or(house_held.then_some(FieldDefenseKind::Bofors));
 
-    if let Ok(mut kt) = kill_q.get_single_mut() {
+    if let Ok(mut kt) = kill_q.single_mut() {
         let kills = record_squad(&sim.world, local_pid, &ctrl).map_or(0, |s| s.total_kills());
         set_neq!(kt.0, kill_count_label(kills));
     }
@@ -19615,7 +19619,7 @@ pub fn sync_command_card_context(
         );
         node.display != Display::None && card_cells::in_upgrade_column(action) && (squad_card || !for_squads)
     });
-    if let Ok(mut col_node) = dynamics.special_upgrade_col.get_single_mut() {
+    if let Ok(mut col_node) = dynamics.special_upgrade_col.single_mut() {
         set_neq!(col_node.display, if column_used { Display::Flex } else { Display::None });
     }
     // Retail padlock over locked tiles, checkmark over finished research.
@@ -19641,7 +19645,7 @@ pub fn sync_command_card_context(
     }
 
     // Selected building's active training bar + queue slots.
-    if let Ok(mut row) = dynamics.queue_row.get_single_mut() {
+    if let Ok(mut row) = dynamics.queue_row.single_mut() {
         set_neq!(row.display, if queue.is_empty() {
             Display::None
         } else {
@@ -19652,14 +19656,14 @@ pub fn sync_command_card_context(
         let prog = queue_item_progress(front);
         let pct = prog * 100.0;
         let name = queue_item_name(&sim.world, local_fac, front);
-        if let Ok(mut img) = training.active_icon.get_single_mut()
+        if let Ok(mut img) = training.active_icon.single_mut()
             && let Some(h) = icons.get(queue_item_icon_symbol(local_fac, front)) {
                 set_neq!(img.image, h);
             }
-        if let Ok(mut fill) = training.active_fill.get_single_mut() {
+        if let Ok(mut fill) = training.active_fill.single_mut() {
             set_neq!(fill.width, Val::Percent(pct));
         }
-        if let Ok(mut txt) = training.active_txt.get_single_mut() {
+        if let Ok(mut txt) = training.active_txt.single_mut() {
             set_neq!(txt.0, active_training_bar_label(&name, front.remaining_secs.max(0.0).ceil()));
         }
     }
@@ -19681,7 +19685,7 @@ pub fn sync_command_card_context(
     }
 
     // Top-right Global Training Strip (always visible while ANY friendly building is training).
-    if let Ok(mut strip) = training.global_strip.get_single_mut() {
+    if let Ok(mut strip) = training.global_strip.single_mut() {
         set_neq!(strip.display, if global_entries.is_empty() {
             Display::None
         } else {
@@ -20911,9 +20915,9 @@ pub fn apply_replay_button(replay: &mut crate::lobby::ReplayPlaybackState, butto
 
 /// Where along the timeline track a click landed (0 = start, 1 = end). Bevy fills
 /// [`bevy::ui::RelativeCursorPosition`] from the track's `ComputedNode` size and
-/// `GlobalTransform`, so this holds at any window scale factor and `UiScale`.
+/// `UiGlobalTransform`, so this holds at any window scale factor and `UiScale`.
 fn replay_timeline_click_fraction(cursor: &bevy::ui::RelativeCursorPosition) -> Option<f32> {
-    let x = cursor.normalized?.x;
+    let x = crate::engine_helpers::cursor_share(cursor)?.x;
     x.is_finite().then(|| x.clamp(0.0, 1.0))
 }
 
@@ -20991,7 +20995,7 @@ pub fn min_range_feedback(ctrl: &PlayerControlState) -> bool {
     ctrl.min_range_hover || ctrl.min_range_flash > 0.0
 }
 
-fn spawn_replay_button(row: &mut ChildBuilder, button: ReplayHudButton, width: f32) {
+fn spawn_replay_button(row: &mut ChildSpawnerCommands, button: ReplayHudButton, width: f32) {
     row.spawn((
         Button,
         Node {
@@ -21003,18 +21007,18 @@ fn spawn_replay_button(row: &mut ChildBuilder, button: ReplayHudButton, width: f
             ..default()
         },
         BackgroundColor(REPLAY_IDLE_BG),
-        BorderColor(Color::srgba(0.54, 0.62, 0.70, 0.90)),
+        BorderColor::all(Color::srgba(0.54, 0.62, 0.70, 0.90)),
         button,
     ))
     .with_child((
         Text::new(""),
         TextFont {
-            font_size: 12.0,
+            font_size: FontSize::Px(12.0),
             ..default()
         },
         TextColor(HUD_GOLD),
-        TextLayout::new(JustifyText::Center, bevy::text::LineBreak::NoWrap),
-        PickingBehavior::IGNORE,
+        TextLayout::new(Justify::Center, bevy::text::LineBreak::NoWrap),
+        Pickable::IGNORE,
         HudOverlayText::ReplayButton(button),
     ));
 }
@@ -21040,7 +21044,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.90)),
-            BorderColor(Color::srgba(0.48, 0.52, 0.58, 0.94)),
+            BorderColor::all(Color::srgba(0.48, 0.52, 0.58, 0.94)),
             Interaction::default(),
             ReplayControlsBar,
             crate::ui_clicks::ClicksLikeAWindow,
@@ -21059,7 +21063,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                 row.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: 13.0,
+                        font_size: FontSize::Px(13.0),
                         ..default()
                     },
                     TextColor(HUD_GOLD),
@@ -21068,8 +21072,8 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                         overflow: Overflow::clip(),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
-                    TextLayout::new_with_no_wrap(),
+                    Pickable::IGNORE,
+                    TextLayout::no_wrap(),
                     HudOverlayText::ReplayTitle,
                 ));
                 row.spawn((
@@ -21082,26 +21086,26 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                         ..default()
                     },
                     BackgroundColor(Color::srgb(0.56, 0.42, 0.10)),
-                    BorderColor(Color::srgba(0.98, 0.85, 0.35, 0.9)),
-                    PickingBehavior::IGNORE,
+                    BorderColor::all(Color::srgba(0.98, 0.85, 0.35, 0.9)),
+                    Pickable::IGNORE,
                     ReplayPovBadge,
                 ))
                 .with_child((
                     Text::new(""),
-                    TextFont { font_size: 13.0, ..default() },
+                    TextFont { font_size: FontSize::Px(13.0), ..default() },
                     TextColor(Color::WHITE),
-                    TextLayout::new_with_no_wrap(),
-                    PickingBehavior::IGNORE,
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
                     HudOverlayText::ReplayPov,
                 ));
                 row.spawn((
                     Text::new("00:00 / 00:00"),
                     TextFont {
-                        font_size: 13.0,
+                        font_size: FontSize::Px(13.0),
                         ..default()
                     },
                     TextColor(Color::WHITE),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     HudOverlayText::ReplayTimeline,
                 ));
             });
@@ -21123,7 +21127,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                     ..default()
                 },
                 BackgroundColor(HUD_GOLD_BRIGHT),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 ReplayProgressFill,
             ));
             let row_node = |justify_content| Node {
@@ -21180,20 +21184,20 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                 ..default()
             },
             BackgroundColor(Color::srgba(0.10, 0.02, 0.02, 0.86)),
-            BorderColor(Color::srgba(0.96, 0.24, 0.20, 0.95)),
+            BorderColor::all(Color::srgba(0.96, 0.24, 0.20, 0.95)),
             GlobalZIndex(60),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             TargetBlockStatus,
             FactionHudRoot,
         ))
         .with_child((
             Text::new(""),
             TextFont {
-                font_size: 12.0,
+                font_size: FontSize::Px(12.0),
                 ..default()
             },
             TextColor(HUD_CRIMSON),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             HudOverlayText::TargetBlock,
         ));
 
@@ -21211,9 +21215,9 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                 ..default()
             },
             BackgroundColor(Color::srgba(0.04, 0.05, 0.06, 0.86)),
-            BorderColor(Color::srgba(0.85, 0.74, 0.42, 0.90)),
+            BorderColor::all(Color::srgba(0.85, 0.74, 0.42, 0.90)),
             GlobalZIndex(60),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             CursorHintStatus,
             FactionHudRoot,
         ))
@@ -21225,7 +21229,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                     ..default()
                 },
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 CursorHintIcon,
             ));
             if let Some(image) = icons.get(RECREW_DECORATOR_ICON) {
@@ -21234,11 +21238,11 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
             hint.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 12.0,
+                    font_size: FontSize::Px(12.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.96, 0.90, 0.72)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 HudOverlayText::CursorHint,
             ));
         });
@@ -21358,7 +21362,7 @@ impl HudOverlayParams<'_, '_> {
                 cursor_order_hint(ctrl)
             }
         });
-        let Ok(mut node) = self.hint.get_single_mut() else {
+        let Ok(mut node) = self.hint.single_mut() else {
             return;
         };
         let Some((label, recrew)) = hint else {
@@ -21370,7 +21374,7 @@ impl HudOverlayParams<'_, '_> {
         let scale = self.ui_scale.as_ref().map(|s| s.0).unwrap_or(1.0).max(0.01);
         let cursor = self
             .windows
-            .get_single()
+            .single()
             .ok()
             .and_then(|w| w.cursor_position());
         let (left, top) = match cursor {
@@ -21400,7 +21404,7 @@ impl HudOverlayParams<'_, '_> {
     fn sync_replay_bar(&mut self) {
         let active = replay_playback_active(self.replay.as_deref());
         let mut pointer_on_bar = false;
-        if let Ok((mut node, interaction)) = self.bar.get_single_mut() {
+        if let Ok((mut node, interaction)) = self.bar.single_mut() {
             let display = if active { Display::Flex } else { Display::None };
             if node.display != display {
                 node.display = display;
@@ -21440,7 +21444,7 @@ impl HudOverlayParams<'_, '_> {
             } else {
                 REPLAY_IDLE_BG
             }));
-            set_neq!(*border, BorderColor(if on {
+            set_neq!(*border, BorderColor::all(if on {
                 Color::srgb(0.98, 0.85, 0.35)
             } else {
                 Color::srgba(0.54, 0.62, 0.70, 0.90)
@@ -21457,7 +21461,7 @@ impl HudOverlayParams<'_, '_> {
         for mut badge in &mut self.pov_badge {
             set_neq!(badge.0, replay_pov_color(replay));
         }
-        if let Ok(mut fill) = self.fill.get_single_mut() {
+        if let Ok(mut fill) = self.fill.single_mut() {
             let pct = Val::Percent(replay.progress_fraction() * 100.0);
             if fill.width != pct {
                 fill.width = pct;
@@ -21508,7 +21512,7 @@ impl HudOverlayParams<'_, '_> {
             }
             None => None,
         };
-        let Ok(mut node) = self.status.get_single_mut() else {
+        let Ok(mut node) = self.status.single_mut() else {
             return;
         };
         let Some(label) = block else {
@@ -21520,7 +21524,7 @@ impl HudOverlayParams<'_, '_> {
         let scale = self.ui_scale.as_ref().map(|s| s.0).unwrap_or(1.0).max(0.01);
         let cursor = self
             .windows
-            .get_single()
+            .single()
             .ok()
             .and_then(|w| w.cursor_position());
         let (left, top) = match cursor {
@@ -21552,7 +21556,7 @@ pub fn sync_battlefield_event_feed(
 ) {
     // Replay controls bar and off-map target refusal label (Milestone 20).
     overlays.sync();
-    let Ok(container) = container_q.get_single() else {
+    let Ok(container) = container_q.single() else {
         return;
     };
     let local_team = sim
@@ -21585,7 +21589,7 @@ pub fn sync_battlefield_event_feed(
         if desired_ids.contains(&entry.event_id) {
             present_ids.insert(entry.event_id);
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
 
@@ -21625,7 +21629,7 @@ pub fn sync_battlefield_event_feed(
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.78)),
-                BorderColor(accent),
+                BorderColor::all(accent),
                 EventFeedEntryUi { event_id: ev.id },
                 GuiAction::JumpToEvent(ev.id),
             ))
@@ -21650,7 +21654,7 @@ pub fn sync_battlefield_event_feed(
                         r.spawn((
                             Text::new(glyph),
                             TextFont {
-                                font_size: 13.0,
+                                font_size: FontSize::Px(13.0),
                                 ..default()
                             },
                             TextColor(accent),
@@ -21660,7 +21664,7 @@ pub fn sync_battlefield_event_feed(
                 r.spawn((
                     Text::new(ev.label.clone()),
                     TextFont {
-                        font_size: 11.5,
+                        font_size: FontSize::Px(11.5),
                         ..default()
                     },
                     TextColor(Color::srgb(0.95, 0.94, 0.90)),
@@ -21709,7 +21713,7 @@ pub fn spawn_pause_menu(commands: &mut Commands) {
                 },
                 Chrome::Plate(Plate::Dialog),
                 BackgroundColor(Color::srgba(0.06, 0.08, 0.10, 0.96)),
-                BorderColor(Color::srgba(0.56, 0.62, 0.68, 0.92)),
+                BorderColor::all(Color::srgba(0.56, 0.62, 0.68, 0.92)),
             ))
             .with_children(|box_node| {
                 box_node
@@ -21721,11 +21725,11 @@ pub fn spawn_pause_menu(commands: &mut Commands) {
                         flex_shrink: 0.0,
                         ..default()
                     })
-                    .insert(BorderColor(Color::srgba(0.46, 0.52, 0.58, 0.70)))
+                    .insert(BorderColor::all(Color::srgba(0.46, 0.52, 0.58, 0.70)))
                     .with_child((
                         Text::new("Game Paused"),
                         TextFont {
-                            font_size: 22.0,
+                            font_size: FontSize::Px(22.0),
                             ..default()
                         },
                         TextColor(HUD_GOLD),
@@ -21746,17 +21750,17 @@ pub fn spawn_pause_menu(commands: &mut Commands) {
                                 ..default()
                             },
                             BackgroundColor(Color::srgba(0.14, 0.17, 0.21, 0.96)),
-                            BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
+                            BorderColor::all(Color::srgba(0.58, 0.64, 0.70, 0.85)),
                         ))
                         .with_children(|btn| {
                             btn.spawn((
                                 Text::new(label),
                                 TextFont {
-                                    font_size: 15.0,
+                                    font_size: FontSize::Px(15.0),
                                     ..default()
                                 },
                                 TextColor(Color::srgb(0.95, 0.95, 0.93)),
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ));
                         });
                 }
@@ -21775,8 +21779,8 @@ pub fn handle_pause_menu(
     mut options_modal: ResMut<OptionsModalState>,
     mut lobby: Option<ResMut<crate::lobby::LobbyState>>,
     mut chat: Option<ResMut<crate::chat_ping::ChatState>>,
-    mut sfx: EventWriter<GameSfx>,
-    mut app_exit: EventWriter<bevy::app::AppExit>,
+    mut sfx: MessageWriter<GameSfx>,
+    mut app_exit: MessageWriter<bevy::app::AppExit>,
     mut root_q: Query<&mut Node, (With<PauseMenuRoot>, Without<PauseMenuBtn>)>,
     mut btn_q: Query<(Entity, &Interaction, &PauseMenuBtn, &mut BackgroundColor, &mut Node), With<Button>>,
     // Same press-edge rule as the command card: a held click must not repeat.
@@ -21812,14 +21816,14 @@ pub fn handle_pause_menu(
                 if single_player {
                     sim.paused = true;
                 }
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             }
             EscapeAction::ClosePauseMenu => {
                 pause_menu.open = false;
                 if single_player {
                     sim.paused = false;
                 }
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
             }
         }
     }
@@ -21841,7 +21845,7 @@ pub fn handle_pause_menu(
             allow_while_paused,
         );
 
-    if let Ok(mut node) = root_q.get_single_mut() {
+    if let Ok(mut node) = root_q.single_mut() {
         set_neq!(node.display, if pause_menu.open && !lobby_open {
             Display::Flex
         } else {
@@ -21878,7 +21882,7 @@ pub fn handle_pause_menu(
         ) && shown
         {
             fired = true;
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
             match btn {
                 PauseMenuBtn::Resume => {
                     pause_menu.open = false;
@@ -21920,7 +21924,7 @@ pub fn handle_pause_menu(
                 }
                 PauseMenuBtn::ExitDesktop if !may_go(LeaveVia::Desktop) => {}
                 PauseMenuBtn::ExitDesktop => {
-                    app_exit.send(bevy::app::AppExit::Success);
+                    app_exit.write(bevy::app::AppExit::Success);
                 }
             }
         }
@@ -22015,25 +22019,25 @@ pub fn spawn_match_vote_banners(commands: &mut Commands) {
             TacticalPauseBanner,
             banner(64.0),
             BackgroundColor(Color::srgba(0.05, 0.07, 0.10, 0.90)),
-            BorderColor(Color::srgba(0.95, 0.78, 0.30, 0.90)),
+            BorderColor::all(Color::srgba(0.95, 0.78, 0.30, 0.90)),
             ZIndex(210),
             GlobalZIndex(210),
         ))
         .with_child((
             Text::new(""),
             TextFont {
-                font_size: 16.0,
+                font_size: FontSize::Px(16.0),
                 ..default()
             },
             TextColor(Color::srgb(1.0, 0.86, 0.38)),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     commands
         .spawn((
             SurrenderVoteBanner,
             banner(100.0),
             BackgroundColor(Color::srgba(0.12, 0.04, 0.04, 0.92)),
-            BorderColor(Color::srgba(0.92, 0.36, 0.30, 0.92)),
+            BorderColor::all(Color::srgba(0.92, 0.36, 0.30, 0.92)),
             ZIndex(211),
             GlobalZIndex(211),
         ))
@@ -22042,11 +22046,11 @@ pub fn spawn_match_vote_banners(commands: &mut Commands) {
                 SurrenderVoteText,
                 Text::new(""),
                 TextFont {
-                    font_size: 15.0,
+                    font_size: FontSize::Px(15.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.98, 0.90, 0.86)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             for (label, btn, color) in [
                 ("Accept", SurrenderVoteBtn::Accept, Color::srgba(0.18, 0.40, 0.20, 0.96)),
@@ -22061,16 +22065,16 @@ pub fn spawn_match_vote_banners(commands: &mut Commands) {
                         ..default()
                     },
                     BackgroundColor(color),
-                    BorderColor(Color::srgba(0.85, 0.85, 0.82, 0.85)),
+                    BorderColor::all(Color::srgba(0.85, 0.85, 0.82, 0.85)),
                 ))
                 .with_child((
                     Text::new(label),
                     TextFont {
-                        font_size: 13.0,
+                        font_size: FontSize::Px(13.0),
                         ..default()
                     },
                     TextColor(Color::srgb(0.96, 0.96, 0.94)),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
         });
@@ -22101,7 +22105,7 @@ pub fn sync_match_vote_banners(
         }
         if let Some(t) = pause_text.as_ref() {
             for child in children.iter() {
-                if let Ok(mut text) = text_q.get_mut(*child)
+                if let Ok(mut text) = text_q.get_mut(child)
                     && text.0 != *t
                 {
                     text.0.clone_from(t);
@@ -22500,12 +22504,12 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
 }
 
 /// The title, the tabs beside each other, and the way to the player's own page.
-fn spawn_options_head(panel: &mut ChildBuilder<'_>) {
+fn spawn_options_head(panel: &mut ChildSpawnerCommands<'_>) {
     let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() };
     panel.spawn(row).with_children(|head| {
         head.spawn((
             Text::new("OPTIONS"),
-            TextFont { font_size: 30.0, ..default() },
+            TextFont { font_size: FontSize::Px(30.0), ..default() },
             TextColor(PAPER),
             Node { margin: UiRect::right(Val::Px(18.0)), flex_shrink: 0.0, ..default() },
         ));
@@ -22525,7 +22529,7 @@ fn spawn_options_head(panel: &mut ChildBuilder<'_>) {
 }
 
 /// What undoes everything, why the last Save did not work, and the two ways out.
-fn spawn_options_foot(panel: &mut ChildBuilder<'_>) {
+fn spawn_options_foot(panel: &mut ChildSpawnerCommands<'_>) {
     let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(10.0), flex_shrink: 0.0, ..default() };
     panel.spawn(row).with_children(|foot| {
         let reset = (OptionsModalBtn::ResetDefaults, ThemedButton::Tool);
@@ -22535,7 +22539,7 @@ fn spawn_options_foot(panel: &mut ChildBuilder<'_>) {
         foot.spawn(room).with_child((
             OptionsSaveNote,
             Text::new(""),
-            TextFont { font_size: 13.0, ..default() },
+            TextFont { font_size: FontSize::Px(13.0), ..default() },
             TextColor(crate::lobby::online::BAD),
         ));
         button(foot, (OptionsModalBtn::Cancel, ThemedButton::Tool), "CANCEL", (), Val::Px(100.0), 36.0, 17.0, ROW_BG, STEEL_EDGE);
@@ -22545,7 +22549,7 @@ fn spawn_options_foot(panel: &mut ChildBuilder<'_>) {
 }
 
 /// One tab's page: its lines in one or two columns, or the player's profile.
-fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOptions, tab: OptionsTab) {
+fn spawn_options_page(pages: &mut ChildSpawnerCommands, options: &crate::lobby::GameOptions, tab: OptionsTab) {
     let columns = options_columns(tab);
     let alone = columns.len() == 1;
     pages
@@ -22596,7 +22600,7 @@ fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOpti
                         {
                             column.spawn((
                                 Text::new(note),
-                                TextFont { font_size: 14.0, ..default() },
+                                TextFont { font_size: FontSize::Px(14.0), ..default() },
                                 TextColor(MUTED),
                                 Node { margin: UiRect::top(Val::Px(if i == 0 { 14.0 } else { 0.0 })), ..default() },
                             ));
@@ -22607,7 +22611,7 @@ fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOpti
         });
 }
 
-fn spawn_options_line(column: &mut ChildBuilder, options: &crate::lobby::GameOptions, line: OptionsLine) {
+fn spawn_options_line(column: &mut ChildSpawnerCommands, options: &crate::lobby::GameOptions, line: OptionsLine) {
     match line {
         OptionsLine::Heading(words) => spawn_options_heading(column, words, |_| {}),
         OptionsLine::Row(row) => spawn_options_row(column, options, row),
@@ -22634,9 +22638,9 @@ fn spawn_options_line(column: &mut ChildBuilder, options: &crate::lobby::GameOpt
             options_row_node(column).with_children(|line| {
                 line.spawn((
                     Text::new(path.unwrap_or_else(|| "No folder for POZ2's files was found.".into())),
-                    TextFont { font_size: 11.0, ..default() },
+                    TextFont { font_size: FontSize::Px(11.0), ..default() },
                     // A path has no spaces to break at.
-                    TextLayout::new_with_linebreak(bevy::text::LineBreak::AnyCharacter),
+                    TextLayout::linebreak(bevy::text::LineBreak::AnyCharacter),
                     TextColor(MUTED),
                     Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() },
                 ));
@@ -22650,7 +22654,7 @@ fn spawn_options_line(column: &mut ChildBuilder, options: &crate::lobby::GameOpt
             let node = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() };
             column.spawn(node).with_children(|guide| {
                 for (stance, what) in crate::attack_stance::STANCE_GUIDE {
-                    let font = TextFont { font_size: 12.0, ..default() };
+                    let font = TextFont { font_size: FontSize::Px(12.0), ..default() };
                     guide.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|line| {
                         let name = Node { width: Val::Px(92.0), flex_shrink: 0.0, ..default() };
                         line.spawn((Text::new(stance.label()), font.clone(), TextColor(PAPER), Face::Strong, name));
@@ -22673,13 +22677,13 @@ fn spawn_options_line(column: &mut ChildBuilder, options: &crate::lobby::GameOpt
 const COPY_PATH: &str = "Copy Path";
 
 /// What a run of rows is about, over a thin line, and at its end what does something to all of them.
-fn spawn_options_heading(column: &mut ChildBuilder<'_>, words: &str, end: impl FnOnce(&mut ChildBuilder<'_>)) {
+fn spawn_options_heading(column: &mut ChildSpawnerCommands<'_>, words: &str, end: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     let node = Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, height: Val::Px(OPTIONS_ROW_PX.0), ..default() };
     column.spawn(node).with_children(|heading| {
         heading.spawn(Node { align_items: AlignItems::Center, flex_grow: 1.0, ..default() }).with_children(|line| {
             line.spawn((
                 Text::new(words),
-                TextFont { font_size: 15.0, ..default() },
+                TextFont { font_size: FontSize::Px(15.0), ..default() },
                 TextColor(BRASS),
                 Face::Display,
                 Node { flex_grow: 1.0, ..default() },
@@ -22691,7 +22695,7 @@ fn spawn_options_heading(column: &mut ChildBuilder<'_>, words: &str, end: impl F
 }
 
 /// The box of one line of an Options page.
-fn options_row_node<'a>(column: &'a mut ChildBuilder<'_>) -> bevy::ecs::system::EntityCommands<'a> {
+fn options_row_node<'a>(column: &'a mut ChildSpawnerCommands<'_>) -> bevy::ecs::system::EntityCommands<'a> {
     column.spawn(Node {
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::Center,
@@ -22702,17 +22706,17 @@ fn options_row_node<'a>(column: &'a mut ChildBuilder<'_>) -> bevy::ecs::system::
     })
 }
 
-fn options_label(line: &mut ChildBuilder<'_>, label: &str) {
+fn options_label(line: &mut ChildSpawnerCommands<'_>, label: &str) {
     line.spawn((
         Text::new(label),
-        TextFont { font_size: 15.0, ..default() },
+        TextFont { font_size: FontSize::Px(15.0), ..default() },
         TextColor(PAPER),
         Node { flex_grow: 1.0, ..default() },
     ));
 }
 
 /// One option: its name, and at the end of the line what sets it.
-fn options_row(column: &mut ChildBuilder<'_>, label: &str, set: impl FnOnce(&mut ChildBuilder<'_>)) {
+fn options_row(column: &mut ChildSpawnerCommands<'_>, label: &str, set: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     options_row_node(column).with_children(|line| {
         options_label(line, label);
         set(line);
@@ -22721,11 +22725,11 @@ fn options_row(column: &mut ChildBuilder<'_>, label: &str, set: impl FnOnce(&mut
 
 /// The letters of a value.
 fn options_value(value: impl Bundle) -> impl Bundle {
-    (value, TextFont { font_size: 15.0, ..default() }, TextColor(PAPER), Face::Strong, PickingBehavior::IGNORE)
+    (value, TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(PAPER), Face::Strong, Pickable::IGNORE)
 }
 
 /// A value that a click changes.
-fn options_field(line: &mut ChildBuilder<'_>, btn: impl Bundle, value: impl Bundle) {
+fn options_field(line: &mut ChildSpawnerCommands<'_>, btn: impl Bundle, value: impl Bundle) {
     let node = Node {
         width: Val::Px(OPTIONS_CONTROL_W_PX),
         height: Val::Px(OPTIONS_CONTROL_H_PX),
@@ -22735,15 +22739,15 @@ fn options_field(line: &mut ChildBuilder<'_>, btn: impl Bundle, value: impl Bund
         border: UiRect::bottom(Val::Px(1.0)),
         ..default()
     };
-    line.spawn((Button, btn, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE)))
+    line.spawn((Button, btn, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE)))
         .with_child(options_value(value));
 }
 
 /// `<` value `>`, on one ruled line as wide as a field.
-fn options_stepper(line: &mut ChildBuilder<'_>, [back, on]: [OptionsModalBtn; 2], value: impl Bundle) {
+fn options_stepper(line: &mut ChildSpawnerCommands<'_>, [back, on]: [OptionsModalBtn; 2], value: impl Bundle) {
     let border = UiRect::bottom(Val::Px(1.0));
     let node = Node { height: Val::Px(OPTIONS_CONTROL_H_PX), align_items: AlignItems::Center, flex_shrink: 0.0, border, ..default() };
-    line.spawn((Skin::Well, node, BackgroundColor(Color::NONE), BorderColor(Color::NONE))).with_children(|well| {
+    line.spawn((Skin::Well, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE))).with_children(|well| {
         spawn_options_small_button(well, back, "<", OPTIONS_STEP_W_PX);
         well.spawn(Node { width: Val::Px(OPTIONS_VALUE_W_PX), justify_content: JustifyContent::Center, ..default() })
             .with_child(options_value(value));
@@ -22751,7 +22755,7 @@ fn options_stepper(line: &mut ChildBuilder<'_>, [back, on]: [OptionsModalBtn; 2]
     });
 }
 
-fn spawn_options_small_button(parent: &mut ChildBuilder<'_>, btn: OptionsModalBtn, label: &str, width: f32) {
+fn spawn_options_small_button(parent: &mut ChildSpawnerCommands<'_>, btn: OptionsModalBtn, label: &str, width: f32) {
     let node = Node {
         width: Val::Px(width),
         height: Val::Px(OPTIONS_CONTROL_H_PX),
@@ -22762,7 +22766,7 @@ fn spawn_options_small_button(parent: &mut ChildBuilder<'_>, btn: OptionsModalBt
         ..default()
     };
     parent
-        .spawn((Button, btn, ThemedButton::Tool, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE)))
+        .spawn((Button, btn, ThemedButton::Tool, node, BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE)))
         .with_child(options_value(Text::new(label)));
 }
 
@@ -22804,7 +22808,7 @@ const AFK_SELECTED: Color = Color::srgba(0.79, 0.65, 0.36, 0.35);
 
 /// One row of the Options modal: its label, then a toggle button or `<` value `>`. The AFK
 /// time's value is a button too: a click on it takes a typed number.
-fn spawn_options_row(panel: &mut ChildBuilder, options: &crate::lobby::GameOptions, row: crate::lobby::OptionsRow) {
+fn spawn_options_row(panel: &mut ChildSpawnerCommands, options: &crate::lobby::GameOptions, row: crate::lobby::OptionsRow) {
     let value = (Text::new(options.value_text(row)), OptionsValueText(row));
     let steps = [OptionsModalBtn::Dec(row), OptionsModalBtn::Inc(row)];
     options_row(panel, row.label(), |line| {
@@ -22822,14 +22826,14 @@ fn spawn_options_row(panel: &mut ChildBuilder, options: &crate::lobby::GameOptio
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             };
-            line.spawn((Button, OptionsModalBtn::TypeAfk, AfkField, NoChrome, node, BackgroundColor(FIELD_BG), BorderColor(STEEL_EDGE)))
+            line.spawn((Button, OptionsModalBtn::TypeAfk, AfkField, NoChrome, node, BackgroundColor(FIELD_BG), BorderColor::all(STEEL_EDGE)))
                 .with_children(|field| {
                     field.spawn(options_value(value));
                     field.spawn((
                         AfkCaret,
                         Node { width: Val::Px(2.0), height: Val::Px(16.0), ..default() },
                         BackgroundColor(Color::NONE),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 });
             spawn_options_small_button(line, steps[1], &format!("+{notch} s"), 42.0);
@@ -22904,7 +22908,7 @@ pub fn handle_options_modal(
     mut edits: OptionsEdits,
     mut ctrl: ResMut<PlayerControlState>,
     mut keybinds: Option<ResMut<crate::keybinds::KeybindConfig>>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     open_q: Query<&Interaction, (Changed<Interaction>, With<crate::lobby::OptionsOpenButton>)>,
     (mut root_q, mut page_q, mut prompt): (
         Query<&mut Node, (With<OptionsModalRoot>, Without<UnsavedPromptRoot>)>,
@@ -22921,7 +22925,7 @@ pub fn handle_options_modal(
     mut chat_q: Query<(&ChatOptionText, &mut Text), (Without<OptionsValueText>, Without<PaletteValueText>)>,
     (mut caption_q, mut note_q): (
         Query<
-            (&Parent, &mut Text),
+            (&ChildOf, &mut Text),
             (Without<OptionsValueText>, Without<PaletteValueText>, Without<ChatOptionText>, Without<OptionsSaveNote>),
         >,
         Query<
@@ -22945,7 +22949,7 @@ pub fn handle_options_modal(
             kb.modal_open = false;
             kb.listening_for = None;
         }
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
     }
     if modal.open {
         ctrl.ui_pointer_busy = true;
@@ -22979,7 +22983,7 @@ pub fn handle_options_modal(
                 }
             }
             if let Some(btn) = pressed {
-                sfx.send(GameSfx::UiClick);
+                sfx.write(GameSfx::UiClick);
                 press_options_button(btn, &mut modal, &mut edits);
                 if let Some(kb) = keybinds.as_deref_mut().filter(|_| btn == OptionsModalBtn::Hotkeys) {
                     kb.modal_open = true;
@@ -22996,7 +23000,7 @@ pub fn handle_options_modal(
     }
     let asking = modal.asking;
     prompt.show(UnsavedIn::Options, asking);
-    if let Ok(mut node) = root_q.get_single_mut() {
+    if let Ok(mut node) = root_q.single_mut() {
         // The Hotkeys window opened from here takes its place until it is closed.
         let covered = keybinds.as_deref().is_some_and(|kb| kb.modal_open);
         let display = if modal.open && !covered { Display::Flex } else { Display::None };
@@ -23034,7 +23038,7 @@ pub fn handle_options_modal(
         Some(false) => "Not copied",
     };
     for (parent, mut text) in &mut caption_q {
-        let copies = btn_q.get(parent.get()).is_ok_and(|(_, btn, _)| *btn == OptionsModalBtn::CopyExportPath);
+        let copies = btn_q.get(parent.parent()).is_ok_and(|(_, btn, _)| *btn == OptionsModalBtn::CopyExportPath);
         if copies && text.0 != caption {
             text.0 = caption.to_string();
         }
@@ -23056,7 +23060,7 @@ pub fn handle_options_modal(
         behind.set_if_neq(BackgroundColor(if selected { AFK_SELECTED } else { Color::NONE }));
     }
     for (interaction, mut edge) in &mut field_q {
-        edge.set_if_neq(BorderColor(match *interaction {
+        edge.set_if_neq(BorderColor::all(match *interaction {
             _ if typed.is_some() => BRASS,
             Interaction::None => STEEL_EDGE,
             _ => BRASS_DIM,
@@ -26593,7 +26597,7 @@ mod m9_w3_lane_b_hud_tests {
             out.push(*act);
         }
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 collect_descendant_actions(world, child, out);
             }
         }
@@ -26762,8 +26766,8 @@ mod m9_w3_lane_b_hud_tests {
             .find(|e| e.get::<GuiAction>() == Some(&GuiAction::HoverKillCount))
             .expect("HoverKillCount spawned")
             .id();
-        let vet_parent = w.get::<Parent>(vet_btn).expect("vet parent").get();
-        let kill_parent = w.get::<Parent>(kill_btn).expect("kill parent").get();
+        let vet_parent = w.get::<ChildOf>(vet_btn).expect("vet parent").parent();
+        let kill_parent = w.get::<ChildOf>(kill_btn).expect("kill parent").parent();
         assert_eq!(
             vet_parent, kill_parent,
             "kill counter must sit inline in the same row right next to vet stars"
@@ -26776,7 +26780,6 @@ mod m9_w3_lane_b_hud_tests {
             .get::<Children>(vet_parent)
             .unwrap()
             .iter()
-            .copied()
             .collect();
         let vet_at = kids.iter().position(|e| *e == vet_btn).unwrap();
         let kill_at = kids.iter().position(|e| *e == kill_btn).unwrap();
@@ -27545,7 +27548,7 @@ mod m11_w3_lane_a_hud_tests {
     fn descendants(world: &World, root: Entity, out: &mut Vec<Entity>) {
         out.push(root);
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 descendants(world, child, out);
             }
         }
@@ -27799,7 +27802,7 @@ mod m11_w3_lane_a_hud_tests {
         let w = app.world();
         let text = root_with::<PortraitKillCountText>(w);
         assert_eq!(w.get::<Text>(text).unwrap().0, "0");
-        let circle = w.get::<Parent>(text).expect("text parent").get();
+        let circle = w.get::<ChildOf>(text).expect("text parent").parent();
         assert!(
             w.get::<KillCounterCircle>(circle).is_some(),
             "text sits in the circle"
@@ -27809,14 +27812,14 @@ mod m11_w3_lane_a_hud_tests {
         assert_eq!(node.height, Val::Px(KILL_COUNTER_CIRCLE_PX));
         assert_eq!(node.justify_content, JustifyContent::Center);
         assert_eq!(node.align_items, AlignItems::Center);
-        let button = w.get::<Parent>(circle).expect("circle parent").get();
+        let button = w.get::<ChildOf>(circle).expect("circle parent").parent();
         assert_eq!(w.get::<GuiAction>(button), Some(&GuiAction::HoverKillCount));
         let bnode = w.get::<Node>(button).unwrap();
         assert_eq!(bnode.width, Val::Px(KILL_COUNTER_CIRCLE_PX));
         assert_eq!(bnode.margin.left, Val::Px(0.0));
-        let row = w.get::<Parent>(button).unwrap().get();
+        let row = w.get::<ChildOf>(button).unwrap().parent();
         assert_eq!(w.get::<Node>(row).unwrap().column_gap, Val::Px(2.0));
-        let kids: Vec<_> = w.get::<Children>(row).unwrap().iter().copied().collect();
+        let kids: Vec<_> = w.get::<Children>(row).unwrap().iter().collect();
         let kill_at = kids.iter().position(|e| *e == button).unwrap();
         assert!(kill_at > 0);
         assert_eq!(
@@ -27843,10 +27846,10 @@ mod m11_w3_lane_a_hud_tests {
         assert_eq!(text_node.margin.top, Val::Px(dy));
         assert_eq!(
             w.get::<TextLayout>(text).unwrap().justify,
-            JustifyText::Center
+            Justify::Center
         );
         let font = w.get::<TextFont>(text).unwrap();
-        assert!((11.0..=12.0).contains(&font.font_size));
+        assert!((11.0..=12.0).contains(&crate::engine_helpers::font_px(font)));
         for (kills, want) in [(0, "0"), (3, "3"), (12, "12")] {
             assert_eq!(kill_count_label(kills), want);
         }
@@ -28222,7 +28225,7 @@ mod m12_w3_lane_a_british_hud_tests {
     fn descendants(world: &World, root: Entity, out: &mut Vec<Entity>) {
         out.push(root);
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 descendants(world, child, out);
             }
         }
@@ -28780,7 +28783,7 @@ mod m12_w3_lane_a_british_hud_tests {
         );
         // A missing negative shield sprite falls back to the heavy shield, tinted crimson.
         let mut icons = UiIconBank::default();
-        let heavy = Handle::<Image>::weak_from_u128(91_001);
+        let heavy = crate::handle_from_u128::<Image>(91_001);
         icons.handles.insert(COVER_ICON_HEAVY.to_string(), heavy.clone());
         assert_eq!(cover_shield_image(&icons, road), Some(heavy));
     }
@@ -28999,7 +29002,7 @@ mod m15_w2_retail_tech_hud_tests {
     fn descendants(world: &World, root: Entity, out: &mut Vec<Entity>) {
         out.push(root);
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 descendants(world, child, out);
             }
         }
@@ -29761,7 +29764,7 @@ mod milestone16_upgrades_and_icons_tests {
     fn descendants(world: &World, root: Entity, out: &mut Vec<Entity>) {
         out.push(root);
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 descendants(world, child, out);
             }
         }
@@ -29859,7 +29862,7 @@ mod milestone16_upgrades_and_icons_tests {
         for (i, name) in M17_HUD_ICONS.iter().enumerate() {
             handles.insert(
                 name.to_string(),
-                Handle::<Image>::weak_from_u128(9_000 + i as u128),
+                crate::handle_from_u128::<Image>(9_000 + i as u128),
             );
         }
         UiIconBank { handles }
@@ -30287,11 +30290,11 @@ mod milestone16_upgrades_and_icons_tests {
         assert_eq!(w.get::<Text>(text_id).unwrap().0, "12");
         assert_eq!(
             w.get::<TextLayout>(text_id).unwrap().justify,
-            JustifyText::Center
+            Justify::Center
         );
-        let circle = w.get::<Parent>(text_id).unwrap().get();
-        let row = w.get::<Parent>(circle).unwrap().get();
-        let kids: Vec<_> = w.get::<Children>(row).unwrap().iter().copied().collect();
+        let circle = w.get::<ChildOf>(text_id).unwrap().parent();
+        let row = w.get::<ChildOf>(circle).unwrap().parent();
+        let kids: Vec<_> = w.get::<Children>(row).unwrap().iter().collect();
         let n = MAX_VET_STARS as usize;
         assert_eq!(kids.len(), n + 1, "five star slots, then the kill circle");
         for star in &kids[..n] {
@@ -30442,7 +30445,7 @@ mod milestone18_wave3_hud_tests {
     fn descendants(world: &World, root: Entity, out: &mut Vec<Entity>) {
         out.push(root);
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 descendants(world, child, out);
             }
         }
@@ -30934,6 +30937,7 @@ mod milestone18_wave3_hud_tests {
 pub(crate) mod milestone20_lane_b_hud_tests {
     use super::m9_w3_lane_b_hud_tests::world_with_faction;
     use super::*;
+    use crate::ui_button::Interaction;
     use crate::lobby::{ReplayFowMode, ReplayPlaybackState};
 
     const FACTIONS: [Faction; 5] = [
@@ -30996,8 +31000,8 @@ pub(crate) mod milestone20_lane_b_hud_tests {
     /// An icon bank holding distinct fake star handles, so the stars spawn and can be told apart.
     fn star_bank() -> UiIconBank {
         let mut handles = HashMap::new();
-        handles.insert(FILLED.to_string(), Handle::<Image>::weak_from_u128(77_001));
-        handles.insert(EMPTY.to_string(), Handle::<Image>::weak_from_u128(77_002));
+        handles.insert(FILLED.to_string(), crate::handle_from_u128::<Image>(77_001));
+        handles.insert(EMPTY.to_string(), crate::handle_from_u128::<Image>(77_002));
         UiIconBank { handles }
     }
 
@@ -31012,7 +31016,7 @@ pub(crate) mod milestone20_lane_b_hud_tests {
     fn descendants(world: &World, root: Entity, out: &mut Vec<Entity>) {
         out.push(root);
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 descendants(world, child, out);
             }
         }
@@ -31028,12 +31032,12 @@ pub(crate) mod milestone20_lane_b_hud_tests {
 
     /// The portrait on the unit card, by its place in `names`.
     fn portrait(app: &mut App, names: &[&str]) -> usize {
-        let image = app.world_mut().query_filtered::<&ImageNode, With<SelectedPortraitImg>>().single(app.world()).image.clone();
+        let image = app.world_mut().query_filtered::<&ImageNode, With<SelectedPortraitImg>>().single(app.world()).unwrap().image.clone();
         (0..names.len()).find(|&i| image == portrait_handle(i)).unwrap_or_else(|| panic!("none of {names:?}"))
     }
 
     fn portrait_handle(i: usize) -> Handle<Image> {
-        Handle::weak_from_u128(35_000 + i as u128)
+        crate::handle_from_u128(35_000 + i as u128)
     }
 
     /// The match HUD over `world` with these portraits to choose from.
@@ -31094,7 +31098,7 @@ pub(crate) mod milestone20_lane_b_hud_tests {
             app.world_mut().resource_mut::<PlayerControlState>().subselection_focus = Some(focus);
             app.update();
             assert_eq!(portrait(&mut app, &faces), face);
-            let label = app.world_mut().query_filtered::<&Text, With<SelectedVetXpBarLabel>>().single(app.world()).0.clone();
+            let label = app.world_mut().query_filtered::<&Text, With<SelectedVetXpBarLabel>>().single(app.world()).unwrap().0.clone();
             assert_eq!(label, bars[ids.iter().position(|&id| id == focus).unwrap()], "his own experience");
         }
     }
@@ -31130,7 +31134,7 @@ pub(crate) mod milestone20_lane_b_hud_tests {
         spawn_hud_with(&mut app, star_bank(), faction);
         app.add_systems(Update, update_resource_and_portrait_hud);
         app.update();
-        let filled = Handle::<Image>::weak_from_u128(77_001);
+        let filled = crate::handle_from_u128::<Image>(77_001);
         let w = app.world();
         let stars: Vec<_> = w
             .iter_entities()
@@ -31930,8 +31934,8 @@ pub(crate) mod milestone20_lane_b_hud_tests {
         let total = app.world().resource::<ReplayPlaybackState>().total_ticks;
         app.world_mut().entity_mut(track).insert((
             bevy::ui::RelativeCursorPosition {
-                normalized_visible_node_rect: bevy::math::Rect::new(0.0, 0.0, 1.0, 1.0),
-                normalized: Some(Vec2::new(0.25, 0.5)),
+                cursor_over: true,
+                normalized: Some(Vec2::new(0.25, 0.5) - 0.5),
             },
             Interaction::Pressed,
         ));
@@ -31950,8 +31954,8 @@ pub(crate) mod milestone20_lane_b_hud_tests {
         app.update();
         app.world_mut().entity_mut(track).insert((
             bevy::ui::RelativeCursorPosition {
-                normalized_visible_node_rect: bevy::math::Rect::new(0.0, 0.0, 1.0, 1.0),
-                normalized: Some(Vec2::new(1.0, 0.5)),
+                cursor_over: true,
+                normalized: Some(Vec2::new(1.0, 0.5) - 0.5),
             },
             Interaction::Pressed,
         ));
@@ -32498,7 +32502,7 @@ mod milestone22_lane_a_gui_tests {
     fn descendants(world: &World, root: Entity, out: &mut Vec<Entity>) {
         out.push(root);
         if let Some(children) = world.get::<Children>(root) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 descendants(world, child, out);
             }
         }
@@ -33744,8 +33748,8 @@ mod m23_kit_card_tests {
             if world.get::<Node>(e).is_some_and(|n| n.display == Display::None) {
                 return false;
             }
-            match world.get::<Parent>(e) {
-                Some(p) => e = p.get(),
+            match world.get::<ChildOf>(e) {
+                Some(p) => e = p.parent(),
                 None => return true,
             }
         }
@@ -34383,6 +34387,7 @@ const UPPER_SHELF_H: f32 = 56.0;
 pub const COMMAND_DECK_TOP_PX: f32 = TASKBAR_MAIN_BAR_H + UPPER_SHELF_H;
 /// The main bar's border on its top, left and right.
 const TASKBAR_BORDER_PX: f32 = 2.0;
+const RESOURCE_PILL_BORDER_PX: f32 = 1.5;
 /// How far the bridge skin runs on under the command card.
 const TASKBAR_CARD_OVERLAP_PX: f32 = 8.0;
 /// Extension tiles (36 retail px each) over each 100 px join span.
@@ -34407,6 +34412,12 @@ pub const MINIMAP_VIEWPORT_CIRCLE: (f32, f32, f32) = (112.0, 110.0, 92.0);
 /// Global UI layers of the minimap chrome. The bezel, the map and the `MAP` / `2ND`
 /// buttons (`minimap.rs`) are a plain root at 0; the glass reflection sits over the
 /// map, the rim buttons over the glass and the bezel.
+/// The panels along the foot of the screen, each over the one before it: the bridge of the bar
+/// runs on over the minimap's frame and under the command card. What stands in the world (point
+/// markers, health bars) is drawn between the bar and the card.
+pub const MINIMAP_LAYER: i32 = -2;
+pub const MAIN_BAR_LAYER: i32 = -1;
+pub const COMMAND_CARD_LAYER: i32 = 1;
 pub const MINIMAP_GLASS_Z: i32 = 1;
 pub const MINIMAP_BUTTONS_Z: i32 = 6;
 
@@ -34537,7 +34548,7 @@ pub fn action_takes_ready_glow(action: GuiAction) -> bool {
     )
 }
 
-fn spawn_ready_glow_image(parent: &mut ChildBuilder, glow: Handle<Image>, size: f32) {
+fn spawn_ready_glow_image(parent: &mut ChildSpawnerCommands, glow: Handle<Image>, size: f32) {
     // 84² glow around a 64² slot: 10 px of bleed on each side at native size.
     let bleed = size * 10.0 / 64.0;
     parent.spawn((
@@ -34555,18 +34566,18 @@ fn spawn_ready_glow_image(parent: &mut ChildBuilder, glow: Handle<Image>, size: 
             ..default()
         },
         Visibility::Hidden,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         ReadyGlow,
     ));
 }
 
-fn spawn_ready_glow(parent: &mut ChildBuilder, icons: &UiIconBank, size: f32) {
+fn spawn_ready_glow(parent: &mut ChildSpawnerCommands, icons: &UiIconBank, size: f32) {
     if let Some(glow) = icons.get(GLOW_STATE_ICON) {
         spawn_ready_glow_image(parent, glow, size);
     }
 }
 
-fn spawn_tab_highlight(parent: &mut ChildBuilder, icons: &UiIconBank) {
+fn spawn_tab_highlight(parent: &mut ChildSpawnerCommands, icons: &UiIconBank) {
     let Some(hl) = icons.get(TAB_HIGHLIGHT_ICON) else {
         return;
     };
@@ -34586,7 +34597,7 @@ fn spawn_tab_highlight(parent: &mut ChildBuilder, icons: &UiIconBank) {
             ..default()
         },
         Visibility::Hidden,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         TabHighlight,
     ));
 }
@@ -34594,7 +34605,7 @@ fn spawn_tab_highlight(parent: &mut ChildBuilder, icons: &UiIconBank) {
 /// `_CommandCard`: the shadow sits at (0, 23) and the card background at (15, 37), so it
 /// starts 15 px left of and 14 px above the card, at the card's scale. It draws under
 /// every other HUD layer (`GlobalZIndex(-1)`).
-fn spawn_command_card_dropshadow(card: &mut ChildBuilder, icons: &UiIconBank) {
+fn spawn_command_card_dropshadow(card: &mut ChildSpawnerCommands, icons: &UiIconBank) {
     let Some(shadow) = icons.get(COMMAND_CARD_DROPSHADOW_ICON) else {
         return;
     };
@@ -34610,7 +34621,7 @@ fn spawn_command_card_dropshadow(card: &mut ChildBuilder, icons: &UiIconBank) {
             ..default()
         },
         GlobalZIndex(-1),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
@@ -34619,7 +34630,7 @@ fn spawn_command_card_dropshadow(card: &mut ChildBuilder, icons: &UiIconBank) {
 /// portrait and the unit info panel. The bar is about three centres wide at this scale, so
 /// it is laid as three centres with the middle one mirrored (its edges then meet
 /// themselves, with no seam): one centre pulled across the bar smeared the steel sideways.
-fn spawn_taskbar_bridge_skin(bar: &mut ChildBuilder, icons: &UiIconBank) {
+fn spawn_taskbar_bridge_skin(bar: &mut ChildSpawnerCommands, icons: &UiIconBank) {
     let (Some(left), Some(center), Some(right)) = (
         icons.get(SEASONAL_BRIDGE_PIECES[0].0),
         icons.get(SEASONAL_BRIDGE_PIECES[1].0),
@@ -34632,16 +34643,17 @@ fn spawn_taskbar_bridge_skin(bar: &mut ChildBuilder, icons: &UiIconBank) {
     bar.spawn((
         Node {
             position_type: PositionType::Absolute,
-            // Placed from inside the bar's 2 px border: reach back over it, and run on
-            // under the command card, which draws later, so no join is left to rounding.
+            // Placed from inside the bar's 2 px border: reach back over it, past the window's
+            // foot, and run on under the command card, which draws later, so no join is left to
+            // rounding.
             left: Val::Px(-TASKBAR_BORDER_PX),
             top: Val::Px(-TASKBAR_BORDER_PX),
-            right: Val::Px(-TASKBAR_BORDER_PX - TASKBAR_CARD_OVERLAP_PX),
-            bottom: Val::Px(0.0),
+            right: Val::Px(-3.0 * TASKBAR_BORDER_PX - TASKBAR_CARD_OVERLAP_PX),
+            bottom: Val::Px(-TASKBAR_BORDER_PX),
             flex_direction: FlexDirection::Row,
             ..default()
         },
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         HudPart::Attic,
     ))
     .with_children(|row| {
@@ -34659,7 +34671,7 @@ fn spawn_taskbar_bridge_skin(bar: &mut ChildBuilder, icons: &UiIconBank) {
                     ..default()
                 },
                 BackgroundColor(TASKBAR_STEEL),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         };
         steel(Val::Px(0.0), (TASKBAR_SHADOW_ROWS * k).ceil(), Val::Auto);
@@ -34681,7 +34693,7 @@ fn spawn_taskbar_bridge_skin(bar: &mut ChildBuilder, icons: &UiIconBank) {
                     height: Val::Percent(100.0),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         };
         // Retail lays its extension tile over the two join spans; the join sprites
@@ -34723,7 +34735,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
             },
             FollowsMinimap::Grows,
             GlobalZIndex(-1),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             FactionHudRoot,
         ));
     }
@@ -34740,7 +34752,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
             },
             GlobalZIndex(MINIMAP_GLASS_Z),
             FollowsMinimap::Grows,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             FactionHudRoot,
         ));
     }
@@ -34759,7 +34771,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
             GlobalZIndex(MINIMAP_BUTTONS_Z),
             FollowsMinimap::Grows,
             Visibility::Inherited,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             MinimapButtonsRoot,
             FactionHudRoot,
         ))
@@ -34772,7 +34784,6 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                 root.spawn((
                     Button,
                     button_node(button, HudLayout::Classic, 1.0),
-                    BorderRadius::MAX,
                     button,
                     action,
                 ))
@@ -34785,7 +34796,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                                 height: Val::Percent(100.0),
                                 ..default()
                             },
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                         ));
                     }
                     None => {
@@ -34799,11 +34810,11 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                         btn.spawn((
                             Text::new(glyph),
                             TextFont {
-                                font_size: 10.0,
+                                font_size: FontSize::Px(10.0),
                                 ..default()
                             },
                             TextColor(HUD_GOLD),
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                         ));
                     }
                 });
@@ -34811,7 +34822,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
             root.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: 11.0,
+                    font_size: FontSize::Px(11.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD_BRIGHT),
@@ -34824,7 +34835,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                 },
                 BackgroundColor(Color::srgba(0.04, 0.05, 0.06, 0.88)),
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 MinimapButtonTooltip,
             ));
         });
@@ -34873,7 +34884,7 @@ fn select_and_jump(
     ctrl.selected.insert(pick.0);
     ctrl.selected_building = None;
     ctrl.human_playing_team0 = true;
-    if let Ok(mut cam) = cam_q.get_single_mut() {
+    if let Ok(mut cam) = cam_q.single_mut() {
         cam.focus.x = pick.1;
         cam.focus.z = pick.2;
     }
@@ -34927,7 +34938,7 @@ pub fn handle_minimap_action_buttons(
     mut state: ResMut<MinimapActionsState>,
     mut pause: ResMut<PauseMenuState>,
     mut cam_q: Query<&mut RtsCamera>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     mouse: Res<ButtonInput<MouseButton>>,
     pings: Option<ResMut<crate::chat_ping::TacticalPingState>>,
     chat: Option<ResMut<crate::chat_ping::ChatState>>,
@@ -34950,7 +34961,7 @@ pub fn handle_minimap_action_buttons(
         if *interaction != Interaction::Pressed {
             continue;
         }
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
         if let (MinimapAction::PlayerList, Some(tab)) = (action, players_tab.as_mut()) {
             tab.open = !tab.open;
         }
@@ -34991,7 +35002,7 @@ pub fn handle_minimap_action_buttons(
         );
     }
     sim.issue_player_commands(&[SimCommand::TacticalPing { kind, x: hit.x, z: hit.z }]);
-    sfx.send(GameSfx::MapPing);
+    sfx.write(GameSfx::MapPing);
     state.attack_ping_armed = false;
     crate::input::claim_ui_pointer(&mut ctrl, true);
 }
@@ -35012,14 +35023,14 @@ pub fn sync_minimap_button_art(
     mut tooltip: Query<(&mut Text, &mut Visibility), (With<MinimapButtonTooltip>, Without<MinimapButtonsRoot>)>,
     mut root: Query<&mut Visibility, (With<MinimapButtonsRoot>, Without<MinimapButtonTooltip>)>,
 ) {
-    if let Ok(mut vis) = root.get_single_mut() {
+    if let Ok(mut vis) = root.single_mut() {
         vis.set_if_neq(if ctrl.show_tactical_map {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
     }
-    if let Ok((mut text, mut vis)) = tooltip.get_single_mut() {
+    if let Ok((mut text, mut vis)) = tooltip.single_mut() {
         match state.hovered {
             Some(action) => {
                 if text.0 != action.tooltip() {
@@ -35134,7 +35145,7 @@ pub fn sync_vp_bar_polish(
             .map(|f| (f, true))
             .chain(axis.iter().map(|f| (f, false)));
         for ((ent, children), local) in fills {
-            let has = children.is_some_and(|c| c.iter().any(|&k| caps.get(k).is_ok()));
+            let has = children.is_some_and(|c| c.iter().any(|k| caps.get(k).is_ok()));
             if !has {
                 spawn_vp_polish_children(&mut commands, ent, icons, local);
             }
@@ -35173,7 +35184,7 @@ fn spawn_vp_polish_children(commands: &mut Commands, fill: Entity, icons: &UiIco
             } else {
                 node.right = Val::Px(-2.0);
             }
-            f.spawn((ImageNode::new(cap), node, PickingBehavior::IGNORE, VpEndCap));
+            f.spawn((ImageNode::new(cap), node, Pickable::IGNORE, VpEndCap));
         }
         if let Some(flash) = icons.get(flash_sym) {
             f.spawn((
@@ -35196,7 +35207,7 @@ fn spawn_vp_polish_children(commands: &mut Commands, fill: Entity, icons: &UiIco
                     ..default()
                 },
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 VpSegmentFlash(local),
             ));
         }
@@ -35264,7 +35275,7 @@ pub fn sync_vp_bar_fill(
             &mut Node,
             Option<&mut ImageNode>,
             Option<&mut BackgroundColor>,
-            Option<&Parent>,
+            Option<&ChildOf>,
             Has<crate::VpAlliesFill>,
         ),
         Or<(With<crate::VpAlliesFill>, With<crate::VpAxisFill>)>,
@@ -35316,11 +35327,11 @@ pub fn sync_vp_bar_fill(
         let Some(parent) = parent else {
             continue;
         };
-        if let Ok(mut track) = tracks.get_mut(parent.get())
+        if let Ok(mut track) = tracks.get_mut(parent.parent())
             && track.0 != VP_BAR_TRACK {
                 track.0 = VP_BAR_TRACK;
             }
-        let Ok(siblings) = children_q.get(parent.get()) else {
+        let Ok(siblings) = children_q.get(parent.parent()) else {
             continue;
         };
         for &sib in siblings {
@@ -35360,19 +35371,19 @@ pub fn sync_ready_glows_and_tab_highlight(
     >,
     slot_checks: Query<&Node, With<CommanderSlotCheck>>,
     tab_art: Query<&ImageNode, (With<BuildingTabState>, Without<ReadyGlow>, Without<TabHighlight>)>,
-    mut glows: Query<(&Parent, &mut ImageNode, &mut Visibility), (With<ReadyGlow>, Without<TabHighlight>)>,
-    mut highlights: Query<(&Parent, &mut Visibility), (With<TabHighlight>, Without<ReadyGlow>)>,
+    mut glows: Query<(&ChildOf, &mut ImageNode, &mut Visibility), (With<ReadyGlow>, Without<TabHighlight>)>,
+    mut highlights: Query<(&ChildOf, &mut Visibility), (With<TabHighlight>, Without<ReadyGlow>)>,
 ) {
     let alpha = ready_glow_alpha(time.elapsed_secs());
     for (parent, mut img, mut vis) in &mut glows {
-        let siblings = children_q.get(parent.get()).ok();
+        let siblings = children_q.get(parent.parent()).ok();
         let ready = siblings.is_some_and(|kids| {
             let icon_ready = kids
                 .iter()
-                .any(|&k| tile_icons.get(k).is_ok_and(|i| icon_reads_ready(i.color)));
+                .any(|k| tile_icons.get(k).is_ok_and(|i| icon_reads_ready(i.color)));
             let bought = kids
                 .iter()
-                .any(|&k| slot_checks.get(k).is_ok_and(|n| n.display != Display::None));
+                .any(|k| slot_checks.get(k).is_ok_and(|n| n.display != Display::None));
             icon_ready && !bought
         });
         if ready {
@@ -35389,9 +35400,9 @@ pub fn sync_ready_glows_and_tab_highlight(
             .collect()
     });
     for (parent, mut vis) in &mut highlights {
-        let on = children_q.get(parent.get()).is_ok_and(|kids| {
+        let on = children_q.get(parent.parent()).is_ok_and(|kids| {
             kids.iter()
-                .any(|&k| tab_art.get(k).is_ok_and(|img| active.contains(&img.image)))
+                .any(|k| tab_art.get(k).is_ok_and(|img| active.contains(&img.image)))
         });
         vis.set_if_neq(if on {
             Visibility::Inherited
@@ -35403,7 +35414,7 @@ pub fn sync_ready_glows_and_tab_highlight(
 
 /// Click on a friendly Demo Charge's overhead "Detonate!" button. `main.rs` forwards it
 /// to `SimCommand::DetonateDemoCharge { charge_id }`.
-#[derive(Event, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetonateDemoChargeRequest {
     pub charge_id: u32,
 }
@@ -35504,7 +35515,7 @@ pub fn sync_demo_charge_decorators(
     let replay_active = replay_playback_active(replay.as_deref());
     let local_pid = sim.local_player_id;
     let scale = ui_scale.map_or(1.0, |s| s.0).max(0.01);
-    let cam = cameras.get_single().ok();
+    let cam = cameras.single().ok();
     let mut seen = std::collections::HashSet::new();
     let mut states: Vec<(u32, String, Option<f32>)> = Vec::new();
     for (ent, mut deco, mut node, mut vis) in &mut existing {
@@ -35514,7 +35525,7 @@ pub fn sync_demo_charge_decorators(
             .iter()
             .find(|c| c.id == deco.charge_id && demo_charge_shows_detonate(c, local_pid))
         else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         seen.insert(charge.id);
@@ -35619,11 +35630,11 @@ fn spawn_demo_charge_decorator(
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::FlexStart,
+                border_radius: BorderRadius::all(Val::Px(6.0)),
                 ..default()
             },
             BackgroundColor(Color::NONE),
-            BorderColor(Color::NONE),
-            BorderRadius::all(Val::Px(6.0)),
+            BorderColor::all(Color::NONE),
             Visibility::Hidden,
             GlobalZIndex(DETONATE_Z_INDEX),
             DemoChargeDecorator {
@@ -35647,8 +35658,8 @@ fn spawn_demo_charge_decorator(
                 } else {
                     Color::srgba(0.45, 0.08, 0.06, 0.92)
                 }),
-                BorderColor(Color::srgba(0.95, 0.80, 0.40, 0.95)),
-                PickingBehavior::IGNORE,
+                BorderColor::all(Color::srgba(0.95, 0.80, 0.40, 0.95)),
+                Pickable::IGNORE,
             ))
             .with_children(|frame| {
                 if let Some(bx) = get(DETONATE_BOX_ICON) {
@@ -35660,7 +35671,7 @@ fn spawn_demo_charge_decorator(
                             height: Val::Percent(100.0),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         DetonateBoxArt(charge_id),
                     ));
                 }
@@ -35672,7 +35683,7 @@ fn spawn_demo_charge_decorator(
                             height: Val::Px(33.0),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
                 if let Some(plug) = get(DETONATE_PLUG_ICON) {
@@ -35685,14 +35696,14 @@ fn spawn_demo_charge_decorator(
                             height: Val::Px(11.0),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
             });
             btn.spawn((
                 Text::new(label),
                 TextFont {
-                    font_size: 12.0,
+                    font_size: FontSize::Px(12.0),
                     ..default()
                 },
                 TextColor(if progress.is_some() {
@@ -35704,7 +35715,7 @@ fn spawn_demo_charge_decorator(
                     margin: UiRect::top(Val::Px(5.0)),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 DemoChargePlantLabel(charge_id),
             ));
             btn.spawn((
@@ -35716,13 +35727,13 @@ fn spawn_demo_charge_decorator(
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.85)),
-                BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.9)),
+                BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.9)),
                 if progress.is_some() {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 DemoChargePlantTrack(charge_id),
             ))
             .with_children(|track| {
@@ -35733,7 +35744,7 @@ fn spawn_demo_charge_decorator(
                         ..default()
                     },
                     BackgroundColor(DEMO_PLANT_FILL),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     DemoChargePlantFill(charge_id),
                 ));
             });
@@ -35748,8 +35759,8 @@ fn spawn_demo_charge_decorator(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn handle_detonate_demo_charge_clicks(
     mut ctrl: ResMut<PlayerControlState>,
-    mut requests: EventWriter<DetonateDemoChargeRequest>,
-    mut sfx: EventWriter<GameSfx>,
+    mut requests: MessageWriter<DetonateDemoChargeRequest>,
+    mut sfx: MessageWriter<GameSfx>,
     icons: Option<Res<UiIconBank>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -35761,7 +35772,7 @@ pub fn handle_detonate_demo_charge_clicks(
         Option<&mut BorderColor>,
     )>,
     pressed: Query<(&Interaction, &DemoChargeDecorator), Changed<Interaction>>,
-    rects: Query<(&DemoChargeDecorator, &ComputedNode, &GlobalTransform, &Visibility)>,
+    rects: Query<(&DemoChargeDecorator, &ComputedNode, &UiGlobalTransform, &Visibility)>,
     mut box_art: Query<(&DetonateBoxArt, &mut ImageNode)>,
 ) {
     let mut hovered = false;
@@ -35779,9 +35790,8 @@ pub fn handle_detonate_demo_charge_clicks(
             && bg.0 != want_bg {
                 bg.0 = want_bg;
             }
-        if let Some(mut border) = border
-            && border.0 != want_border {
-                border.0 = want_border;
+        if let Some(mut border) = border {
+                border.set_if_neq(BorderColor::all(want_border));
             }
     }
     let mut fire: Vec<u32> = Vec::new();
@@ -35794,7 +35804,7 @@ pub fn handle_detonate_demo_charge_clicks(
     // the cursor fires even when the UI picking missed it this frame.
     let clicked = mouse.as_deref().is_some_and(|m| m.just_pressed(MouseButton::Left));
     if clicked
-        && let Some((cursor, slop)) = windows.get_single().ok().and_then(|w| {
+        && let Some((cursor, slop)) = windows.single().ok().and_then(|w| {
             w.physical_cursor_position()
                 .map(|c| (c, DETONATE_HIT_SLOP_PX * w.scale_factor()))
         }) {
@@ -35802,7 +35812,7 @@ pub fn handle_detonate_demo_charge_clicks(
                 if *vis == Visibility::Hidden {
                     continue;
                 }
-                if detonate_button_hit(cursor, gt.translation().truncate(), node.size(), slop) {
+                if detonate_button_hit(cursor, gt.translation, node.size(), slop) {
                     // Any decorator under the cursor keeps the click off the battlefield.
                     hovered = true;
                     if deco.ready && !fire.contains(&deco.charge_id) {
@@ -35815,8 +35825,8 @@ pub fn handle_detonate_demo_charge_clicks(
         crate::input::claim_ui_pointer(&mut ctrl, true);
     }
     for charge_id in fire {
-        requests.send(DetonateDemoChargeRequest { charge_id });
-        sfx.send(GameSfx::EventCue);
+        requests.write(DetonateDemoChargeRequest { charge_id });
+        sfx.write(GameSfx::EventCue);
     }
     let Some(icons) = icons else {
         return;
@@ -35975,7 +35985,7 @@ fn spawn_m26_action_bar(commands: &mut Commands) {
                 row_gap: Val::Px(4.0),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             GlobalZIndex(5),
             crate::MapScopedEntity,
         ))
@@ -36001,18 +36011,18 @@ fn spawn_m26_action_bar(commands: &mut Commands) {
                         ..default()
                     },
                     BackgroundColor(bg),
-                    BorderColor(HUD_GOLD_BRIGHT),
+                    BorderColor::all(HUD_GOLD_BRIGHT),
                     button,
                 ))
                 .with_children(|b| {
                     b.spawn((
                         Text::new(""),
                         TextFont {
-                            font_size: 13.0,
+                            font_size: FontSize::Px(13.0),
                             ..default()
                         },
                         TextColor(HUD_GOLD_BRIGHT),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         M26ActionLabel(button),
                     ));
                 });
@@ -36027,7 +36037,7 @@ pub fn handle_m26_action_bar(
     mut commands: Commands,
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     mut buttons: Query<(&Interaction, &M26ActionButton, &mut Node)>,
     mut labels: Query<(&M26ActionLabel, &mut Text)>,
@@ -36077,10 +36087,10 @@ pub fn handle_m26_action_bar(
     }
     crate::input::claim_ui_pointer(&mut ctrl, hovered);
     if arm_rally && crate::input::arm_building_rally(&sim.world, pid, &mut ctrl) {
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
     }
     if let Some(cmd) = send {
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
         ctrl.human_playing_team0 = true;
         if matches!(cmd, SimCommand::CancelBuilding { .. }) {
             ctrl.selected_building = None;
@@ -36714,10 +36724,10 @@ fn spawn_overhead_bar(commands: &mut Commands, icons: Option<&UiIconBank>, targe
                 ..default()
             },
             BackgroundColor(Color::srgba(0.03, 0.03, 0.03, 0.85)),
-            BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.95)),
+            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.95)),
             Visibility::Hidden,
             GlobalZIndex(3),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             OverheadBar(target),
             crate::MapScopedEntity,
         ))
@@ -36729,7 +36739,7 @@ fn spawn_overhead_bar(commands: &mut Commands, icons: Option<&UiIconBank>, targe
                     ..default()
                 },
                 BackgroundColor(HUD_GREEN),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 OverheadBarFill(target),
             ));
             if let Some(skin) = skin {
@@ -36743,7 +36753,7 @@ fn spawn_overhead_bar(commands: &mut Commands, icons: Option<&UiIconBank>, targe
                         height: Val::Percent(100.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
         });
@@ -36763,11 +36773,11 @@ pub fn sync_m26_overhead_bars(
 ) {
     let want = overhead_bars(&sim.world, sim.local_player_id, &ctrl);
     let scale = ui_scale.map_or(1.0, |s| s.0).max(0.01);
-    let cam = cameras.get_single().ok();
+    let cam = cameras.single().ok();
     let mut seen = std::collections::HashSet::new();
     for (ent, bar, mut node, mut vis) in &mut bars {
         let Some((_, anchor, _, _)) = want.iter().find(|w| w.0 == bar.0) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         seen.insert(bar.0);
@@ -36878,7 +36888,7 @@ pub struct SoldierHpPip(pub usize);
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoldierHpPipFill(pub usize);
 
-pub(crate) fn spawn_soldier_hp_row(parent: &mut ChildBuilder) {
+pub(crate) fn spawn_soldier_hp_row(parent: &mut ChildSpawnerCommands) {
     parent
         .spawn((
             Node {
@@ -36888,7 +36898,7 @@ pub(crate) fn spawn_soldier_hp_row(parent: &mut ChildBuilder) {
                 margin: UiRect::top(Val::Px(3.0)),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             SoldierHpRow,
         ))
         .with_children(|row| {
@@ -36903,8 +36913,8 @@ pub(crate) fn spawn_soldier_hp_row(parent: &mut ChildBuilder) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.02, 0.02, 0.02, 0.8)),
-                    BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.9)),
-                    PickingBehavior::IGNORE,
+                    BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.9)),
+                    Pickable::IGNORE,
                     SoldierHpPip(i),
                 ))
                 .with_child((
@@ -36914,7 +36924,7 @@ pub(crate) fn spawn_soldier_hp_row(parent: &mut ChildBuilder) {
                         ..default()
                     },
                     BackgroundColor(SOLDIER_HP_GREEN),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     SoldierHpPipFill(i),
                 ));
             }
@@ -36928,7 +36938,7 @@ pub fn sync_soldier_hp_breakdown(
     mut commands: Commands,
     sim: Res<SimResource>,
     ctrl: Res<PlayerControlState>,
-    anchor: Query<&Parent, With<SelectedUnitVetText>>,
+    anchor: Query<&ChildOf, With<SelectedUnitVetText>>,
     mut rows: Query<&mut Node, (With<SoldierHpRow>, Without<SoldierHpPip>, Without<SoldierHpPipFill>)>,
     mut pips: Query<
         (&SoldierHpPip, &mut Node, &mut BorderColor),
@@ -36940,8 +36950,8 @@ pub fn sync_soldier_hp_breakdown(
     >,
 ) {
     if rows.is_empty() {
-        if let Ok(parent) = anchor.get_single() {
-            commands.entity(parent.get()).with_children(spawn_soldier_hp_row);
+        if let Ok(parent) = anchor.single() {
+            commands.entity(parent.parent()).with_children(spawn_soldier_hp_row);
         }
         return;
     }
@@ -36968,9 +36978,7 @@ pub fn sync_soldier_hp_breakdown(
             Some(s) if s.dead => SOLDIER_HP_DEAD_OUTLINE,
             _ => Color::srgba(0.0, 0.0, 0.0, 0.9),
         };
-        if border.0 != outline {
-            border.0 = outline;
-        }
+        border.set_if_neq(BorderColor::all(outline));
     }
     for (fill, mut node, mut bg) in &mut fills {
         let Some(slot) = slots.get(fill.0) else {
@@ -37094,7 +37102,7 @@ const TRANSPORT_SEAT_SELECTED_BG: Color = Color::srgba(0.24, 0.30, 0.18, 0.98);
 const TRANSPORT_SEAT_BORDER: Color = Color::srgba(0.48, 0.54, 0.60, 0.88);
 const TRANSPORT_SEAT_EMPTY_BORDER: Color = Color::srgba(0.30, 0.33, 0.36, 0.45);
 
-fn spawn_transport_panel_row(parent: &mut ChildBuilder) {
+fn spawn_transport_panel_row(parent: &mut ChildSpawnerCommands) {
     parent
         .spawn((
             Node {
@@ -37121,15 +37129,15 @@ fn spawn_transport_panel_row(parent: &mut ChildBuilder) {
                         ..default()
                     },
                     BackgroundColor(TRANSPORT_SEAT_BG),
-                    BorderColor(TRANSPORT_SEAT_BORDER),
+                    BorderColor::all(TRANSPORT_SEAT_BORDER),
                     TransportPanelButton(i),
                 ))
                 .with_children(|b| {
                     b.spawn((
                         Text::new(""),
-                        TextFont { font_size: 8.5, ..default() },
+                        TextFont { font_size: FontSize::Px(8.5), ..default() },
                         TextColor(Color::srgb(0.86, 0.88, 0.82)),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         TransportPanelLabel(i),
                     ));
                     if i > 0 {
@@ -37143,7 +37151,7 @@ fn spawn_transport_panel_row(parent: &mut ChildBuilder) {
                                 ..default()
                             },
                             BackgroundColor(SOLDIER_HP_GREEN),
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                             TransportPanelHpFill(i),
                         ));
                     }
@@ -37159,7 +37167,7 @@ pub fn sync_transport_panel(
     mut commands: Commands,
     sim: Res<SimResource>,
     ctrl: Res<PlayerControlState>,
-    anchor: Query<&Parent, With<SelectedUnitVetText>>,
+    anchor: Query<&ChildOf, With<SelectedUnitVetText>>,
     mut rows: Query<&mut Node, (With<TransportPanelRow>, Without<TransportPanelButton>, Without<TransportPanelHpFill>)>,
     mut buttons: Query<
         (&TransportPanelButton, &mut Node, &mut BackgroundColor, &mut BorderColor),
@@ -37172,8 +37180,8 @@ pub fn sync_transport_panel(
     >,
 ) {
     if rows.is_empty() {
-        if let Ok(parent) = anchor.get_single() {
-            commands.entity(parent.get()).with_children(spawn_transport_panel_row);
+        if let Ok(parent) = anchor.single() {
+            commands.entity(parent.parent()).with_children(spawn_transport_panel_row);
         }
         return;
     }
@@ -37204,9 +37212,7 @@ pub fn sync_transport_panel(
         if bg.0 != want_bg {
             bg.0 = want_bg;
         }
-        if border.0 != want_border {
-            border.0 = want_border;
-        }
+        border.set_if_neq(BorderColor::all(want_border));
     }
     for (l, mut text, mut color) in &mut labels {
         let (want, dim) = match l.0 {
@@ -37243,7 +37249,7 @@ pub fn sync_transport_panel(
 pub fn handle_transport_panel_clicks(
     sim: Res<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     buttons: Query<(&Interaction, &TransportPanelButton, &Node)>,
 ) {
     let mut hovered = false;
@@ -37275,7 +37281,7 @@ pub fn handle_transport_panel_clicks(
         return;
     }
     crate::input::select_only_squad(&mut ctrl, id);
-    sfx.send(GameSfx::UiClick);
+    sfx.write(GameSfx::UiClick);
 }
 
 /// Marks an overhead decorator whose unit symbol [`sync_m28_overhead_symbols`] checked.
@@ -37345,13 +37351,13 @@ pub fn sync_m28_overhead_symbols(
             sized
                 || children_q
                     .get(e)
-                    .is_ok_and(|cs| cs.iter().any(|c| tints.contains(*c)))
+                    .is_ok_and(|cs| cs.iter().any(|c| tints.contains(c)))
         };
-        let Some(shield) = kids.iter().copied().find(|&e| is_shield(e)) else {
+        let Some(shield) = kids.iter().find(|&e| is_shield(e)) else {
             continue;
         };
         let symbol = children_q.get(shield).ok().and_then(|cs| {
-            cs.iter().copied().find(|&c| {
+            cs.iter().find(|&c| {
                 images.contains(c)
                     && nodes
                         .get(c)
@@ -37375,7 +37381,7 @@ pub fn sync_m28_overhead_symbols(
                             margin: UiRect::top(Val::Px(5.0)),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ))
                     .id();
                 commands.entity(shield).add_child(sym);
@@ -37529,7 +37535,7 @@ fn spawn_construction_bar(commands: &mut Commands, icons: Option<&UiIconBank>, d
             },
             Visibility::Hidden,
             GlobalZIndex(3),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             ConstructionBar(defense_id),
             crate::MapScopedEntity,
         ))
@@ -37543,18 +37549,18 @@ fn spawn_construction_bar(commands: &mut Commands, icons: Option<&UiIconBank>, d
                             height: Val::Px(13.0),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
                 None => {
                     root.spawn((
                         Text::new("+"),
                         TextFont {
-                            font_size: 10.0,
+                            font_size: FontSize::Px(10.0),
                             ..default()
                         },
                         TextColor(HUD_GOLD_BRIGHT),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
             }
@@ -37568,8 +37574,8 @@ fn spawn_construction_bar(commands: &mut Commands, icons: Option<&UiIconBank>, d
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.06, 0.07, 0.08, 0.90)),
-                BorderColor(Color::srgba(0.30, 0.32, 0.34, 0.95)),
-                PickingBehavior::IGNORE,
+                BorderColor::all(Color::srgba(0.30, 0.32, 0.34, 0.95)),
+                Pickable::IGNORE,
             ))
             .with_children(|bar| {
                 bar.spawn((
@@ -37579,7 +37585,7 @@ fn spawn_construction_bar(commands: &mut Commands, icons: Option<&UiIconBank>, d
                         ..default()
                     },
                     BackgroundColor(CONSTRUCTION_AMBER),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     ConstructionBarFill(defense_id),
                 ));
                 for art in [skin, frame].into_iter().flatten() {
@@ -37593,18 +37599,18 @@ fn spawn_construction_bar(commands: &mut Commands, icons: Option<&UiIconBank>, d
                             height: Val::Percent(100.0),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
             });
             root.spawn((
                 Text::new(construction_bar_label(0.0)),
                 TextFont {
-                    font_size: 10.0,
+                    font_size: FontSize::Px(10.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 ConstructionBarLabel(defense_id),
             ));
         });
@@ -37630,12 +37636,12 @@ pub fn sync_construction_progress_bars(
 ) {
     let want = construction_progress_bars(&sim.world, sim.local_player_id);
     let scale = ui_scale.map_or(1.0, |s| s.0).max(0.01);
-    let cam = cameras.get_single().ok();
+    let cam = cameras.single().ok();
     let (w, h) = CONSTRUCTION_BAR_SIZE;
     let mut seen = HashSet::new();
     for (ent, bar, mut node, mut vis) in &mut bars {
         let Some(view) = want.iter().find(|v| v.defense_id == bar.0) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         seen.insert(bar.0);
@@ -38058,7 +38064,7 @@ fn spawn_under_attack_cue_row(commands: &mut Commands, icons: Option<&UiIconBank
                 ..default()
             },
             BackgroundColor(Color::srgba(0.22, 0.03, 0.02, 0.86)),
-            BorderColor(accent),
+            BorderColor::all(accent),
             UnderAttackCueButton {
                 cue_id: cue.id,
                 squad: cue.squad,
@@ -38075,18 +38081,18 @@ fn spawn_under_attack_cue_row(commands: &mut Commands, icons: Option<&UiIconBank
                             height: Val::Px(16.0),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
                 None => {
                     r.spawn((
                         Text::new("!"),
                         TextFont {
-                            font_size: 14.0,
+                            font_size: FontSize::Px(14.0),
                             ..default()
                         },
                         TextColor(accent),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
             }
@@ -38098,17 +38104,17 @@ fn spawn_under_attack_cue_row(commands: &mut Commands, icons: Option<&UiIconBank
                         height: Val::Px(20.0),
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             r.spawn((
                 Text::new(cue.label.clone()),
                 TextFont {
-                    font_size: 11.5,
+                    font_size: FontSize::Px(11.5),
                     ..default()
                 },
                 TextColor(Color::srgb(1.0, 0.90, 0.82)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         })
         .id()
@@ -38142,7 +38148,7 @@ pub fn sync_under_attack_cues(
                     row_gap: Val::Px(4.0),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 FollowsMinimap::StandsOn,
                 UnderAttackCueContainer,
                 FactionHudRoot,
@@ -38153,14 +38159,12 @@ pub fn sync_under_attack_cues(
     let mut present = HashSet::new();
     for (ent, row, mut border) in &mut rows {
         let Some(cue) = alerts.cue(row.cue_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         present.insert(row.cue_id);
         let c = cue.kind.accent().with_alpha(alpha);
-        if border.0 != c {
-            border.0 = c;
-        }
+        border.set_if_neq(BorderColor::all(c));
     }
     let icons = icons.as_deref();
     for cue in &alerts.cues {
@@ -38203,7 +38207,7 @@ pub fn handle_under_attack_cue_clicks(
     alerts: Res<UnderAttackAlerts>,
     mut ctrl: ResMut<PlayerControlState>,
     mut cam_q: Query<&mut RtsCamera>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     buttons: Query<&Interaction, With<UnderAttackCueButton>>,
     pressed: Query<(&Interaction, &UnderAttackCueButton), Changed<Interaction>>,
 ) {
@@ -38215,8 +38219,8 @@ pub fn handle_under_attack_cue_clicks(
             continue;
         }
         if let Some((x, z)) = apply_under_attack_cue_click(&sim.world, &alerts, row.cue_id, &mut ctrl) {
-            sfx.send(GameSfx::UiClick);
-            if let Ok(mut cam) = cam_q.get_single_mut() {
+            sfx.write(GameSfx::UiClick);
+            if let Ok(mut cam) = cam_q.single_mut() {
                 cam.focus.x = x;
                 cam.focus.z = z;
             }
@@ -38274,11 +38278,11 @@ pub fn sync_roster_selection_frames(
                     border: UiRect::all(Val::Px(2.0)),
                     ..default()
                 },
-                BorderColor(HUD_GOLD),
+                BorderColor::all(HUD_GOLD),
                 BackgroundColor(Color::NONE),
                 Visibility::Hidden,
                 ZIndex(3),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 NoChrome,
                 RosterSelectFrame { squad_id },
             ))
@@ -38295,7 +38299,7 @@ pub fn sync_roster_selection_frames(
                             ..default()
                         },
                         BackgroundColor(HUD_GOLD_BRIGHT),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
             })
@@ -38311,9 +38315,7 @@ pub fn sync_roster_selection_frames(
         match roster_select_style(sel, focus == Some(frame.squad_id)) {
             Some((b, wash, _)) => {
                 vis.set_if_neq(Visibility::Inherited);
-                if border.0 != b {
-                    border.0 = b;
-                }
+                border.set_if_neq(BorderColor::all(b));
                 if bg.0 != wash {
                     bg.0 = wash;
                 }
@@ -38367,11 +38369,11 @@ pub fn sync_guc_attack_flash(
                     border: UiRect::all(Val::Px(2.0)),
                     ..default()
                 },
-                BorderColor(HUD_RED),
+                BorderColor::all(HUD_RED),
                 BackgroundColor(Color::NONE),
                 Visibility::Hidden,
                 ZIndex(4),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 GucAttackFlash { squad_id },
             ))
             .with_children(|o| {
@@ -38385,18 +38387,18 @@ pub fn sync_guc_attack_flash(
                 };
                 match attack_icon.clone() {
                     Some(h) => {
-                        o.spawn((ImageNode::new(h), node, PickingBehavior::IGNORE, GucAttackFlashIcon { squad_id }));
+                        o.spawn((ImageNode::new(h), node, Pickable::IGNORE, GucAttackFlashIcon { squad_id }));
                     }
                     None => {
                         o.spawn((
                             Text::new("X"),
                             TextFont {
-                                font_size: 12.0,
+                                font_size: FontSize::Px(12.0),
                                 ..default()
                             },
                             TextColor(HUD_RED),
                             node,
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                         ));
                     }
                 }
@@ -38409,9 +38411,7 @@ pub fn sync_guc_attack_flash(
         if alerts.is_under_attack(flash.squad_id) {
             vis.set_if_neq(Visibility::Inherited);
             let b = HUD_RED.with_alpha(alpha);
-            if border.0 != b {
-                border.0 = b;
-            }
+            border.set_if_neq(BorderColor::all(b));
             let fill = Color::srgba(0.85, 0.05, 0.0, 0.22 * alpha);
             if bg.0 != fill {
                 bg.0 = fill;
@@ -38672,11 +38672,11 @@ pub fn capture_meter_px(kind: poz2_sim::PointKind) -> f32 {
 /// capture. `icon` draws the point's symbol into the cap's box. [`sync_capture_point_meters`]
 /// animates it.
 pub fn spawn_capture_point_meter(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     art: &CapturePointArt,
     point_id: poz2_sim::PointId,
     kind: poz2_sim::PointKind,
-    icon: impl FnOnce(&mut ChildBuilder),
+    icon: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     use crate::capture_points::{METER_BOX, METER_CAP_BOX};
     let s = capture_meter_px(kind);
@@ -38695,20 +38695,19 @@ pub fn spawn_capture_point_meter(
     parent
         .spawn((
             Node { width: Val::Px(s), height: Val::Px(s), flex_shrink: 0.0, ..default() },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ))
         .with_children(|m| {
             match art.frame.clone() {
                 Some(frame) => {
-                    m.spawn((ImageNode::new(frame), layer(full), PickingBehavior::IGNORE));
+                    m.spawn((ImageNode::new(frame), layer(full), Pickable::IGNORE));
                 }
                 // No install: a plain dark disc where the dial's face is.
                 None => {
                     m.spawn((
-                        layer([9.0, 2.0, 56.0, 56.0]),
+                        Node { border_radius: BorderRadius::MAX, ..layer([9.0, 2.0, 56.0, 56.0]) },
                         BackgroundColor(Color::srgba(0.06, 0.07, 0.08, 0.92)),
-                        BorderRadius::MAX,
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 }
             }
@@ -38717,27 +38716,27 @@ pub fn spawn_capture_point_meter(
                 m.spawn((
                     ImageNode::new(track).with_color(CAPTURE_METER_TRACK),
                     layer(full),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             m.spawn((
                 ImageNode::default().with_color(Color::NONE),
                 layer(full),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 CaptureMeterRing(point_id),
             ));
             if let Some(cap) = art.cap.clone() {
-                m.spawn((ImageNode::new(cap), layer(METER_CAP_BOX), PickingBehavior::IGNORE));
+                m.spawn((ImageNode::new(cap), layer(METER_CAP_BOX), Pickable::IGNORE));
             }
             // The cap's own middle is a little above its box's: its lower edge is shadow.
             let [x, y, w, h] = METER_CAP_BOX;
-            m.spawn((layer([x, y - 1.0, w, h]), PickingBehavior::IGNORE)).with_children(icon);
+            m.spawn((layer([x, y - 1.0, w, h]), Pickable::IGNORE)).with_children(icon);
             if let Some(arrow) = art.arrow.clone() {
                 m.spawn((
                     ImageNode::new(arrow),
                     layer([59.0, 17.0, 26.0, 26.0]),
                     Visibility::Hidden,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     CaptureMeterArrow(point_id),
                 ));
             }
@@ -38754,7 +38753,7 @@ pub fn sync_capture_point_meters(
     icons: Option<Res<UiIconBank>>,
     mut rings: Query<(&CaptureMeterRing, &mut ImageNode), Without<CaptureMeterArrow>>,
     mut arrows: Query<
-        (&CaptureMeterArrow, &mut Transform, &mut Visibility, &mut ImageNode),
+        (&CaptureMeterArrow, &mut UiTransform, &mut Visibility, &mut ImageNode),
         Without<CaptureMeterRing>,
     >,
 ) {
@@ -38788,11 +38787,7 @@ pub fn sync_capture_point_meters(
     for (arrow, mut tf, mut vis, mut img) in &mut arrows {
         let Some(v) = view_of(arrow.0) else { continue };
         vis.set_if_neq(if v.active && !v.contested { Visibility::Inherited } else { Visibility::Hidden });
-        tf.rotation = if v.arrow_up {
-            Quat::IDENTITY
-        } else {
-            Quat::from_rotation_z(std::f32::consts::PI)
-        };
+        tf.rotation = if v.arrow_up { Rot2::IDENTITY } else { Rot2::PI };
         set_neq!(img.color, Color::WHITE.with_alpha(0.6 + 0.4 * v.pulse));
     }
 }
@@ -38892,7 +38887,7 @@ pub fn sync_overhead_vehicle_criticals(
                         ..default()
                     },
                     Visibility::Hidden,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     OverheadCriticalIcon {
                         squad_id: ui.squad_id,
                         slot: slot as u8,
@@ -38914,7 +38909,7 @@ pub fn sync_overhead_vehicle_criticals(
                         ..default()
                     },
                     Visibility::Hidden,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     OverheadRecrewBadge { squad_id: ui.squad_id },
                 ))
                 .id();
@@ -39211,7 +39206,7 @@ pub struct OfferToast(pub u8);
 #[derive(Component)]
 pub struct RematchPanel;
 
-fn m41_button(parent: &mut ChildBuilder, button: M41HudButton, label: &str, width: f32) {
+fn m41_button(parent: &mut ChildSpawnerCommands, button: M41HudButton, label: &str, width: f32) {
     parent
         .spawn((
             Button,
@@ -39225,23 +39220,23 @@ fn m41_button(parent: &mut ChildBuilder, button: M41HudButton, label: &str, widt
                 ..default()
             },
             BackgroundColor(REPLAY_IDLE_BG),
-            BorderColor(Color::srgba(0.54, 0.62, 0.70, 0.90)),
+            BorderColor::all(Color::srgba(0.54, 0.62, 0.70, 0.90)),
         ))
         .with_child((
             Text::new(label),
-            TextFont { font_size: 10.5, ..default() },
+            TextFont { font_size: FontSize::Px(10.5), ..default() },
             TextColor(HUD_GOLD),
-            TextLayout::new_with_justify(JustifyText::Center),
-            PickingBehavior::IGNORE,
+            TextLayout::justify(Justify::Center),
+            Pickable::IGNORE,
         ));
 }
 
-fn m41_text(parent: &mut ChildBuilder, role: M41HudText, size: f32, color: Color) {
+fn m41_text(parent: &mut ChildSpawnerCommands, role: M41HudText, size: f32, color: Color) {
     parent.spawn((
         Text::new(""),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         role,
     ));
 }
@@ -39261,7 +39256,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
                 row_gap: Val::Px(4.0),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             GlobalZIndex(45),
         ))
         .with_children(|root| {
@@ -39278,7 +39273,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.04, 0.05, 0.065, 0.93)),
-                BorderColor(Color::srgba(0.62, 0.58, 0.40, 0.95)),
+                BorderColor::all(Color::srgba(0.62, 0.58, 0.40, 0.95)),
                 Interaction::default(),
             ))
             .with_children(|panel| {
@@ -39337,7 +39332,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
                 ..default()
             },
             hud_layout::ClearOfCallIns(12.0),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             GlobalZIndex(46),
         ))
         .with_children(|col| {
@@ -39354,7 +39349,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.06, 0.09, 0.07, 0.95)),
-                    BorderColor(Color::srgba(0.42, 0.95, 0.46, 0.9)),
+                    BorderColor::all(Color::srgba(0.42, 0.95, 0.46, 0.9)),
                     Interaction::default(),
                 ))
                 .with_children(|card| {
@@ -39391,7 +39386,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.94)),
-            BorderColor(Color::srgba(0.86, 0.74, 0.46, 0.95)),
+            BorderColor::all(Color::srgba(0.86, 0.74, 0.46, 0.95)),
             Interaction::default(),
             GlobalZIndex(236),
         ))
@@ -39568,7 +39563,7 @@ pub fn sync_m41_hud(
     >,
     mut texts: Query<(&M41HudText, &mut Text, &mut Node), Without<M41HudButton>>,
     names: NameSource,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
 ) {
     let (Some(mut sim), Some(mut ctrl)) = (sim, ctrl) else {
         return;
@@ -39593,7 +39588,7 @@ pub fn sync_m41_hud(
             continue;
         }
         pointer_busy = true;
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
         match button {
             M41HudButton::PinOverlay => ctrl.team_overlay.pinned = !ctrl.team_overlay.pinned,
             M41HudButton::Rematch { swap } => {
@@ -39817,15 +39812,15 @@ pub struct M26HudPlugin;
 
 impl Plugin for M26HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_event::<DetonateDemoChargeRequest>()
+        app.add_message::<DetonateDemoChargeRequest>()
             // The Milestone 41 lobby panels read typed characters (a no-op when the input
             // plugin already registered it).
-            .add_event::<bevy::input::keyboard::KeyboardInput>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
             .init_resource::<MinimapActionsState>()
             .init_resource::<VpDrainState>()
             .init_resource::<UnderAttackAlerts>()
             .init_resource::<HudPulse>()
-            .add_systems(PreUpdate, pulse_hud.after(bevy::input::InputSystem).after(bevy::ui::UiSystem::Focus))
+            .add_systems(PreUpdate, pulse_hud.after(bevy::input::InputSystems).after(bevy::ui::UiSystems::Focus))
             .add_systems(
                 Update,
                 (
@@ -39935,6 +39930,7 @@ impl Plugin for M26HudPlugin {
 
 #[cfg(test)]
 mod m26_lane_b_hud_tests {
+    use crate::ui_button::{Button, Interaction};
     use super::*;
     use poz2_sim::SquadRole;
 
@@ -40021,7 +40017,7 @@ mod m26_lane_b_hud_tests {
         }
         let mut handles = HashMap::new();
         for (i, name) in names.iter().enumerate() {
-            handles.insert(name.to_string(), Handle::<Image>::weak_from_u128(26_000 + i as u128));
+            handles.insert(name.to_string(), crate::handle_from_u128::<Image>(26_000 + i as u128));
         }
         UiIconBank { handles }
     }
@@ -40263,7 +40259,7 @@ mod m26_lane_b_hud_tests {
                 .spawn((Node::default(), BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.85))))
                 .id();
             let mut fill = world.spawn((
-                ImageNode::new(Handle::<Image>::weak_from_u128(137_001)),
+                ImageNode::new(crate::handle_from_u128::<Image>(137_001)),
                 Node { width: Val::Percent(100.0), ..default() },
             ));
             if allies {
@@ -40274,7 +40270,7 @@ mod m26_lane_b_hud_tests {
             let fill = fill.id();
             let frame = world
                 .spawn((
-                    ImageNode::new(Handle::<Image>::weak_from_u128(137_002)),
+                    ImageNode::new(crate::handle_from_u128::<Image>(137_002)),
                     Node { position_type: PositionType::Absolute, ..default() },
                 ))
                 .id();
@@ -40355,7 +40351,7 @@ mod m26_lane_b_hud_tests {
         let world = app.world_mut();
         let root = world
             .query_filtered::<Entity, With<DemoChargeDecorator>>()
-            .single(world);
+            .single(world).unwrap();
         let mut kids = Vec::new();
         descendants(world, root, &mut kids);
         assert!(kids.iter().any(|&k| world.get::<Text>(k).is_some_and(|t| t.0 == DETONATE_LABEL)));
@@ -40374,8 +40370,8 @@ mod m26_lane_b_hud_tests {
     fn detonate_click_sends_the_request_and_blocks_click_through() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .add_event::<DetonateDemoChargeRequest>()
-            .add_event::<GameSfx>()
+            .add_message::<DetonateDemoChargeRequest>()
+            .add_message::<GameSfx>()
             .insert_resource(PlayerControlState::default())
             .add_systems(Update, handle_detonate_demo_charge_clicks);
         let btn = app
@@ -40411,7 +40407,7 @@ mod m26_lane_b_hud_tests {
             app.world().resource::<PlayerControlState>().ui_pointer_busy,
             "a press on the decorator never reaches the battlefield"
         );
-        let events = app.world().resource::<Events<DetonateDemoChargeRequest>>();
+        let events = app.world().resource::<Messages<DetonateDemoChargeRequest>>();
         let got: Vec<_> = events.get_cursor().read(events).copied().collect();
         assert_eq!(
             got,
@@ -40420,7 +40416,7 @@ mod m26_lane_b_hud_tests {
         );
         // Holding the press does not fire again.
         app.update();
-        let events = app.world().resource::<Events<DetonateDemoChargeRequest>>();
+        let events = app.world().resource::<Messages<DetonateDemoChargeRequest>>();
         assert_eq!(events.get_cursor().read(events).count(), 1);
     }
 
@@ -40438,7 +40434,7 @@ mod m26_lane_b_hud_tests {
             .init_resource::<PauseMenuState>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_systems(Update, handle_minimap_action_buttons);
         let cam = app.world_mut().spawn(RtsCamera {
             focus: Vec3::ZERO,
@@ -40484,7 +40480,7 @@ mod m26_lane_b_hud_tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<crate::chat_ping::TacticalPingState>()
             .init_resource::<crate::chat_ping::ChatState>()
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_systems(Update, handle_minimap_action_buttons);
         app.world_mut().resource_mut::<PlayerControlState>().hover_world = Some(Vec3::new(20.0, 0.0, -30.0));
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
@@ -40513,7 +40509,7 @@ mod m26_lane_b_hud_tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<crate::chat_ping::TacticalPingState>()
             .init_resource::<crate::chat_ping::ChatState>()
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_systems(Update, handle_minimap_action_buttons);
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
         app.update();
@@ -40566,7 +40562,7 @@ mod m26_lane_b_hud_tests {
         let (root_z, root_overflow, root_vis) = {
             let (z, node, vis) = world
                 .query_filtered::<(&GlobalZIndex, &Node, &Visibility), With<MinimapButtonsRoot>>()
-                .single(world);
+                .single(world).unwrap();
             (z.0, node.overflow, *vis)
         };
         assert!(root_z > glass_z && root_z > 0, "buttons z {root_z} vs glass {glass_z}");
@@ -40640,7 +40636,7 @@ mod m26_lane_b_hud_tests {
             .init_resource::<PauseMenuState>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_plugins(M26HudPlugin);
         // No window, camera, icon bank or HUD: nothing panics.
         app.update();
@@ -40663,6 +40659,7 @@ mod m26_lane_b_hud_tests {
 
 #[cfg(test)]
 mod m26_pass_2b_hud_tests {
+    use crate::ui_button::Interaction;
     use super::*;
     use poz2_sim::SquadRole;
 
@@ -41032,7 +41029,7 @@ mod m26_pass_2b_hud_tests {
         w.squads.get_mut(&c).unwrap().garrisoned_in = Some(5);
         w.world_buildings[0].occupants.push(c);
         let mut app = App::new();
-        app.add_event::<GameSfx>()
+        app.add_message::<GameSfx>()
             .insert_resource(super::m31_lane_c_hud_tests::sim_resource(w))
             .insert_resource(ctrl)
             .add_systems(Update, handle_m26_action_bar);
@@ -41153,6 +41150,7 @@ mod m26_pass_2b_hud_tests {
 
 #[cfg(test)]
 pub(crate) mod m31_lane_c_hud_tests {
+    use crate::ui_button::{Button, Interaction};
     use super::*;
     use poz2_sim::SquadRole;
 
@@ -41228,7 +41226,7 @@ pub(crate) mod m31_lane_c_hud_tests {
         let handles = names
             .iter()
             .enumerate()
-            .map(|(i, n)| (n.to_string(), Handle::<Image>::weak_from_u128(31_000 + i as u128)))
+            .map(|(i, n)| (n.to_string(), crate::handle_from_u128::<Image>(31_000 + i as u128)))
             .collect();
         UiIconBank { handles }
     }
@@ -41475,7 +41473,7 @@ pub(crate) mod m31_lane_c_hud_tests {
             .insert_resource(sim_resource(w))
             .insert_resource(PlayerControlState::default())
             .insert_resource(alerts)
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_systems(Update, handle_under_attack_cue_clicks);
         let cam = app
             .world_mut()
@@ -41548,7 +41546,7 @@ pub(crate) mod m31_lane_c_hud_tests {
             .find(|(f, _)| f.squad_id == id)
             .unwrap()
             .1;
-        assert!(border.0.to_srgba().red > 0.9 && border.0.alpha() >= 0.45);
+        assert!(border.top.to_srgba().red > 0.9 && border.top.alpha() >= 0.45);
         let rows: Vec<UnderAttackCueButton> = app
             .world_mut()
             .query::<&UnderAttackCueButton>()
@@ -41777,8 +41775,8 @@ pub(crate) mod m31_lane_c_hud_tests {
         app.update();
         let state = |app: &mut App| {
             let world = app.world_mut();
-            let ring = world.query::<(&CaptureMeterRing, &ImageNode)>().single(world).1.clone();
-            let arrow = *world.query::<(&CaptureMeterArrow, &Visibility)>().single(world).1;
+            let ring = world.query::<(&CaptureMeterRing, &ImageNode)>().single(world).unwrap().1.clone();
+            let arrow = *world.query::<(&CaptureMeterArrow, &Visibility)>().single(world).unwrap().1;
             (ring.image, ring.color.with_alpha(1.0), arrow)
         };
         assert_eq!(state(&mut app), (quarter, Color::srgb(0.30, 0.78, 1.0), Visibility::Inherited));
@@ -41811,7 +41809,7 @@ pub(crate) mod m31_lane_c_hud_tests {
         assert_eq!(overhead_critical_icon(&w.squads[&inf]), None, "infantry has no criticals");
         w.squads.get_mut(&tank).unwrap().engine_damaged = false;
 
-        let crit = Handle::<Image>::weak_from_u128(31_500);
+        let crit = crate::handle_from_u128::<Image>(31_500);
         let mut icons = bank(&[]);
         icons.handles.insert(CRIT_ENGINE_DAMAGED_ICON.to_string(), crit.clone());
         let mut app = App::new();
@@ -41890,7 +41888,7 @@ pub(crate) mod m31_lane_c_hud_tests {
             .init_resource::<PauseMenuState>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_plugins(M26HudPlugin);
         app.update();
         app.update();
@@ -41922,7 +41920,7 @@ mod m33_lane_b_tests {
         let handles = names
             .iter()
             .enumerate()
-            .map(|(i, n)| (n.to_string(), Handle::<Image>::weak_from_u128(33_000 + i as u128)))
+            .map(|(i, n)| (n.to_string(), crate::handle_from_u128::<Image>(33_000 + i as u128)))
             .collect();
         UiIconBank { handles }
     }
@@ -42061,9 +42059,9 @@ mod m33_lane_b_tests {
         let mut w = world();
         let tank = squad_at(&mut w, 0, SquadRole::LightTank, -30.0, 6.0);
         let mut icons = bank(&[]);
-        let engine = Handle::<Image>::weak_from_u128(33_101);
-        let gun = Handle::<Image>::weak_from_u128(33_102);
-        let recrew = Handle::<Image>::weak_from_u128(33_103);
+        let engine = crate::handle_from_u128::<Image>(33_101);
+        let gun = crate::handle_from_u128::<Image>(33_102);
+        let recrew = crate::handle_from_u128::<Image>(33_103);
         icons.handles.insert(CRIT_ENGINE_DAMAGED_ICON.to_string(), engine.clone());
         icons.handles.insert(CRIT_MAIN_GUN_ICON.to_string(), gun.clone());
         icons.handles.insert(RECREW_DECORATOR_ICON.to_string(), recrew.clone());
@@ -42276,7 +42274,7 @@ mod m35_lane_b_hud_tests {
         let world = app.world_mut();
         let root = world
             .query_filtered::<Entity, With<DemoChargeDecorator>>()
-            .single(world);
+            .single(world).unwrap();
         assert_eq!(world.get::<GlobalZIndex>(root).map(|z| z.0), Some(DETONATE_Z_INDEX));
         assert!(!world.get::<DemoChargeDecorator>(root).unwrap().ready);
         let label = |world: &mut World| {
@@ -42741,7 +42739,7 @@ const FIXED_CARD_VEIL_INSET: f32 = 4.0;
 
 /// The recessed empty cells and the greyed veils of the 4x3 grid. `veils == false`
 /// spawns the recesses (under the panels), `true` the veils (over them).
-fn spawn_fixed_card_cells(card: &mut ChildBuilder, veils: bool) {
+fn spawn_fixed_card_cells(card: &mut ChildSpawnerCommands, veils: bool) {
     card.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -42751,7 +42749,7 @@ fn spawn_fixed_card_cells(card: &mut ChildBuilder, veils: bool) {
             height: Val::Px(FIXED_CARD_GRID_H),
             ..default()
         },
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_children(|grid| {
         for slot in 0..poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS {
@@ -42779,7 +42777,7 @@ fn spawn_fixed_card_cells(card: &mut ChildBuilder, veils: bool) {
                         ..node
                     },
                     BackgroundColor(FIXED_CARD_VEIL_SHADE),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     NoChrome,
                     FixedCardVeil(slot),
                 ));
@@ -42788,8 +42786,8 @@ fn spawn_fixed_card_cells(card: &mut ChildBuilder, veils: bool) {
                 grid.spawn((
                     node,
                     BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.92)),
-                    BorderColor(Color::srgba(0.01, 0.012, 0.016, 0.95)),
-                    PickingBehavior::IGNORE,
+                    BorderColor::all(Color::srgba(0.01, 0.012, 0.016, 0.95)),
+                    Pickable::IGNORE,
                     Chrome::Plate(Plate::Well),
                     FixedCardRecess,
                 ))
@@ -42803,7 +42801,7 @@ fn spawn_fixed_card_cells(card: &mut ChildBuilder, veils: bool) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.36, 0.39, 0.43, 0.35)),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
         }
@@ -42851,8 +42849,8 @@ pub fn sync_fixed_command_card(
     // Tiles of the visible panel, in spawn order.
     let mut panel_tiles: Vec<Entity> = rows
         .iter()
-        .filter_map(|row| layers.get(*row).ok())
-        .flat_map(|kids| kids.iter().copied())
+        .filter_map(|row| layers.get(row).ok())
+        .flat_map(|kids| kids.iter())
         .filter(|e| tiles.contains(*e))
         .collect();
     panel_tiles.sort_unstable();
@@ -42905,7 +42903,7 @@ pub fn sync_fixed_command_card(
             if kit.abilities.get(i).is_some_and(KitAbilityTile::is_info));
         let key = slot.filter(|_| !informs);
         for kid in kids.iter() {
-            if let Ok(mut letter) = letters.get_mut(*kid)
+            if let Ok(mut letter) = letters.get_mut(kid)
                 && letter.0 != key
             {
                 letter.0 = key;
@@ -42974,7 +42972,7 @@ pub fn sync_ai_copilot_banner(
         Some(left) if !takeover => afk_warning_banner_text(left, &hotkey),
         _ => ai_copilot_banner_text(&hotkey),
     };
-    let Ok(mut node) = banner.get_single_mut() else {
+    let Ok(mut node) = banner.single_mut() else {
         if on {
             spawn_ai_copilot_banner(&mut commands, &line);
         }
@@ -42984,7 +42982,7 @@ pub fn sync_ai_copilot_banner(
     if node.display != display {
         node.display = display;
     }
-    if let Ok(mut t) = text.get_single_mut()
+    if let Ok(mut t) = text.single_mut()
         && t.0 != line {
             t.0 = line;
         }
@@ -43006,19 +43004,19 @@ fn spawn_ai_copilot_banner(commands: &mut Commands, line: &str) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.07, 0.10, 0.16, 0.90)),
-            BorderColor(Color::srgba(0.42, 0.78, 1.0, 0.95)),
-            PickingBehavior::IGNORE,
+            BorderColor::all(Color::srgba(0.42, 0.78, 1.0, 0.95)),
+            Pickable::IGNORE,
             GlobalZIndex(40),
             AiCopilotBanner,
         ))
         .with_child((
             Text::new(line),
             TextFont {
-                font_size: 17.0,
+                font_size: FontSize::Px(17.0),
                 ..default()
             },
             TextColor(Color::srgb(0.82, 0.93, 1.0)),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             AiCopilotBannerText,
         ));
 }
@@ -43091,8 +43089,8 @@ mod m39_lane_b1_card_tests {
         let world = app.world_mut();
         let panel = world
             .query_filtered::<Entity, With<CommandGridBase>>()
-            .single(world);
-        let parent = world.get::<Parent>(panel).unwrap().get();
+            .single(world).unwrap();
+        let parent = world.get::<ChildOf>(panel).unwrap().parent();
         world.get::<Node>(parent).unwrap().clone()
     }
 
@@ -43106,11 +43104,11 @@ mod m39_lane_b1_card_tests {
             .map(|(e, _)| e)
             .unwrap();
         let mut out = Vec::new();
-        let rows: Vec<Entity> = world.get::<Children>(panel).unwrap().iter().copied().collect();
+        let rows: Vec<Entity> = world.get::<Children>(panel).unwrap().iter().collect();
         for row in rows {
             let Some(kids) = world.get::<Children>(row) else { continue };
             for tile in kids.iter() {
-                let (Some(action), Some(node)) = (world.get::<GuiAction>(*tile), world.get::<Node>(*tile)) else {
+                let (Some(action), Some(node)) = (world.get::<GuiAction>(tile), world.get::<Node>(tile)) else {
                     continue;
                 };
                 if node.width == Val::Px(0.0) || node.display == Display::None {
@@ -43348,6 +43346,7 @@ mod m39_lane_b1_card_tests {
 pub(crate) mod m41_gui_tests {
     use super::milestone20_lane_b_hud_tests::{overlay_text, playing, press, replay_app};
     use super::*;
+    use crate::ui_button::Interaction;
     use crate::lobby::{ReplayFowMode, ReplayPlaybackState};
     use poz2_map::{CoverGrid, Heightfield, MapPoint, ScenarioInfo, ScenarioMap};
     use poz2_sim::{MatchRules, MatchSetup};
@@ -43530,7 +43529,7 @@ pub(crate) mod m41_gui_tests {
     fn hud_system_spawns_shows_the_overlay_and_sends_on_click() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
-        app.add_event::<GameSfx>();
+        app.add_message::<GameSfx>();
         let mut sim = super::m31_lane_c_hud_tests::sim_resource(two_v_two(&MatchRules::allied_logistics()));
         sim.local_player_id = 0;
         app.insert_resource(sim);
@@ -43543,7 +43542,7 @@ pub(crate) mod m41_gui_tests {
         app.update();
         let panel_display = |app: &mut App| {
             let mut q = app.world_mut().query_filtered::<&Node, With<TeamOverlayPanel>>();
-            q.single(app.world()).display
+            q.single(app.world()).unwrap().display
         };
         assert_eq!(panel_display(&mut app), Display::Flex);
         let text = |app: &mut App, role: M41HudText| {
@@ -43610,12 +43609,12 @@ pub(crate) mod m41_gui_tests {
         let mut app = replay_app(Some(playing()));
         let track = {
             let mut q = app.world_mut().query_filtered::<Entity, With<ReplayTimelineTrack>>();
-            q.single(app.world())
+            q.single(app.world()).unwrap()
         };
         let total = app.world().resource::<ReplayPlaybackState>().total_ticks;
         let at = |x: f32| bevy::ui::RelativeCursorPosition {
-            normalized_visible_node_rect: bevy::math::Rect::new(0.0, 0.0, 1.0, 1.0),
-            normalized: Some(Vec2::new(x, 0.5)),
+            cursor_over: true,
+            normalized: Some(Vec2::new(x, 0.5) - 0.5),
         };
         app.world_mut().entity_mut(track).insert((at(0.25), Interaction::Pressed));
         app.update();
@@ -43857,6 +43856,7 @@ mod m44_lane_b_gui_tests {
 
 #[cfg(test)]
 mod m47d_gui_tests {
+    use crate::ui_button::Interaction;
     use super::*;
 
     /// JD: "still missing the ability to set rally point from a base structure". A squad
@@ -43864,7 +43864,7 @@ mod m47d_gui_tests {
     /// right click (the rally order) for the HUD.
     #[test]
     fn a_hidden_hud_button_left_hovered_does_not_eat_world_clicks() {
-        let tf = GlobalTransform::from_translation(Vec3::new(100.0, 100.0, 0.0));
+        let tf = UiGlobalTransform::from_xy(100.0, 100.0);
         // Hidden or laid out to nothing: no size, so the pointer cannot be over it.
         let hidden = ComputedNode::default();
         let cursor = Some(Vec2::new(100.0, 100.0));
@@ -43957,8 +43957,8 @@ mod bug010_build_menu_paging_tests {
         let world = app.world_mut();
         let mut panels = world.query::<(&CommandGridPanel, &Children)>();
         let (_, kids) = panels.iter(world).find(|(p, _)| p.0 == CommandGridMode::SecondaryBuild).unwrap();
-        let layer = *kids.iter().find(|e| world.get::<card_cells::CellLayer>(**e).is_some()).unwrap();
-        let kids: Vec<Entity> = world.get::<Children>(layer).unwrap().iter().copied().collect();
+        let layer = kids.iter().find(|e| world.get::<card_cells::CellLayer>(*e).is_some()).unwrap();
+        let kids: Vec<Entity> = world.get::<Children>(layer).unwrap().iter().collect();
         kids.into_iter()
             .filter_map(|e| app.world().get::<GuiAction>(e).map(|a| (*a, e)))
             .collect()
@@ -43979,7 +43979,7 @@ mod bug010_build_menu_paging_tests {
         app.world()
             .get::<Children>(e)?
             .iter()
-            .find_map(|k| app.world().get::<TileRetailLetter>(*k))
+            .find_map(|k| app.world().get::<TileRetailLetter>(k))
             .and_then(|l| l.0)
     }
 
@@ -44638,8 +44638,8 @@ mod m57_lane_d_hud_tests {
                 assert_eq!(tip.0, "Prioritize Vehicles");
             }
         }
-        assert_eq!(switch_glow(false, 3.0).color, Color::NONE);
-        assert!((0..40).all(|t| switch_glow(true, t as f32 * 0.1).color.alpha() > 0.4), "never fades out");
+        assert_eq!(switch_glow(false, 3.0)[0].color, Color::NONE);
+        assert!((0..40).all(|t| switch_glow(true, t as f32 * 0.1)[0].color.alpha() > 0.4), "never fades out");
     }
 
     #[test]
@@ -44893,7 +44893,7 @@ mod m60_lane_c_gui_tests {
             .query::<(&RosterSelectFrame, &Visibility, &BorderColor, &BackgroundColor)>()
             .iter(app.world())
             .find(|(f, ..)| f.squad_id == squad)
-            .map(|(f, v, b, bg)| (*f, *v, b.0, bg.0))
+            .map(|(f, v, b, bg)| (*f, *v, b.top, bg.0))
             .expect("selection frame on the roster card");
         (vis, border, bg)
     }
@@ -44962,6 +44962,7 @@ mod m60_lane_c_gui_tests {
 
 #[cfg(test)]
 mod m66_lane_c_ui_tests {
+    use crate::ui_button::{Button, Interaction};
     use super::m9_w3_lane_b_hud_tests::world_with_faction;
     use super::*;
 
@@ -45050,7 +45051,7 @@ mod m66_lane_c_ui_tests {
             commands_queue.apply(&mut world);
         }
         let mut q = world.query_filtered::<(&Node, &GlobalZIndex), With<CommanderPreviewCard>>();
-        let (node, z) = q.single(&world);
+        let (node, z) = q.single(&world).unwrap();
         assert_eq!(node.display, Display::None, "hidden until a portrait is hovered");
         assert_eq!(node.left, Val::Percent(50.0));
         assert_eq!(node.margin.left, Val::Px(-COMMANDER_PREVIEW_WIDTH_PX * 0.5), "centered");
@@ -45084,7 +45085,7 @@ mod m66_lane_c_ui_tests {
         commands_queue.apply(app.world_mut());
         let card_display = |app: &mut App| {
             let mut q = app.world_mut().query_filtered::<&Node, With<CommanderPreviewCard>>();
-            q.single(app.world()).display
+            q.single(app.world()).unwrap().display
         };
         app.update();
         assert_eq!(card_display(&mut app), Display::None);
@@ -45162,14 +45163,14 @@ mod m66_lane_c_ui_tests {
         let mut commands = Commands::new(&mut commands_queue, &world);
         spawn_coh2_bottom_and_commander_hud(&mut commands, &icons, Faction::Soviet);
         commands_queue.apply(&mut world);
-        let strip = world.query_filtered::<Entity, With<GlobalTrainingStrip>>().single(&world);
-        let roster = world.query_filtered::<Entity, With<TopRightInfantryRoster>>().single(&world);
-        let parent_of = |world: &World, e: Entity| world.get::<Parent>(e).map(|p| p.get());
+        let strip = world.query_filtered::<Entity, With<GlobalTrainingStrip>>().single(&world).unwrap();
+        let roster = world.query_filtered::<Entity, With<TopRightInfantryRoster>>().single(&world).unwrap();
+        let parent_of = |world: &World, e: Entity| world.get::<ChildOf>(e).map(|p| p.parent());
         assert_eq!(parent_of(&world, strip), parent_of(&world, roster), "same row");
         let row = parent_of(&world, strip).unwrap();
         assert_eq!(world.get::<Node>(row).unwrap().flex_direction, FlexDirection::Row);
         assert_eq!(world.get::<Node>(strip).unwrap().flex_direction, FlexDirection::Row);
-        let tiles: Vec<Entity> = world.get::<Children>(strip).unwrap().iter().copied().collect();
+        let tiles: Vec<Entity> = world.get::<Children>(strip).unwrap().iter().collect();
         assert_eq!(tiles.len(), GLOBAL_TRAINING_SLOTS);
         for (i, t) in tiles.iter().enumerate() {
             assert_eq!(world.get::<GuiAction>(*t), Some(&GuiAction::CancelGlobalTraining(i)));
@@ -45256,8 +45257,8 @@ mod m66_lane_c_ui_tests {
             .insert_resource(PauseMenuState::default())
             .insert_resource(crate::keybinds::KeybindConfig::default())
             .insert_resource(OptionsModalState::default())
-            .add_event::<GameSfx>()
-            .add_event::<bevy::app::AppExit>()
+            .add_message::<GameSfx>()
+            .add_message::<bevy::app::AppExit>()
             .add_systems(Update, handle_pause_menu);
         app
     }
@@ -45363,7 +45364,7 @@ mod m66_lane_c_ui_tests {
             assert!(asked(&app).is_none() && !left(&app));
             assert!(app.world().resource::<PauseMenuState>().open, "one press, one window");
         }
-        assert!(app.world().resource::<Events<bevy::app::AppExit>>().is_empty());
+        assert!(app.world().resource::<Messages<bevy::app::AppExit>>().is_empty());
 
         click(&mut app, PauseMenuBtn::QuitMatch);
         app.world_mut().spawn((LeaveButton::Leave, Interaction::Pressed));
@@ -45992,6 +45993,7 @@ mod mortar_pit_card_tests;
 mod colorblind_palette_tests {
     use super::*;
     use crate::accessibility::with_palette;
+    use crate::ui_button::{Button, Interaction};
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, rect_of, spawn_screen, ui_app, with};
 
     fn options_app(w: f32, h: f32) -> App {
@@ -46003,7 +46005,7 @@ mod colorblind_palette_tests {
             .add_plugins(crate::ui_theme::UiFacesPlugin)
             .init_resource::<PlayerControlState>()
             .insert_resource(OptionsModalState { open: true, ..default() })
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_plugins(crate::lobby::escape_stack::EscapeStackPlugin)
             .add_systems(Update, (handle_options_modal, sync_wallpaper_row).chain());
         spawn_screen(&mut app, |commands, _| spawn_options_modal(commands, &crate::lobby::GameOptions::default()));
@@ -46020,7 +46022,7 @@ mod colorblind_palette_tests {
     }
 
     fn shown_palette(app: &mut App) -> String {
-        app.world_mut().query_filtered::<&Text, With<PaletteValueText>>().single(app.world()).0.clone()
+        app.world_mut().query_filtered::<&Text, With<PaletteValueText>>().single(app.world()).unwrap().0.clone()
     }
 
     #[test]
@@ -46165,7 +46167,7 @@ mod colorblind_palette_tests {
 
     fn afk_edge(app: &mut App) -> Color {
         let field = with::<AfkField>(app)[0];
-        app.world().get::<BorderColor>(field).unwrap().0
+        app.world().get::<BorderColor>(field).unwrap().top
     }
 
     /// The AFK time takes ten seconds more or less, Off, and any typed number, which ends up
@@ -46364,7 +46366,7 @@ mod general_name_tests {
     #[test]
     fn the_tab_overlay_names_the_generals() {
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins).add_event::<GameSfx>();
+        app.add_plugins(MinimalPlugins).add_message::<GameSfx>();
         app.insert_resource(sim());
         let mut ctrl = PlayerControlState::default();
         (ctrl.team_overlay.pinned, ctrl.team_overlay.visible) = (true, true);

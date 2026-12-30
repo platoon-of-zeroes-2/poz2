@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::lobby::widgets::{button, text};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome_tests::{ui_app, with};
 
 #[test]
@@ -164,7 +165,7 @@ fn a_switch_repaints_what_is_already_there() {
     let panel = with::<Skin>(&mut app)[0];
     let look = |app: &App| {
         let ink = app.world().get::<TextColor>(said).unwrap().0;
-        let edge = app.world().get::<BorderColor>(chip).unwrap().0;
+        let edge = app.world().get::<BorderColor>(chip).unwrap().top;
         let plates = [chip, panel].map(|e| app.world().get::<Chrome>(e).copied());
         (ink, edge, plates)
     };
@@ -242,7 +243,7 @@ fn the_faces_know_every_letter_and_their_digits_share_a_width() {
         let set = crate::ui_font::menu_face(face);
         assert!(crate::ui_font::font_covers(&set, crate::ui_font::REQUIRED_UI_GLYPHS));
         assert!(crate::ui_font::font_covers(&set, marks));
-        assert!(Font::try_from_bytes(set.clone()).is_ok());
+        assert!(crate::ui_font::tests::bevy_takes(&set));
         let (plain, even) = (crate::ui_font::tests::digit_widths(face), crate::ui_font::tests::digit_widths(&set));
         assert!(plain.iter().any(|w| *w != plain[0]) && even.iter().all(|w| *w == even[0]), "{plain:?} {even:?}");
         // Of normal width, or no star and no arrow would be looked for in another face.
@@ -277,7 +278,7 @@ fn a_switch_changes_the_faces_too() {
         ] {
             wear(&mut app, id);
             let face = |app: &App, e| app.world().get::<TextFont>(e).unwrap().font.clone();
-            assert_eq!((face(&app, said), face(&app, heading)), (body.clone(), fonts.display.clone()), "{id:?}");
+            assert_eq!((face(&app, said), face(&app, heading)), (body.clone().into(), fonts.display.clone().into()), "{id:?}");
         }
     }
 }
@@ -291,7 +292,7 @@ fn a_veil_has_no_edge() {
         assert!(at.windows(2).all(|two| two[1] <= two[0] && two[0] - two[1] < 0.03), "{veil:?}: no step to see");
     }
     let pixel = |veil: Veil, first: bool| {
-        let data = veil.picture().data;
+        let data = veil.picture().data.expect("drawn here");
         if first { data[3] } else { data[data.len() - 1] }
     };
     for (veil, dark_first) in [(Veil::Left, true), (Veil::Top, true), (Veil::Right, false), (Veil::Bottom, false)] {

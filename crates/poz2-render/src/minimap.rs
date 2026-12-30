@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::asset::RenderAssetUsages;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 use bevy::window::PrimaryWindow;
 use poz2_map::{RgbaImage, ScenarioMap, TerritoryGrid};
@@ -24,6 +24,7 @@ use crate::second_monitor_window::SecondMap;
 use crate::tactical_map_orders::{
     BadgeState, MapPointer, SquadBadge, begin_map_frame, drive_map_pointer, order_legs, squad_badge,
 };
+use crate::ui_button::{Button, Interaction};
 use crate::{FogPov, SimResource, set_neq};
 
 /// The bezel minimap is laid out in these units, whatever the size of its texture
@@ -774,8 +775,9 @@ impl MapCanvas {
             return;
         }
         self.last_frame.clone_from(&frame);
-        if let Some(img) = images.get_mut(&self.handle) {
-            img.data = self.finished(frame);
+        let picture = self.finished(frame);
+        if let Some(mut img) = images.get_mut(&self.handle) {
+            img.data = Some(picture);
         }
     }
 }
@@ -837,7 +839,7 @@ impl MinimapState {
             (&fresh.tactical_handle, &self.tactical_handle),
         ] {
             if let Some(src) = images.get(from).cloned()
-                && let Some(dst) = images.get_mut(to)
+                && let Some(mut dst) = images.get_mut(to)
             {
                 *dst = src;
             }
@@ -868,7 +870,7 @@ impl MinimapState {
         }
         let layout = MapLayout::minimap(px, pw, ph, &map_markers(map));
         self.minimap.rebuild(layout, &self.source, map.territory.as_ref());
-        if let Some(image) = images.get_mut(&self.image_handle) {
+        if let Some(mut image) = images.get_mut(&self.image_handle) {
             *image = self.minimap.blank_image();
         }
     }
@@ -892,7 +894,12 @@ fn map_image(bytes: Vec<u8>, size: usize) -> Image {
         levels += 1;
     }
     image.texture_descriptor.mip_level_count = levels;
-    image.data = bytes;
+    if levels > 1 {
+        // Bevy writes a new picture into the texture it has for the old one when it may, and then
+        // only the largest: the smaller copies come along when the texture is made anew.
+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING;
+    }
+    image.data = Some(bytes);
     image
 }
 
@@ -936,6 +943,7 @@ pub fn spawn_minimap_and_tacmap(
                 ..default()
             },
             FollowsMinimap::Grows,
+            ZIndex(crate::gui::MINIMAP_LAYER),
             // A click that just misses a round button stays on the steel.
             (Interaction::default(), FocusPolicy::Block, SolidPanel),
         ))
@@ -955,7 +963,7 @@ pub fn spawn_minimap_and_tacmap(
                         ..default()
                     },
                     FollowsMinimap::Grows,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             } else {
                 root.spawn((
@@ -965,10 +973,10 @@ pub fn spawn_minimap_and_tacmap(
                         top: Val::Px(14.0),
                         width: Val::Px(198.0),
                         height: Val::Px(194.0),
+                        border_radius: BorderRadius::all(Val::Percent(50.0)),
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.08, 0.10, 0.12, 0.96)),
-                    BorderRadius::all(Val::Percent(50.0)),
                     FollowsMinimap::Grows,
                 ));
             }
@@ -983,10 +991,10 @@ pub fn spawn_minimap_and_tacmap(
                     top: Val::Px(18.0),
                     width: Val::Px(184.0),
                     height: Val::Px(184.0),
+                    border_radius: BorderRadius::MAX,
                     ..default()
                 },
                 // A disc, as it is drawn: its square's corners are the frame's steel.
-                BorderRadius::MAX,
                 MinimapInteractive,
                 FollowsMinimap::Grows,
                 RelativeCursorPosition::default(),
@@ -1000,7 +1008,7 @@ pub fn spawn_minimap_and_tacmap(
                     height: Val::Percent(100.0),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
 
             // Retail CoH2 transparent-center riveted steel bezel overlay (`COH2SeasonalStyles_HUD_Summer_MinimapOnly_Frame`)
@@ -1016,7 +1024,7 @@ pub fn spawn_minimap_and_tacmap(
                         ..default()
                     },
                     FollowsMinimap::Grows,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
             crate::minimap_bezel::spawn_sockets(root, frame_overlay.as_ref());
@@ -1043,7 +1051,7 @@ pub fn spawn_minimap_and_tacmap(
                 ..default()
             },
             BackgroundColor(Color::srgba(0.04, 0.06, 0.08, 0.96)),
-            BorderColor(Color::srgba(0.58, 0.66, 0.74, 0.94)),
+            BorderColor::all(Color::srgba(0.58, 0.66, 0.74, 0.94)),
             ZIndex(150),
             TacticalMapOverlay,
         ))
@@ -1051,7 +1059,7 @@ pub fn spawn_minimap_and_tacmap(
             ov.spawn((
                 Text::new("TACTICAL MAP"),
                 TextFont {
-                    font_size: 12.0,
+                    font_size: FontSize::Px(12.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.95, 0.88, 0.52)),
@@ -1078,7 +1086,7 @@ pub fn spawn_minimap_and_tacmap(
                     height: Val::Percent(100.0),
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
@@ -1095,17 +1103,16 @@ pub(crate) fn turn_minimap(
     options: Option<Res<crate::lobby::GameOptions>>,
     cam_q: Query<&RtsCamera>,
     mut mm: ResMut<MinimapState>,
-    mut pictures: Query<(&mut Transform, Has<MinimapPicture>), Or<(With<MinimapPicture>, With<PlaneSky>)>>,
+    mut pictures: Query<(&mut UiTransform, Has<MinimapPicture>), Or<(With<MinimapPicture>, With<PlaneSky>)>>,
 ) {
     let turns = options.is_some_and(|o| o.minimap_turns);
-    let turn = cam_q.get_single().ok().filter(|_| turns).map_or(0.0, |cam| cam.yaw);
+    let turn = cam_q.single().ok().filter(|_| turns).map_or(0.0, |cam| cam.yaw);
     if mm.turn != turn {
         mm.turn = turn;
     }
-    // The layout only ever moves a node, so its turn and its scale stay.
-    let rotation = Quat::from_rotation_z(turn);
+    let rotation = Rot2::radians(turn);
     for (mut tf, bezel) in &mut pictures {
-        let scale = Vec3::splat(if bezel { 1.0 } else { turned_fit(turn) });
+        let scale = Vec2::splat(if bezel { 1.0 } else { turned_fit(turn) });
         if tf.rotation != rotation || tf.scale != scale {
             (tf.rotation, tf.scale) = (rotation, scale);
         }
@@ -1202,7 +1209,7 @@ pub(crate) fn fly_map_planes(
     mm: Option<Res<MinimapState>>,
     planes: Query<(&PlaneOnMap, &Transform), Without<PlaneIcon>>,
     skies: Query<(Entity, &PlaneSky, &ComputedNode, Option<&Children>)>,
-    mut icons: Query<(&mut Node, &mut Transform, &mut ImageNode, &mut Visibility), With<PlaneIcon>>,
+    mut icons: Query<(&mut Node, &mut UiTransform, &mut ImageNode, &mut Visibility), With<PlaneIcon>>,
 ) {
     let Some(mm) = mm else { return };
     let local_team = sim.world.players.get(sim.local_player_id as usize).map_or(0, |p| p.team);
@@ -1215,12 +1222,12 @@ pub(crate) fn fly_map_planes(
             PlaneSky::Tactical => &mm.tactical.layout,
         };
         let plain = PLANE_ICON_UNITS * layout.icon_scale();
-        let side = 100.0 * plain * mm.icon_size / layout.size as f32;
-        let (corner, side) = (Val::Percent(50.0 - side * 0.5), Val::Percent(side));
+        let share = plain * mm.icon_size / layout.size as f32;
+        let (corner, side) = (Val::Percent(50.0 - share * 50.0), Val::Percent(share * 100.0));
         for (plane, tf) in up {
             let mark = PlaneMark::of(plane, tf, local_team);
             let Some(icon) = hung.next() else {
-                // It takes its place with the next frame, when it has been laid out.
+                // It takes its place with the next frame.
                 let icon = commands
                     .spawn((
                         ImageNode::new(mm.plane_icon.clone()),
@@ -1234,7 +1241,7 @@ pub(crate) fn fly_map_planes(
                             ..default()
                         },
                         Visibility::Hidden,
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ))
                     .id();
                 commands.entity(sky).add_child(icon);
@@ -1252,9 +1259,11 @@ pub(crate) fn fly_map_planes(
                 PlaneSky::Tactical => off(px).abs().max_element() <= 0.5,
             };
             let drawn = layout.kept_on(px, plain * 0.5, mm.icon_size);
-            at.translation = (off(drawn) * node.size()).extend(0.0);
+            // A node is moved by parts of its own size.
+            let steps = off(drawn) / share * 100.0;
+            at.translation = Val2::percent(steps.x, steps.y);
             // The glyph flies up the picture.
-            at.rotation = Quat::from_rotation_z(mark.heading.0.atan2(-mark.heading.1));
+            at.rotation = Rot2::radians(mark.heading.0.atan2(-mark.heading.1));
             let [r, g, b] = patrol_rgb(mark.friendly);
             image.color = Color::srgb_u8(r, g, b);
             set_neq!(*shown, if inside { Visibility::Inherited } else { Visibility::Hidden });
@@ -1619,7 +1628,7 @@ pub fn update_minimap_texture(
         select_pulse: (elapsed * 4.2).sin() * 0.5 + 0.5,
         pulse: (elapsed * 3.6).sin() * 0.5 + 0.5,
         dash_phase: (elapsed * 6.0) as usize,
-        camera: cam_q.get_single().ok().map(|(rts, cam)| {
+        camera: cam_q.single().ok().map(|(rts, cam)| {
             let size = cam.and_then(Camera::logical_viewport_size);
             let aspect = size.filter(|s| s.y > 0.0).map_or(16.0 / 9.0, |s| s.x / s.y);
             camera_view_trapezoid(rts, aspect)
@@ -1996,13 +2005,13 @@ pub fn handle_minimap_interactions(
         (
             &Interaction,
             &ComputedNode,
-            &GlobalTransform,
+            &UiGlobalTransform,
             Option<&RelativeCursorPosition>,
             Has<TacticalMapSurface>,
         ),
         With<MinimapInteractive>,
     >,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     mut tele: Option<ResMut<TelestratorState>>,
     pause: Option<Res<crate::gui::PauseMenuState>>,
     time: Res<Time>,
@@ -2027,9 +2036,9 @@ pub fn handle_minimap_interactions(
     // A drag over either tactical map ends here, wherever the button came up.
     let map_busy = ctrl.map_cursor.is_some() || ctrl.map_drag.is_some();
     if map_busy {
-        let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
+        let cam = cam_q.single_mut().ok().map(Mut::into_inner);
         if let Some(cue) = begin_map_frame(&sim, &mut ctrl, cam, &mouse, &keys, time.elapsed_secs_f64()) {
-            sfx.send(cue);
+            sfx.write(cue);
         }
     }
     for inter in &toggle_q {
@@ -2038,7 +2047,7 @@ pub fn handle_minimap_interactions(
         }
     }
 
-    if let Ok(mut node) = overlay_q.get_single_mut() {
+    if let Ok(mut node) = overlay_q.single_mut() {
         set_neq!(node.display, if ctrl.show_tactical_map {
             Display::Flex
         } else {
@@ -2052,7 +2061,7 @@ pub fn handle_minimap_interactions(
         return;
     }
 
-    let Ok(window) = windows.get_single() else {
+    let Ok(window) = windows.single() else {
         return;
     };
     let Some(cursor) = window.cursor_position() else {
@@ -2121,18 +2130,18 @@ pub fn handle_minimap_interactions(
             continue;
         }
         if tactical {
-            let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
+            let cam = cam_q.single_mut().ok().map(Mut::into_inner);
             if let Some(cue) =
                 drive_map_pointer(&mut sim, &mut ctrl, cam, &mouse, &keys, &mm.tactical_pointer(u, v))
             {
-                sfx.send(cue);
+                sfx.write(cue);
             }
             continue;
         }
         if want_pan {
             // A click goes there at once; a drag is followed smoothly by `update_rts_camera`.
             if ctrl.map_pan.is_none()
-                && let Ok(mut cam) = cam_q.get_single_mut()
+                && let Ok(mut cam) = cam_q.single_mut()
             {
                 aim_camera_at_ground(&mut cam, &sim.world, wx, wz);
             }
@@ -2146,7 +2155,7 @@ pub fn handle_minimap_interactions(
             let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
             let (gx, gz) = layout.uv_to_ground(u, v);
             if let Some(cue) = issue_minimap_right_click(&mut sim, &mut ctrl, (gx, gz), shift, PointSnap::CORNER) {
-                sfx.send(cue);
+                sfx.write(cue);
             }
         }
     }
@@ -2166,11 +2175,11 @@ pub fn handle_second_monitor_tacmap(
     mut ctrl: ResMut<PlayerControlState>,
     mut cam_q: Query<&mut RtsCamera>,
     windows: Query<&Window, With<SecondMonitorTacMapWindow>>,
-    image: Query<(&ComputedNode, &GlobalTransform), With<SecondMonitorTacMapImage>>,
-    mut sfx: EventWriter<GameSfx>,
+    image: Query<(&ComputedNode, &UiGlobalTransform), With<SecondMonitorTacMapImage>>,
+    mut sfx: MessageWriter<GameSfx>,
     mut tele: Option<ResMut<TelestratorState>>,
 ) {
-    let Some(win) = windows.get_single().ok().filter(|_| second.live) else {
+    let Some(win) = windows.single().ok().filter(|_| second.live) else {
         return;
     };
     if mouse.just_released(MouseButton::Left)
@@ -2183,7 +2192,7 @@ pub fn handle_second_monitor_tacmap(
     };
     // Nothing is under the cursor until the window's first layout.
     let uv = image
-        .get_single()
+        .single()
         .ok()
         .filter(|(computed, _)| computed.size().x > 1.0 && computed.size().y > 1.0)
         .and_then(|(computed, gtf)| {
@@ -2205,10 +2214,10 @@ pub fn handle_second_monitor_tacmap(
         ctrl.map_drag = None;
         return;
     }
-    let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
+    let cam = cam_q.single_mut().ok().map(Mut::into_inner);
     let ptr = MapPointer { left_looks: true, ..mm.tactical_pointer(u, v) };
     if let Some(cue) = drive_map_pointer(&mut sim, &mut ctrl, cam, &mouse, &keys, &ptr) {
-        sfx.send(cue);
+        sfx.write(cue);
     }
 }
 
@@ -2968,7 +2977,7 @@ fn cursor_uv_in_node(cursor: Vec2, center: Vec2, size: Vec2) -> Option<(f32, f32
 /// Cursor UV across the node's content box (inside border and padding), where the minimap
 /// texture is actually drawn. `(0, 0)` is the top-left of that box.
 ///
-/// Bevy 0.15 puts a UI node's `GlobalTransform` translation at its center and reports
+/// Bevy puts a UI node's `UiGlobalTransform` translation at its center and reports
 /// `ComputedNode::size` in physical pixels. Layout scale is `window.scale_factor * UiScale`,
 /// so a raised HUD scale is already inside that rect. `Window::cursor_position` is logical
 /// (physical / window scale only). Multiplying the cursor by `UiScale` again misses.
@@ -2979,30 +2988,30 @@ fn node_cursor_uv(
     ui_scale: f32,
     physical_cursor: Option<Vec2>,
     computed: &ComputedNode,
-    global: &GlobalTransform,
+    global: &UiGlobalTransform,
     relative: Option<&RelativeCursorPosition>,
 ) -> Option<(f32, f32)> {
     let size = computed.size();
     if size.x <= 1.0 || size.y <= 1.0 || !ui_scale.is_finite() || ui_scale <= 0.0 {
         return None;
     }
-    let (u, v) = if let Some(norm) = relative.and_then(|rel| rel.normalized) {
+    let (u, v) = if let Some(norm) = relative.and_then(crate::engine_helpers::cursor_share) {
         (norm.x, norm.y)
     } else {
         cursor_uv_in_physical_node(
             logical_cursor,
             scale_factor,
             physical_cursor,
-            global.translation().truncate(),
+            global.translation,
             size,
         )?
     };
     let inset = computed.content_inset();
-    let content_w = (size.x - inset.left - inset.right).max(1.0);
-    let content_h = (size.y - inset.top - inset.bottom).max(1.0);
+    let content_w = (size.x - inset.min_inset.x - inset.max_inset.x).max(1.0);
+    let content_h = (size.y - inset.min_inset.y - inset.max_inset.y).max(1.0);
     Some((
-        (u * size.x - inset.left) / content_w,
-        (v * size.y - inset.top) / content_h,
+        (u * size.x - inset.min_inset.x) / content_w,
+        (v * size.y - inset.min_inset.y) / content_h,
     ))
 }
 
@@ -3028,7 +3037,7 @@ fn minimap_cursor_uv(
     ui_scale: f32,
     physical_cursor: Option<Vec2>,
     computed: &ComputedNode,
-    global: &GlobalTransform,
+    global: &UiGlobalTransform,
     relative: Option<&RelativeCursorPosition>,
 ) -> Option<(f32, f32)> {
     let (u, v) = node_cursor_uv(
@@ -4098,10 +4107,10 @@ pub fn cleanup_closed_second_monitor_tacmap(
         return;
     }
     for c in &sec_cam_q {
-        commands.entity(c).despawn_recursive();
+        commands.entity(c).despawn();
     }
     for r in &sec_root_q {
-        commands.entity(r).despawn_recursive();
+        commands.entity(r).despawn();
     }
 }
 
@@ -4157,13 +4166,12 @@ mod tests {
                 bounds_half_z: 400.0,
                 base_elevation: 0.0,
             };
-            let view = cam.compute_transform().compute_matrix().inverse();
-            let lens = Mat4::perspective_rh(
-                crate::camera::CAMERA_VFOV_DEG.to_radians(),
-                aspect,
-                0.1,
-                1000.0,
-            );
+            let view = cam.compute_transform().to_matrix().inverse();
+            let lens = bevy::camera::CameraProjection::get_clip_from_view(&PerspectiveProjection {
+                fov: crate::camera::CAMERA_VFOV_DEG.to_radians(),
+                aspect_ratio: aspect,
+                ..default()
+            });
             let frame = camera_view_trapezoid(&cam, aspect);
             for ((x, z), want) in frame.into_iter().zip([(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]) {
                 let ndc = (lens * view).project_point3(Vec3::new(x, 0.0, z));
@@ -5034,7 +5042,7 @@ mod tests {
             assert_eq!((image.width() as usize, image.height() as usize), (px, px), "{quality:?}");
             // With its smaller copies: 256 has none, 1024 two.
             assert_eq!(image.texture_descriptor.mip_level_count as usize, (px / 256).ilog2() as usize + 1);
-            assert_eq!(image.data.len(), (0..3).map(|l| px >> l).filter(|n| *n >= 256).map(|n| n * n * 4).sum::<usize>());
+            assert_eq!(crate::engine_helpers::pixels(image).len(), (0..3).map(|l| px >> l).filter(|n| *n >= 256).map(|n| n * n * 4).sum::<usize>());
             assert_eq!(images.get(&state.tactical_handle).unwrap().width() as usize, TACTICAL_TEX_SIZE);
             states.push(state);
         }
@@ -5395,7 +5403,7 @@ mod tests {
             assert!((u - 0.5 - ahead.0).abs() < 1e-5 && (v - 0.5 - ahead.1).abs() < 1e-5, "{yaw}");
         }
         let mut world = World::new();
-        let picture = world.spawn((MinimapPicture, Transform::default())).id();
+        let picture = world.spawn((MinimapPicture, UiTransform::default())).id();
         world.insert_resource(init_minimap_state(&crate::fog::tests::flat_map(), None, 256, &mut Assets::default()));
         world.spawn(RtsCamera {
             focus: Vec3::ZERO,
@@ -5409,10 +5417,10 @@ mod tests {
         let mut turn = |on: bool| {
             world.insert_resource(crate::lobby::GameOptions { minimap_turns: on, ..default() });
             bevy::ecs::system::RunSystemOnce::run_system_once(&mut world, turn_minimap).unwrap();
-            (world.resource::<MinimapState>().turn, world.get::<Transform>(picture).unwrap().rotation)
+            (world.resource::<MinimapState>().turn, world.get::<UiTransform>(picture).unwrap().rotation)
         };
-        assert_eq!(turn(false), (0.0, Quat::IDENTITY), "north-up unless asked");
-        assert_eq!(turn(true), (1.2, Quat::from_rotation_z(1.2)));
+        assert_eq!(turn(false), (0.0, Rot2::IDENTITY), "north-up unless asked");
+        assert_eq!(turn(true), (1.2, Rot2::radians(1.2)));
         assert_eq!(turn(false).0, 0.0);
     }
 
@@ -5421,8 +5429,9 @@ mod tests {
     #[test]
     fn the_tactical_maps_turn_with_the_minimap_and_stay_in_their_frame() {
         let mut world = World::new();
-        let bezel = world.spawn((MinimapPicture, PlaneSky::Bezel, Transform::default())).id();
-        let maps = [0; 2].map(|_| world.spawn((PlaneSky::Tactical, Transform::from_xyz(300.0, 200.0, 0.0))).id());
+        let bezel = world.spawn((MinimapPicture, PlaneSky::Bezel, UiTransform::default())).id();
+        let placed = UiTransform::from_translation(Val2::px(300.0, 200.0));
+        let maps = [0; 2].map(|_| world.spawn((PlaneSky::Tactical, placed)).id());
         world.insert_resource(init_minimap_state(&crate::fog::tests::flat_map(), None, 256, &mut Assets::default()));
         let cam = RtsCamera {
             focus: Vec3::ZERO,
@@ -5438,12 +5447,12 @@ mod tests {
             world.get_mut::<RtsCamera>(cam).unwrap().yaw = yaw;
             world.insert_resource(crate::lobby::GameOptions { minimap_turns: turns, ..default() });
             bevy::ecs::system::RunSystemOnce::run_system_once(&mut world, turn_minimap).unwrap();
-            assert_eq!(world.get::<Transform>(bezel).unwrap().scale, Vec3::ONE, "the round one fits as it is");
+            assert_eq!(world.get::<UiTransform>(bezel).unwrap().scale, Vec2::ONE, "the round one fits as it is");
             let mm = world.resource::<MinimapState>();
             for map in maps {
-                let tf = *world.get::<Transform>(map).unwrap();
-                assert_eq!(tf.translation, Vec3::new(300.0, 200.0, 0.0));
-                let shown = |x: f32, y: f32| (tf.rotation * (Vec3::new(x, y, 0.0) * tf.scale)).truncate();
+                let tf = *world.get::<UiTransform>(map).unwrap();
+                assert_eq!(tf.translation, placed.translation);
+                let shown = |x: f32, y: f32| tf.rotation * (Vec2::new(x, y) * tf.scale);
                 let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| shown(x, y));
                 let out = corners.iter().map(|c| c.abs().max_element()).fold(0.0, f32::max);
                 assert!((out - 0.5).abs() < 1e-5, "{yaw}: all of it and no smaller than it must be: {out}");

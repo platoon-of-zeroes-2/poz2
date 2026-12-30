@@ -746,7 +746,7 @@ fn column(gap: f32) -> Node {
 }
 
 /// Between the title and the teams.
-pub(super) fn spawn_session_banner(frame: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_session_banner(frame: &mut ChildSpawnerCommands<'_>) {
     frame
         .spawn((
             SessionPart::Countdown,
@@ -761,7 +761,7 @@ pub(super) fn spawn_session_banner(frame: &mut ChildBuilder<'_>) {
             },
             Chrome::Plate(Plate::Banner),
             BackgroundColor(GO),
-            BorderColor(GO_EDGE),
+            BorderColor::all(GO_EDGE),
         ))
         .with_children(|bar| text(bar, "", 20.0, PAPER, None, SessionLine::Countdown));
     frame
@@ -770,7 +770,7 @@ pub(super) fn spawn_session_banner(frame: &mut ChildBuilder<'_>) {
 }
 
 /// The newest lines of the chat, under the map.
-pub(super) fn spawn_session_chat(col: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_session_chat(col: &mut ChildSpawnerCommands<'_>) {
     col.spawn((SessionPart::Chat, Node { width: Val::Percent(100.0), display: Display::None, ..column(3.0) }))
         .with_children(|chat| {
             // Cut at the top, so the newest line stays in sight.

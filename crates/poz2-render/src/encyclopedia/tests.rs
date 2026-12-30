@@ -14,6 +14,7 @@ use super::*;
 use crate::lobby::GO_EDGE;
 use crate::ui_theme::{UiTheme, UiThemeId};
 use crate::ui_chrome::{NoChrome, Plate};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, plate_of, rect_of, ui_app, with};
 
 /// The numbers of the player's install, or `None` on a machine without the game.
@@ -749,9 +750,9 @@ fn turn_to(app: &mut App, change: impl FnOnce(&mut Encyclopedia)) {
 fn wheel(app: &mut App, at: Option<Vec2>, y: f32) {
     let k = app.world().resource::<UiScale>().0;
     let mut windows = app.world_mut().query_filtered::<&mut Window, With<PrimaryWindow>>();
-    windows.single_mut(app.world_mut()).set_physical_cursor_position(at.map(|at| (at * k).as_dvec2()));
+    windows.single_mut(app.world_mut()).unwrap().set_physical_cursor_position(at.map(|at| (at * k).as_dvec2()));
     let unit = bevy::input::mouse::MouseScrollUnit::Line;
-    app.world_mut().send_event(MouseWheel { unit, x: 0.0, y, window: Entity::PLACEHOLDER });
+    app.world_mut().write_message(MouseWheel { phase: bevy::input::touch::TouchPhase::Moved, unit, x: 0.0, y, window: Entity::PLACEHOLDER });
     app.world_mut().run_schedule(Update);
 }
 
@@ -798,7 +799,7 @@ fn lines(app: &mut App) -> Vec<String> {
 }
 
 fn under(app: &App, mut e: Entity, top: Entity) -> bool {
-    while let Some(parent) = app.world().get::<Parent>(e).map(|p| p.get()) {
+    while let Some(parent) = app.world().get::<ChildOf>(e).map(|p| p.parent()) {
         if parent == top {
             return true;
         }
@@ -947,11 +948,11 @@ fn it_floats_over_a_search() {
         let middle = rect_of(app.world(), card).unwrap().center();
         wheel(&mut app, Some(middle), -1.0);
         assert_eq!(app.world().resource::<Encyclopedia>().view.scroll, scroll, "the list stays");
-        assert_eq!(app.world().get::<ScrollPosition>(card).unwrap().offset_y, CARD_NOTCH);
+        assert_eq!(app.world().get::<ScrollPosition>(card).unwrap().y, CARD_NOTCH);
         // A click on the calculator does not throw the reader back to the top.
         click(&mut app, BookButton::Load(Side::Shown, LoadChange::Vet(2)));
         let card = with::<DetailCard>(&mut app)[0];
-        assert_eq!(app.world().get::<ScrollPosition>(card).unwrap().offset_y, CARD_NOTCH);
+        assert_eq!(app.world().get::<ScrollPosition>(card).unwrap().y, CARD_NOTCH);
         // The line that opened it shows beside it, and closes it again.
         for want in [false, true] {
             click(&mut app, BookButton::Open);
@@ -1074,12 +1075,12 @@ fn no_steel_plate_lies_behind_the_page() {
             assert_eq!(fill.alpha() > 0.95, riveted, "{id:?}: the slate hides the seam where there is one: {fill:?}");
             // Whatever text there is, no large plate lies between it and the slate.
             for text in with::<Text>(&mut app) {
-                let mut up = app.world().get::<Parent>(text).map(|p| p.get());
+                let mut up = app.world().get::<ChildOf>(text).map(|p| p.parent());
                 while let Some(e) = up.filter(|e| *e != body) {
                     let plate = plate_of(&app, e);
                     assert!(!matches!(plate, Some(Plate::Window | Plate::Panel)), "{w}x{h} {category:?}");
                     assert!(riveted || plate.is_none(), "{id:?} {category:?}: {plate:?}");
-                    up = app.world().get::<Parent>(e).map(|p| p.get());
+                    up = app.world().get::<ChildOf>(e).map(|p| p.parent());
                 }
             }
             if riveted {
@@ -1090,7 +1091,7 @@ fn no_steel_plate_lies_behind_the_page() {
             for e in with::<Node>(&mut app).into_iter().filter(|e| under(&app, *e, slate)) {
                 let (node, skin) = (app.world().get::<Node>(e).unwrap(), app.world().get::<Skin>(e));
                 let all_round = lined(node.border.left) && lined(node.border.right) && lined(node.border.top) && lined(node.border.bottom);
-                let line = app.world().get::<BorderColor>(e).map_or(0.0, |line| line.0.alpha());
+                let line = app.world().get::<BorderColor>(e).map_or(0.0, |line| line.top.alpha());
                 assert!(!all_round || line == 0.0 || skin == Some(&Skin::Frame), "{id:?} {category:?}: a box {node:?}");
             }
         }
@@ -1353,7 +1354,7 @@ fn typing_searches_only_while_it_is_open() {
 fn field_is_lit(app: &mut App) -> bool {
     let field = with::<SearchField>(app)[0];
     let world = app.world();
-    let lit = world.get::<BorderColor>(field).unwrap().0 == TYPING_EDGE;
+    let lit = world.get::<BorderColor>(field).unwrap().top == TYPING_EDGE;
     assert_eq!(world.get::<BackgroundColor>(field).unwrap().0 == TYPING_BG, lit);
     lit
 }
@@ -1490,7 +1491,7 @@ fn the_wheel_turns_the_card_under_a_hovered_button() {
         show(&mut app, unit_id(&catalog, Faction::Wehrmacht, GRENADIERS), Loadout::default());
         let offset = |app: &mut App| {
             let card = with::<DetailCard>(app)[0];
-            app.world().get::<ScrollPosition>(card).unwrap().offset_y
+            app.world().get::<ScrollPosition>(card).unwrap().y
         };
         let row = |app: &App| app.world().resource::<Encyclopedia>().view.scroll;
         let (rect, button) = on_card(&mut app).into_iter().find(|(_, b)| matches!(b, BookButton::Load(..))).expect("a tick box in sight");
@@ -1601,7 +1602,7 @@ fn weapons_without_a_slot_bar_no_pickup() {
 
 /// The tiles of the page: label, and where it stands.
 fn tile_places(app: &mut App) -> Vec<(String, Rect)> {
-    let texts = with::<Text>(app).into_iter().map(|e| (app.world().get::<Text>(e).unwrap().0.clone(), app.world().get::<Parent>(e).unwrap().get()));
+    let texts = with::<Text>(app).into_iter().map(|e| (app.world().get::<Text>(e).unwrap().0.clone(), app.world().get::<ChildOf>(e).unwrap().parent()));
     let tiles = texts.filter(|(label, _)| ABILITY_LABELS.contains(&label.as_str()));
     tiles.collect::<Vec<_>>().into_iter().filter_map(|(label, tile)| Some((label, rect_of(app.world(), tile)?))).collect()
 }
@@ -2338,7 +2339,7 @@ fn every_figure_of_a_unit_has_its_place() {
                     check_page(&mut app, w, h, &what);
                 }
                 assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{what}");
-                let texts = with::<Text>(&mut app).into_iter().map(|e| (app.world().get::<Text>(e).unwrap().0.clone(), app.world().get::<Parent>(e).unwrap().get()));
+                let texts = with::<Text>(&mut app).into_iter().map(|e| (app.world().get::<Text>(e).unwrap().0.clone(), app.world().get::<ChildOf>(e).unwrap().parent()));
                 let tiles = texts.filter(|(label, _)| UNIT_LABELS.contains(&label.as_str())).collect::<Vec<_>>();
                 let priced = catalog.unit(id).unwrap().reinforce.is_some();
                 assert_eq!(tiles.len(), if priced { 16 } else { 14 }, "{what}: {tiles:?}");

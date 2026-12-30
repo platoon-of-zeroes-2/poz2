@@ -93,7 +93,7 @@ pub(crate) fn sync_smoke_throw_visuals(
     let mut seen = HashSet::new();
     for (ent, key, mut tf, mut vis) in &mut drawn {
         let Some((t, pose)) = poses.get(key) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         seen.insert(*key);
@@ -138,7 +138,7 @@ pub(crate) fn sync_smoke_throw_visuals(
             if shown { Visibility::Inherited } else { Visibility::Hidden },
             *key,
             MapScopedEntity,
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ));
     }
 }

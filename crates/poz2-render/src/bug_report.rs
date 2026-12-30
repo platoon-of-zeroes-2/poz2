@@ -18,6 +18,7 @@
 //! The browser is started with the platform's own opener and no extra crate:
 //! `xdg-open` on Linux and the BSDs, `open` on macOS, `cmd /C start "" "<url>"` on Windows.
 
+use crate::ui_button::Interaction;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};

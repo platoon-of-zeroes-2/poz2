@@ -200,18 +200,18 @@ fn hang(commands: &mut Commands, parent: Entity, badge: GroupBadge, (right, top)
                     ..default()
                 },
                 BackgroundColor(PLATE),
-                BorderColor(EDGE),
+                BorderColor::all(EDGE),
                 // Over the wash of a selected card and the red of one under attack.
                 ZIndex(5),
                 NoChrome,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ))
             .with_child((
                 Text::new(""),
-                TextFont { font_size: (height - 2.0).max(9.0), ..default() },
-                TextLayout::new_with_no_wrap(),
+                TextFont { font_size: FontSize::Px((height - 2.0).max(9.0)), ..default() },
+                TextLayout::no_wrap(),
                 TextColor(INK),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
     });
@@ -228,7 +228,7 @@ pub(crate) fn sync_group_badges(
     portraits: Query<Entity, Added<SelectedPortraitImg>>,
     tabs: Query<(Entity, &GuiAction), Added<BuildingTabButton>>,
     strip: Query<&SelectionStripCell>,
-    mut badges: Query<(&GroupBadge, &Parent, &Children, &mut Node)>,
+    mut badges: Query<(&GroupBadge, &ChildOf, &Children, &mut Node)>,
     mut texts: Query<&mut Text>,
 ) {
     for (card, entry) in &cards {
@@ -249,7 +249,7 @@ pub(crate) fn sync_group_badges(
         let mut numbers = match *badge {
             GroupBadge::Squad(squad) => squad_numbers(&ctrl, squad),
             GroupBadge::Strip => {
-                let squad = strip.get(parent.get()).ok().and_then(|cell| cell.squad);
+                let squad = strip.get(parent.parent()).ok().and_then(|cell| cell.squad);
                 squad.map_or_else(Vec::new, |squad| squad_numbers(&ctrl, squad))
             }
             GroupBadge::Portrait => portrait_numbers(world, pid, &ctrl),

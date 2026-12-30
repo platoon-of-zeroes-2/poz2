@@ -19,8 +19,8 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use poz2_sim::{ActiveGrenade, Faction, GrenadePayload, SIM_DT};
 use poz2_vfs::Vfs;
 
@@ -647,7 +647,7 @@ mod tests {
     }
 
     fn z_extent(mesh: &Mesh) -> (f32, f32, f32) {
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
             panic!("positions");
         };
         let lo = p.iter().map(|v| v[2]).fold(f32::MAX, f32::min);
@@ -687,7 +687,7 @@ mod tests {
             let rgm = poz2_art::RgmModel::parse(&vfs.read(model.rgm()).unwrap()).unwrap();
             let raw = rgm.submeshes.iter().flat_map(|s| s.positions.iter().map(|p| p[2])).fold(f32::MIN, f32::max);
             let (mesh, _) = ordnance_mesh_from_rgm(&rgm, 1.0, model.nose_narrow()).unwrap();
-            let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
                 panic!("positions");
             };
             let first = (0..p.len()).min_by(|&a, &b| p[a][2].total_cmp(&p[b][2])).unwrap();
@@ -697,7 +697,7 @@ mod tests {
         // The Walking Stuka's warhead is the fat half, and it is in front.
         let rgm = poz2_art::RgmModel::parse(&vfs.read(OrdnanceModel::StukaRocket.rgm()).unwrap()).unwrap();
         let (mesh, _) = ordnance_mesh_from_rgm(&rgm, 1.0, true).unwrap();
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
             panic!("positions");
         };
         let widest = |front: bool| p.iter().filter(|v| (v[2] < 0.0) == front).map(|v| v[0].hypot(v[1])).fold(0.0, f32::max);

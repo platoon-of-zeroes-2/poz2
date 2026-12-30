@@ -256,6 +256,7 @@ pub(crate) mod tests {
     use super::session_view::{SessionLine, leave, project, sync_session_panels, sync_session_view};
     use crate::main_menu::MainMenu;
     use crate::player_cards::PlayerCardRegistry;
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, lobby_app, overlap, rect_of, with};
     use poz2_net::{GamePeer, GameServer, PeerConfig, PrivateEloStore, SessionConfig, TeamSize};
     use std::time::{Duration, Instant};
@@ -289,7 +290,7 @@ pub(crate) mod tests {
         let mut app = lobby_app(w, h);
         app.init_resource::<ChatState>().init_resource::<SessionRoom>().init_resource::<online::OnlineState>();
         app.insert_resource(MainMenu { shown: true });
-        app.add_event::<crate::audio::GameSfx>();
+        app.add_message::<crate::audio::GameSfx>();
         let mut bridge = SessionPeerBridge::default();
         bridge.attach(join(server, name));
         app.insert_resource(bridge);
@@ -1172,7 +1173,7 @@ pub(crate) mod tests {
                     if cards.contains(&at) {
                         return true;
                     }
-                    up = app.world().get::<Parent>(at).map(Parent::get);
+                    up = app.world().get::<ChildOf>(at).map(ChildOf::parent);
                 }
                 false
             };
@@ -1181,7 +1182,10 @@ pub(crate) mod tests {
             let seen = |e: Entity| {
                 let rect = rect_of(app.world(), e)?;
                 let Some(clip) = app.world().get::<bevy::ui::CalculatedClip>(e) else { return Some(rect) };
-                let seen = rect.intersect(Rect { min: clip.clip.min * k, max: clip.clip.max * k });
+                let seen = rect.intersect({
+                    let cut = crate::engine_helpers::clip_box(clip);
+                    Rect { min: cut.min * k, max: cut.max * k }
+                });
                 (!seen.is_empty()).then_some(seen)
             };
             for rect in cards.iter().chain(&buttons).filter_map(|e| seen(*e)) {

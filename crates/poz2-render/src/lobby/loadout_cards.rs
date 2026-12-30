@@ -4,6 +4,7 @@
 //!
 //! A card is as tall as its text. The cards of one row stretch to the tallest of them.
 
+use crate::ui_button::Button;
 use super::*;
 
 /// Every card is this wide, so the rows of the picker line up: seven of them at 1080p.
@@ -30,7 +31,7 @@ pub(super) fn card_node() -> Node {
     }
 }
 
-pub(super) fn spawn_loadout_card(parent: &mut ChildBuilder<'_>, index: u8) {
+pub(super) fn spawn_loadout_card(parent: &mut ChildSpawnerCommands<'_>, index: u8) {
     let picture = if usize::from(index) < COMMANDER_SLOTS { PORTRAIT } else { BULLETIN };
     parent
         .spawn((
@@ -40,15 +41,15 @@ pub(super) fn spawn_loadout_card(parent: &mut ChildBuilder<'_>, index: u8) {
             Chrome::Slot(Side::Neutral),
             card_node(),
             BackgroundColor(ROW_BG),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
         ))
         .with_children(|card| {
             spawn_framed_picture(card, LoadoutArt::Card(index), picture);
             card.spawn((
                 Text::new(""),
-                TextFont { font_size: 15.0, ..default() },
-                TextLayout::new(JustifyText::Center, LineBreak::WordBoundary),
+                TextFont { font_size: FontSize::Px(15.0), ..default() },
+                TextLayout::new(Justify::Center, LineBreak::WordBoundary),
                 TextColor(PAPER),
                 LobbyTextRole::LoadoutCardTitle(index),
                 BodyText,
@@ -56,7 +57,7 @@ pub(super) fn spawn_loadout_card(parent: &mut ChildBuilder<'_>, index: u8) {
                 // It fills the card, so the badges of a row are on one line at the bottom.
                 Node { max_width: Val::Percent(100.0), flex_grow: 1.0, flex_shrink: 0.0, ..default() },
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             card.spawn((
                 CardBadge(index),

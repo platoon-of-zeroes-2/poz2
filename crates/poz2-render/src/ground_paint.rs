@@ -586,7 +586,7 @@ pub(crate) fn picture(canvas: Canvas, pieces: &[Piece], shelf: &Shelf, finish: F
     let bumps = (finish == Finish::Sheet).then(|| {
         let mut image = terrain::flat_image(width, height, bumps, TextureFormat::Rgba8Unorm, false, TerrainMipKind::Normal);
         // The renderer knows how far up a bump points from the other two: half the memory.
-        image.data = image.data.as_chunks::<4>().0.iter().flat_map(|t| [t[0], t[1]]).collect();
+        image.data = Some(crate::engine_helpers::pixels(&image).as_chunks::<4>().0.iter().flat_map(|t| [t[0], t[1]]).collect());
         image.texture_descriptor.format = TextureFormat::Rg8Unorm;
         image
     });
@@ -624,7 +624,7 @@ fn level_ground() -> ScenarioMap {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+    use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
     use poz2_map::TerrainDecal;
 
     use super::*;
@@ -686,7 +686,7 @@ pub(crate) mod tests {
         assert!(at.cmplt(canvas.texels).all(), "{p} is off the picture");
         let size = image.texture_descriptor.format.block_copy_size(None).unwrap() as usize;
         let i = (at.y * canvas.texels.x + at.x) as usize * size;
-        image.data[i..i + size].iter().map(|v| i32::from(*v)).collect()
+        crate::engine_helpers::pixels(image)[i..i + size].iter().map(|v| i32::from(*v)).collect()
     }
 
     fn near(a: &[i32], b: &[i32], off: i32) -> bool {
@@ -791,7 +791,7 @@ pub(crate) mod tests {
         let bend = [[-6.0, -4.0, 3.0], [-1.0, -3.5, 3.0], [3.0, 1.0, 3.0], [2.5, 6.0, 3.0]];
         let canvas = Canvas::over(Rect::from_center_size(Vec2::ZERO, Vec2::splat(18.0)), 20.0);
         let (image, _) = picture(canvas, &[Piece::Strip(strip("veil", &bend, 0))], &shelf, Finish::Sheet);
-        let covers: Vec<u8> = image.data.as_chunks::<4>().0.iter().take(canvas.texels.element_product() as usize).map(|t| t[3]).collect();
+        let covers: Vec<u8> = crate::engine_helpers::pixels(&image).as_chunks::<4>().0.iter().take(canvas.texels.element_product() as usize).map(|t| t[3]).collect();
         let painted = covers.iter().filter(|c| **c > 0).count() as f32 / canvas.per_m.powi(2);
         assert!((38.0..52.0).contains(&painted), "a strip 3 m wide and some 14 m long covers {painted} m²");
         assert!(covers.iter().all(|c| *c == 0 || (127..=129).contains(c)), "it is as thin everywhere");

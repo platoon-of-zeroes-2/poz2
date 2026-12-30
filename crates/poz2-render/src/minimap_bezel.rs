@@ -16,6 +16,7 @@ use crate::hud_layout::{HudLayout, control_place};
 use crate::hud_scale::MinimapPlace;
 use crate::input::PlayerControlState;
 use crate::minimap::SecondMonitorTacMapWindow;
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::Chrome;
 
 /// A round pad, as fractions of the frame's box: its centre, and its radius over the width.
@@ -49,6 +50,7 @@ impl Pad {
             top: Val::Percent(min.y),
             width: Val::Percent(half.x * 200.0),
             height: Val::Percent(half.y * 200.0),
+            border_radius: BorderRadius::MAX,
             ..default()
         }
     }
@@ -127,10 +129,10 @@ pub(crate) struct BezelSocket;
 
 /// The sockets, as children of the minimap's box and over its frame. Without the retail
 /// `frame` every button gets a plain one.
-pub(crate) fn spawn_sockets(root: &mut ChildBuilder<'_>, frame: Option<&Handle<Image>>) {
+pub(crate) fn spawn_sockets(root: &mut ChildSpawnerCommands<'_>, frame: Option<&Handle<Image>>) {
     for button in BezelButton::ALL {
         let node = button.pad().socket_node();
-        let common = (BorderRadius::MAX, BezelSocket, PickingBehavior::IGNORE);
+        let common = (BezelSocket, Pickable::IGNORE);
         match frame {
             Some(_) if button.is_painted() => {}
             Some(frame) => {
@@ -143,7 +145,7 @@ pub(crate) fn spawn_sockets(root: &mut ChildBuilder<'_>, frame: Option<&Handle<I
                 root.spawn((
                     Node { border: UiRect::all(Val::Px(1.5)), ..node },
                     BackgroundColor(Color::srgb(0.36, 0.34, 0.31)),
-                    BorderColor(Color::srgb(0.10, 0.09, 0.08)),
+                    BorderColor::all(Color::srgb(0.10, 0.09, 0.08)),
                     common,
                 ));
             }
@@ -152,15 +154,15 @@ pub(crate) fn spawn_sockets(root: &mut ChildBuilder<'_>, frame: Option<&Handle<I
 }
 
 /// `MAP` and `2ND`, as children of the minimap's box.
-pub(crate) fn spawn_map_buttons(root: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_map_buttons(root: &mut ChildSpawnerCommands<'_>) {
     for (button, label) in [(BezelButton::TacticalMap, "MAP"), (BezelButton::SecondMonitor, "2ND")] {
         let mut spawned = root.spawn((Button, button_node(button, HudLayout::Classic, 1.0), Chrome::Auto, button));
         spawned.with_child((
             Text::new(label),
-            TextFont { font_size: 10.0, ..default() },
-            TextLayout::new_with_no_wrap(),
+            TextFont { font_size: FontSize::Px(10.0), ..default() },
+            TextLayout::no_wrap(),
             TextColor(INK),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
         match button {
             BezelButton::TacticalMap => spawned.insert(crate::minimap::TacticalMapToggleBtn),
@@ -194,6 +196,10 @@ pub(crate) fn button_node(button: BezelButton, layout: HudLayout, k: f32) -> Nod
             width: Val::Px(place.width()),
             height: Val::Px(place.height()),
             border: UiRect::all(Val::Px(border)),
+            border_radius: match button {
+                BezelButton::Rim(_) => BorderRadius::all(Val::Px(3.0)),
+                _ => BorderRadius::DEFAULT,
+            },
             ..node
         };
     }
@@ -213,13 +219,14 @@ pub(crate) fn button_node(button: BezelButton, layout: HudLayout, k: f32) -> Nod
         top: Val::Px(place.min.y),
         width: Val::Px(place.width()),
         height: Val::Px(place.height()),
+        border_radius: BorderRadius::MAX,
         padding,
         ..node
     }
 }
 
 /// How the seven buttons look at the moment.
-type Look = (&'static mut Node, &'static mut BackgroundColor, &'static mut BorderColor, &'static mut BorderRadius);
+type Look = (&'static mut Node, &'static mut BackgroundColor, &'static mut BorderColor);
 
 /// Keeps the buttons on their pads, or in Compact's row, and dresses them for where they are: on
 /// a pad the steel is the button and only the figure or the label lights up.
@@ -243,22 +250,19 @@ pub(crate) fn place_bezel_buttons(
         }
     }
     dressed.retain(|entity, _| buttons.contains(*entity));
-    for (entity, button, interaction, children, (mut node, mut fill, mut edge, mut radius), z) in &mut buttons {
+    for (entity, button, interaction, children, (mut node, mut fill, mut edge), z) in &mut buttons {
         node.set_if_neq(button_node(*button, layout, k));
         let rim = matches!(button, BezelButton::Rim(_));
         let (steel, line, text) = button.label_colors();
         // Only once for each layout: chrome takes the colours of the labelled buttons away.
         if dressed.insert(entity, layout) != Some(layout) {
-            (fill.0, edge.0, *radius) = match (on_pads, rim) {
-                (true, _) => (Color::NONE, Color::NONE, BorderRadius::MAX),
-                (false, false) => (steel, line, BorderRadius::DEFAULT),
+            let (body, edges) = match (on_pads, rim) {
+                (true, _) => (Color::NONE, Color::NONE),
+                (false, false) => (steel, line),
                 // A dark socket with a thin steel edge under the retail art.
-                (false, true) => (
-                    Color::srgba(0.03, 0.04, 0.05, 0.55),
-                    Color::srgba(0.62, 0.60, 0.50, 0.70),
-                    BorderRadius::all(Val::Px(3.0)),
-                ),
+                (false, true) => (Color::srgba(0.03, 0.04, 0.05, 0.55), Color::srgba(0.62, 0.60, 0.50, 0.70)),
             };
+            (*fill, *edge) = (body.into(), BorderColor::all(edges));
         }
         if rim {
             continue;
@@ -284,8 +288,8 @@ pub(crate) fn place_bezel_buttons(
             if ink.0 != color {
                 ink.0 = color;
             }
-            if font.font_size != size {
-                font.font_size = size;
+            if font.font_size != FontSize::Px(size) {
+                font.font_size = FontSize::Px(size);
             }
         }
     }

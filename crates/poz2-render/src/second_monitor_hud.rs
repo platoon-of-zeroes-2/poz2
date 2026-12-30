@@ -38,7 +38,7 @@ const HINT: &str = "LMB Look, on a unit Select  |  Shift+Drag Box  |  RMB Order 
 const SHORTEST_BAR: Val = Val::Px(36.0);
 
 /// The VP ticker and the resource bar, above the map.
-pub(crate) fn spawn_second_monitor_hud(root: &mut ChildBuilder, icons: &UiIconBank) {
+pub(crate) fn spawn_second_monitor_hud(root: &mut ChildSpawnerCommands, icons: &UiIconBank) {
     root.spawn(Node {
         width: Val::Percent(100.0),
         flex_direction: FlexDirection::Column,
@@ -80,7 +80,7 @@ pub(crate) fn spawn_second_monitor_hud(root: &mut ChildBuilder, icons: &UiIconBa
             ..default()
         },
         BackgroundColor(Color::srgb(0.08, 0.09, 0.11)),
-        BorderColor(Color::srgb(0.30, 0.31, 0.32)),
+        BorderColor::all(Color::srgb(0.30, 0.31, 0.32)),
         Chrome::Plate(Plate::Card),
     ))
     .with_children(|bar| {
@@ -99,7 +99,7 @@ pub(crate) fn spawn_second_monitor_hud(root: &mut ChildBuilder, icons: &UiIconBa
 #[derive(Component)]
 pub(crate) struct SecondMonitorMapRoom;
 
-pub(crate) fn spawn_second_monitor_map(root: &mut ChildBuilder, map: Handle<Image>) {
+pub(crate) fn spawn_second_monitor_map(root: &mut ChildSpawnerCommands, map: Handle<Image>) {
     root.spawn((
         Node {
             width: Val::Percent(96.0),
@@ -117,7 +117,7 @@ pub(crate) fn spawn_second_monitor_map(root: &mut ChildBuilder, map: Handle<Imag
             ImageNode::new(map),
             // Out of the flow, so that the map never asks for more room than there is.
             Node { position_type: PositionType::Absolute, border: UiRect::all(Val::Px(2.0)), ..default() },
-            BorderColor(Color::srgba(0.55, 0.64, 0.72, 0.90)),
+            BorderColor::all(Color::srgba(0.55, 0.64, 0.72, 0.90)),
             SecondMonitorTacMapImage,
             PlaneSky::Tactical,
         ));
@@ -142,12 +142,12 @@ pub(crate) fn fit_second_monitor_map(
 }
 
 /// The line under the map.
-pub(crate) fn spawn_second_monitor_hint(root: &mut ChildBuilder) {
+pub(crate) fn spawn_second_monitor_hint(root: &mut ChildSpawnerCommands) {
     root.spawn((
         Text::new(HINT),
-        TextFont { font_size: 12.0, ..default() },
+        TextFont { font_size: FontSize::Px(12.0), ..default() },
         TextColor(Color::srgb(0.78, 0.76, 0.66)),
-        TextLayout::new_with_justify(JustifyText::Center),
+        TextLayout::justify(Justify::Center),
         Node { flex_shrink: 0.0, max_width: Val::Percent(96.0), ..default() },
         SecondMonitorHud::Hint,
     ));

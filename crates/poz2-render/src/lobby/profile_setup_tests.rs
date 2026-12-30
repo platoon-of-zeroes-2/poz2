@@ -4,6 +4,7 @@ use super::super::online::link_steam;
 use super::super::{NAME_CHARS, UserProfileStore, commit_text_edit, fit_lobby_button_labels, nonce};
 use super::*;
 use crate::party_and_ladder::tests::{SIZES, check_layout, settle};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, spawn_screen, ui_app, with};
 
 /// As long as a name gets.

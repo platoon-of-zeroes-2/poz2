@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::SimResource;
 use crate::gui::{GuiAction, RosterEntryUi};
 use crate::input::PlayerControlState;
+use crate::ui_button::Button;
 use crate::lobby::{GameOptions, LobbyState};
 
 // ---------------------------------------------------------------------------------------
@@ -335,12 +336,12 @@ fn tag_command(parent: Entity, node: Node, font_size: f32, tag: impl Component) 
         let tag = world
             .spawn((
                 Text::new(""),
-                TextFont { font_size, ..default() },
+                TextFont { font_size: FontSize::Px(font_size), ..default() },
                 TextColor(TAG_GREEN),
                 BackgroundColor(TAG_BG),
                 node,
                 ZIndex(3),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 tag,
             ))
             .id();
@@ -537,7 +538,7 @@ pub(crate) fn size_roster_cards(
                 scale_node(&mut node, k);
             }
             if let Ok(mut font) = fonts.get_mut(piece) {
-                font.font_size *= k;
+                font.font_size = font.font_size * k;
             }
         }
     }

@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.97.0"
+version = "0.98.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/platoon-of-zeroes/poz2"
@@ -24,25 +24,42 @@ description = "Platoon of Zeroes 2: from-scratch open-source engine compatible w
 
 [workspace.dependencies]
 anyhow = "1.0"
-bevy = { version = "0.15", default-features = false, features = [
+bevy = { version = "0.20.1", default-features = false, features = [
+    "async_executor",
+    "bevy_anti_alias",
     "bevy_asset",
     "bevy_audio",
+    "bevy_camera",
     "bevy_color",
     "bevy_core_pipeline",
     "bevy_gizmos",
+    "bevy_gizmos_render",
+    "bevy_image",
+    "bevy_light",
+    "bevy_log",
+    "bevy_mesh",
     "bevy_pbr",
+    "bevy_post_process",
     "bevy_render",
+    "bevy_shader",
     "bevy_state",
     "bevy_text",
     "bevy_ui",
+    "bevy_ui_render",
+    "bevy_window",
     "bevy_winit",
+    # Names of systems and resources in error messages and in the `trace` build's table.
+    "debug",
     "default_font",
     "multi_threaded",
+    "std",
     "tonemapping_luts",
+    "ui_picking",
     "vorbis",
     "wav",
     "wayland",
     "x11",
+    "zstd_rust",
 ] }
 byteorder = "1.5"
 clap = { version = "4.5", features = ["derive"] }

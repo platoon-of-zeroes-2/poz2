@@ -37,7 +37,7 @@ fn banners(w: SimWorld, pov: FogPov) -> World {
     world.init_resource::<SimPoseInterpolation>();
     world.init_resource::<PlayerControlState>();
     world.init_resource::<Time>();
-    let handles = HashMap::from([(SHIELD.to_string(), Handle::weak_from_u128(9))]);
+    let handles = HashMap::from([(SHIELD.to_string(), crate::handle_from_u128(9))]);
     world.insert_resource(UiIconBank { handles });
     let camera = RtsCamera {
         focus: Vec3::ZERO,
@@ -136,7 +136,7 @@ fn weapon_silhouettes_have_no_plate_and_no_border() {
     let trays: Vec<_> = trays.iter(&world).collect();
     assert!(!trays.is_empty());
     for (_, node, fill, edge) in trays {
-        assert_eq!((fill.0.alpha(), edge.0.alpha()), (0.0, 0.0));
+        assert_eq!((fill.0.alpha(), edge.top.alpha()), (0.0, 0.0));
         assert_eq!(node.border, UiRect::ZERO);
     }
 }

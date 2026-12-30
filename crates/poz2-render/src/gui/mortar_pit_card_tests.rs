@@ -1,4 +1,5 @@
 //! The British mortar pit's card sells its second mortar (BUG-396).
+use crate::ui_button::{Button, Interaction};
 use super::bunker_card_tests::{badge, hud_tiles, step_secs, world};
 use super::*;
 use poz2_sim::indirect::mortar_pit::SECOND_TUBE_COST_MP;
@@ -85,7 +86,7 @@ fn a_click_on_the_second_mortar_tile_buys_it() {
     let mut w = world(Faction::British);
     let pit = emplacement(&mut w, FieldDefenseKind::MortarPit, 0.0);
     let mut app = super::bunker_card_tests::hud_app(&w, select(pit));
-    app.add_event::<GameSfx>();
+    app.add_message::<GameSfx>();
     app.init_resource::<Time>();
     app.init_resource::<ButtonInput<MouseButton>>();
     app.add_systems(Update, handle_command_gui_clicks);

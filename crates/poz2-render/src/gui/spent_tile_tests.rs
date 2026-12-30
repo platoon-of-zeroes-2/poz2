@@ -21,7 +21,7 @@ struct Look {
 /// A picture of its own for every preloaded name.
 fn pictures() -> UiIconBank {
     let names = preload_icon_symbols().into_iter().enumerate();
-    UiIconBank { handles: names.map(|(i, n)| (n.to_string(), Handle::weak_from_u128(7_000 + i as u128))).collect() }
+    UiIconBank { handles: names.map(|(i, n)| (n.to_string(), crate::handle_from_u128(7_000 + i as u128))).collect() }
 }
 
 /// The HUD of `ctrl` with the glow system running, and the look of the tile of `action`.

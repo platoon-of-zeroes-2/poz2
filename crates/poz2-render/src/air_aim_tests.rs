@@ -14,6 +14,7 @@ use super::*;
 use crate::minimap::{MinimapInteractive, MinimapState, TacticalMapSurface, handle_minimap_interactions, init_minimap_state};
 use crate::qol_tests::input_app;
 use crate::reticle::{ReticleCanvas, ReticleSprite};
+use crate::ui_button::Interaction;
 use crate::{SimResource, TacticalDecal, aircraft_tests, battle_fx};
 
 /// Open ground with nobody on it, `commander` chosen by player 0 and paid for.
@@ -83,12 +84,12 @@ fn aircraft_sim(world: SimWorld) -> SimResource {
 }
 
 fn overlay_app() -> App {
-    use bevy::gizmos::{AppGizmoBuilder, LineGizmo, config::DefaultGizmoConfigGroup};
+    use bevy::gizmos::{AppGizmoBuilder, GizmoAsset, config::DefaultGizmoConfigGroup};
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
-        .init_asset::<LineGizmo>()
+        .init_asset::<GizmoAsset>()
         .init_gizmo_group::<DefaultGizmoConfigGroup>()
         .init_resource::<crate::lobby::GameOptions>()
         .init_resource::<crate::SimPoseInterpolation>()
@@ -232,7 +233,7 @@ impl Desk {
         app.world_mut().spawn((
             Interaction::None,
             ComputedNode::default(),
-            GlobalTransform::default(),
+            bevy::ui::UiGlobalTransform::default(),
             RelativeCursorPosition::default(),
             MinimapInteractive,
         ));
@@ -244,7 +245,7 @@ impl Desk {
     fn with_tactical_map(w: SimWorld, slot: u8) -> Self {
         let mut desk = Self::new(w, slot);
         let world = desk.0.world_mut();
-        let map = world.query_filtered::<Entity, With<MinimapInteractive>>().single(world);
+        let map = world.query_filtered::<Entity, With<MinimapInteractive>>().single(world).unwrap();
         world.entity_mut(map).insert(TacticalMapSurface);
         desk.1 = true;
         desk
@@ -254,7 +255,7 @@ impl Desk {
         // The size of a node is the layout's to give.
         let world = self.0.world_mut();
         let mut nodes = world.query_filtered::<&mut ComputedNode, With<MinimapInteractive>>();
-        let bevy::reflect::ReflectMut::Struct(node) = nodes.single_mut(world).into_inner().reflect_mut() else {
+        let bevy::reflect::ReflectMut::Struct(node) = nodes.single_mut(world).unwrap().into_inner().reflect_mut() else {
             unreachable!()
         };
         *node.field_mut("size").and_then(|f| f.try_downcast_mut::<Vec2>()).expect("its size") = Vec2::splat(MAP_SIDE);
@@ -263,14 +264,14 @@ impl Desk {
     /// The pointer at window point `at`, the minimap's own state following.
     fn point(&mut self, at: Vec2) {
         let world = self.0.world_mut();
-        world.query_filtered::<&mut Window, With<PrimaryWindow>>().single_mut(world).set_cursor_position(Some(at));
+        world.query_filtered::<&mut Window, With<PrimaryWindow>>().single_mut(world).unwrap().set_cursor_position(Some(at));
         let uv = (at - MAP) / MAP_SIDE + 0.5;
         let over = uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all();
         world.resource_mut::<PlayerControlState>().ui_pointer_busy = false;
         let mut q = world.query_filtered::<(&mut Interaction, &mut RelativeCursorPosition), With<MinimapInteractive>>();
-        let (mut inter, mut rel) = q.single_mut(world);
+        let (mut inter, mut rel) = q.single_mut(world).unwrap();
         *inter = if over { Interaction::Hovered } else { Interaction::None };
-        *rel = RelativeCursorPosition { normalized: Some(uv), normalized_visible_node_rect: Rect::new(0.0, 0.0, 1.0, 1.0) };
+        *rel = RelativeCursorPosition { normalized: Some(uv - 0.5), ..default() };
     }
 
     /// The window point of `(x, z)` on the minimap.
@@ -281,7 +282,7 @@ impl Desk {
     /// The window point of `(x, z)` on the battlefield.
     fn on_field(&mut self, x: f32, z: f32) -> Vec2 {
         let world = self.0.world_mut();
-        let (camera, at) = world.query::<(&Camera, &GlobalTransform)>().single(world);
+        let (camera, at) = world.query::<(&Camera, &GlobalTransform)>().single(world).unwrap();
         camera.world_to_viewport(at, Vec3::new(x, 0.0, z)).expect("in view")
     }
 
@@ -306,7 +307,7 @@ impl Desk {
 
     fn camera(&mut self) -> Vec2 {
         let world = self.0.world_mut();
-        world.query::<&crate::camera::RtsCamera>().single(world).focus.xz()
+        world.query::<&crate::camera::RtsCamera>().single(world).unwrap().focus.xz()
     }
 
     fn waits(&self) -> bool {

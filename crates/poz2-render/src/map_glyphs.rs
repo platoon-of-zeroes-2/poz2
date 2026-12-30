@@ -731,7 +731,7 @@ impl GlyphSheet {
                 continue;
             }
             let art = icons.handles.get(symbol).and_then(|handle| images.get(handle));
-            let art = art.and_then(|art| SymbolArt::of(art.width() as usize, art.height() as usize, &art.data));
+            let art = art.and_then(|art| SymbolArt::of(art.width() as usize, art.height() as usize, crate::engine_helpers::pixels(art)));
             if let Some(art) = art {
                 self.arts.insert(symbol, art);
             }

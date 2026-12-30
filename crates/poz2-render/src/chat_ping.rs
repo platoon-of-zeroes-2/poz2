@@ -587,7 +587,7 @@ pub(crate) struct ChatPlugin;
 impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ChatModeration::load_or_default())
-            .add_systems(PreUpdate, shield_chat_keys.after(bevy::input::InputSystem))
+            .add_systems(PreUpdate, shield_chat_keys.after(bevy::input::InputSystems))
             .add_systems(Last, persist_chat_settings);
     }
 }
@@ -637,7 +637,7 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                 row_gap: Val::Px(3.0),
                 ..default()
             },
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             ZIndex(30),
             GlobalZIndex(0),
         ))
@@ -654,11 +654,11 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                     BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.0)),
                     Text::new(""),
                     TextFont {
-                        font_size: 13.0,
+                        font_size: FontSize::Px(13.0),
                         ..default()
                     },
                     TextColor(Color::srgba(0.95, 0.95, 0.92, 0.0)),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
         });
@@ -680,8 +680,8 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.06, 0.068, 0.078, 0.94)),
-            BorderColor(Color::srgba(0.52, 0.58, 0.64, 0.92)),
-            PickingBehavior::IGNORE,
+            BorderColor::all(Color::srgba(0.52, 0.58, 0.64, 0.92)),
+            Pickable::IGNORE,
             ZIndex(32),
             GlobalZIndex(0),
         ))
@@ -690,21 +690,21 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                 ChatInputPrefix,
                 Text::new("[ALL] > "),
                 TextFont {
-                    font_size: 14.0,
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(ALL_PARCHMENT),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             row.spawn((
                 ChatInputBody,
                 Text::new(""),
                 TextFont {
-                    font_size: 14.0,
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(BODY_WHITE),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
@@ -719,13 +719,13 @@ pub fn handle_chat_and_pings(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut char_ev: EventReader<bevy::input::keyboard::KeyboardInput>,
+    mut char_ev: MessageReader<bevy::input::keyboard::KeyboardInput>,
     mut chat: ResMut<ChatState>,
     mut pings: ResMut<TacticalPingState>,
     mut ctrl: ResMut<PlayerControlState>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     mut ping_ctx: PingContext,
     mut history_q: Query<
         (
@@ -768,7 +768,7 @@ pub fn handle_chat_and_pings(
     if let Some(sim) = ping_ctx.sim.as_deref() {
         let names = |pid: poz2_sim::PlayerId| ping_ctx.names.of(sim, pid).text();
         if ingest_sim_pings(&mut chat, &mut pings, &sim.world, sim.local_player_id, names) > 0 {
-            sfx.send(GameSfx::MapPing);
+            sfx.write(GameSfx::MapPing);
         }
     }
 
@@ -860,7 +860,7 @@ pub fn handle_chat_and_pings(
                     hit.x,
                     hit.z,
                 );
-                sfx.send(GameSfx::MapPing);
+                sfx.write(GameSfx::MapPing);
                 if alt_click {
                     ctrl.ui_pointer_busy = true;
                 }
@@ -1391,8 +1391,8 @@ mod moderation_tests {
             .insert_resource(lobby)
             .init_resource::<PlayerControlState>()
             .init_resource::<ChatModeration>()
-            .add_event::<GameSfx>()
-            .add_systems(PreUpdate, shield_chat_keys.after(bevy::input::InputSystem))
+            .add_message::<GameSfx>()
+            .add_systems(PreUpdate, shield_chat_keys.after(bevy::input::InputSystems))
             .add_systems(Update, handle_chat_and_pings);
         spawn_chat_ui(&mut app.world_mut().commands());
         app.world_mut().flush();
@@ -1402,7 +1402,8 @@ mod moderation_tests {
 
     fn press(app: &mut App, code: KeyCode, key: Key) {
         for state in [ButtonState::Pressed, ButtonState::Released] {
-            app.world_mut().send_event(KeyboardInput {
+            app.world_mut().write_message(KeyboardInput {
+                text: None,
                 key_code: code,
                 logical_key: key.clone(),
                 state,
@@ -1431,7 +1432,8 @@ mod moderation_tests {
             press(&mut app, KeyCode::KeyG, Key::Character("g".into()));
             press(&mut app, KeyCode::Enter, Key::Enter);
             assert_eq!(chat(&app).outgoing_queue, [(true, "g".to_string())]);
-            app.world_mut().send_event(KeyboardInput {
+            app.world_mut().write_message(KeyboardInput {
+                text: None,
                 key_code: KeyCode::ShiftLeft,
                 logical_key: Key::Shift,
                 state: ButtonState::Pressed,

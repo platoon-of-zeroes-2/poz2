@@ -15,26 +15,26 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderRef, ShaderType};
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
 use poz2_sim::{Faction, TankWreck};
 
 use crate::battle_fx::{self, BuildingFireFxAssets, BuildingFireSheet, BuildingFireSprite};
+use crate::engine_helpers::add_shader;
 use crate::graphics_presets::GraphicsQuality;
 use crate::lobby::GameOptions;
 use crate::units::TurretShape;
 use crate::{CombatVfxState, PuffSpec, SharedAssets, SimResource, SmokeTone, debris_fx};
 
-const WRECK_SHADER: Handle<Shader> = Handle::weak_from_u128(0x941B_11D0_0525_4C3E_9B7F_61D2_A4E8_3310);
-const WRECK_WGSL: &str = include_str!("tank_wreck.wgsl");
+const WRECK_SHADER: Handle<Shader> = crate::handle_from_u128(0x941B_11D0_0525_4C3E_9B7F_61D2_A4E8_3310);
+const WRECK_WESL: &str = include_str!("tank_wreck.wesl");
 
 /// Registers the wreck material, its shader and the loose pieces. Add after `DefaultPlugins`.
 pub(crate) struct TankWreckPlugin;
 
 impl Plugin for TankWreckPlugin {
     fn build(&self, app: &mut App) {
-        app.world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(WRECK_SHADER.id(), Shader::from_wgsl(WRECK_WGSL, "tank_wreck.wgsl"));
+        add_shader(&mut app.world_mut().resource_mut(), &WRECK_SHADER, WRECK_WESL, "tank_wreck.wesl");
         app.add_plugins(MaterialPlugin::<WreckMaterial>::default()).add_systems(Startup, make_wreck_pieces);
     }
 }
@@ -482,7 +482,7 @@ fn piece_mesh(piece: WreckPiece) -> Mesh {
     let mut parts = parts.into_iter();
     let mut mesh = parts.next().expect("a piece has parts");
     for part in parts {
-        mesh.merge(&part);
+        mesh.merge(&part).expect("boxes with the same attributes");
     }
     mesh
 }
@@ -755,13 +755,13 @@ pub(crate) fn burn_wrecks(
 
 #[cfg(test)]
 mod tests {
-    use bevy::render::mesh::MeshAabb;
+    use bevy::camera::primitives::MeshAabb;
     use bevy::render::render_resource::{ShaderModuleDescriptor, ShaderSource};
     use poz2_art::{RgmModel, RgtTexture};
 
     use super::*;
     use crate::building_texture_audit::modded_vfs;
-    use crate::terrain::m43_tests::{gpu, preprocess};
+    use crate::terrain::m43_tests::{compose, gpu};
     use crate::test_pictures::Stage;
 
     const HULL: (Vec3, Vec3) = (Vec3::new(-1.45, 0.0, -3.0), Vec3::new(1.45, 2.7, 3.4));
@@ -833,7 +833,7 @@ mod tests {
             WreckPiece::Can,
             WreckPiece::Roll,
         ] {
-            let bounds = piece_mesh(piece).compute_aabb().unwrap();
+            let bounds = piece_mesh(piece).get_aabb().unwrap();
             assert!((0.2..1.5).contains(&bounds.half_extents.max_element()), "{piece:?}: {:?}", bounds.half_extents);
         }
     }
@@ -923,7 +923,7 @@ mod tests {
         assert!(fit.len() >= 30, "most vehicles have one: {}", fit.len());
     }
 
-    /// The bevy_pbr 0.15 items `tank_wreck.wgsl` imports, so naga can type-check our own code.
+    /// The bevy_pbr items `tank_wreck.wesl` imports, so naga can type-check our own code.
     const BEVY_STUBS: &str = r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -940,8 +940,9 @@ struct StandardMaterial {
     base_color: vec4<f32>,
     perceptual_roughness: f32,
     metallic: f32,
-    reflectance: f32,
+    reflectance: vec3<f32>,
     flags: u32,
+    alpha_cutoff: f32,
 }
 struct PbrInput {
     material: StandardMaterial,
@@ -959,7 +960,7 @@ struct View {
 fn get_world_from_local(instance_index: u32) -> mat4x4<f32> {
     return view.clip_from_world;
 }
-fn alpha_discard(material: StandardMaterial, output_color: vec4<f32>) -> vec4<f32> {
+fn alpha_discard(material_flags: u32, alpha_cutoff: f32, output_color: vec4<f32>) -> vec4<f32> {
     return output_color;
 }
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
@@ -981,26 +982,26 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
     fn the_wreck_shader_compiles_for_dx12_and_vulkan() {
         use naga::back::{hlsl, spv};
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let src = preprocess(&format!("{BEVY_STUBS}\n{WRECK_WGSL}"), &[]);
+        let src = compose(&format!("{WRECK_WESL}\n{BEVY_STUBS}"), &[]);
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         let info = Validator::new(ValidationFlags::all(), Capabilities::default())
             .validate(&module)
             .unwrap_or_else(|e| panic!("naga validation failed: {e:?}"));
         for model in [hlsl::ShaderModel::V5_1, hlsl::ShaderModel::V6_0] {
             let options = hlsl::Options { shader_model: model, ..Default::default() };
-            hlsl::Writer::new(&mut String::new(), &options).write(&module, &info, None).expect("HLSL");
+            hlsl::Writer::new(&mut String::new(), &options, &hlsl::PipelineOptions::default()).write(&module, &info, None).expect("HLSL");
         }
         spv::write_vec(&module, &info, &spv::Options::default(), None).expect("SPIR-V");
-        assert!(WRECK_WGSL.contains(&format!("const SOOT_ZONES: u32 = {SOOT_ZONES}u;")));
-        assert!(WRECK_WGSL.contains(&format!("const SCARS: u32 = {SCARS}u;")));
+        assert!(WRECK_WESL.contains(&format!("const SOOT_ZONES: u32 = {SOOT_ZONES}u;")));
+        assert!(WRECK_WESL.contains(&format!("const SCARS: u32 = {SCARS}u;")));
         let Some(device) = gpu() else { return };
         let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            device.create_shader_module(ShaderModuleDescriptor {
+            device.create_and_validate_shader_module(ShaderModuleDescriptor {
                 label: Some("tank_wreck (test)"),
                 source: ShaderSource::Wgsl(src.into()),
             })
         }));
-        assert!(compiled.is_ok(), "tank_wreck.wgsl failed to compile (see the wgpu error above)");
+        assert!(compiled.is_ok(), "tank_wreck.wesl failed to compile (see the wgpu error above)");
     }
 
     /// Bevy's own renderer draws the side of an olive hull from the front of a shell hole: the
@@ -1010,12 +1011,12 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
     fn a_wreck_is_holed_and_burnt_in_places_and_painted_in_others() {
         let Some(mut stage) = Stage::new(256, 64, |app| {
             app.add_plugins(MaterialPlugin::<WreckMaterial>::default());
-            app.world_mut().resource_mut::<Assets<Shader>>().insert(WRECK_SHADER.id(), Shader::from_wgsl(WRECK_WGSL, "tank_wreck.wgsl"));
+            add_shader(&mut app.world_mut().resource_mut(), &WRECK_SHADER, WRECK_WESL, "tank_wreck.wesl");
         }) else {
             return;
         };
         let world = stage.app.world_mut();
-        world.insert_resource(AmbientLight { color: Color::WHITE, brightness: 1_500.0 });
+        world.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 1_500.0, ..default() });
         let place = Transform::from_xyz(3.0, 0.5, -2.0).with_rotation(Quat::from_rotation_y(0.7));
         let mut params = WreckParams { look: Vec4::new(3.0, 0.0, 0.0, 0.7), ..default() };
         params.scar(Vec3::new(2.5, 0.0, 0.0), Vec3::NEG_Z, 0.3, false);
@@ -1049,8 +1050,8 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         // The match's camera draws depth and normals first, and into HDR, with the sun casting
         // shadows: the wreck is drawn there as well.
         let world = stage.app.world_mut();
-        world.spawn((DirectionalLight { shadows_enabled: true, illuminance: 2_000.0, ..default() }, eye));
-        world.get_mut::<Camera>(camera).unwrap().hdr = true;
+        world.spawn((DirectionalLight { shadow_maps_enabled: true, illuminance: 2_000.0, ..default() }, eye));
+        world.entity_mut(camera).insert(bevy::camera::Hdr);
         crate::ambient_occlusion::set_ambient_occlusion(&mut world.commands().entity(camera), true);
         world.flush();
         let picture = stage.shoot();
@@ -1068,7 +1069,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let Some(vfs) = modded_vfs() else { return };
         let Some(mut stage) = Stage::new(256, 256, |app| {
             app.add_plugins(MaterialPlugin::<WreckMaterial>::default());
-            app.world_mut().resource_mut::<Assets<Shader>>().insert(WRECK_SHADER.id(), Shader::from_wgsl(WRECK_WGSL, "tank_wreck.wgsl"));
+            add_shader(&mut app.world_mut().resource_mut(), &WRECK_SHADER, WRECK_WESL, "tank_wreck.wesl");
         }) else {
             return;
         };
@@ -1076,7 +1077,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let targets = kinds.into_iter().filter_map(|k| retail_rgm_of(k).map(|p| (k, p)));
         let mut art = PreloadedUnitArt::load_targets(&vfs, targets);
         let world = stage.app.world_mut();
-        world.insert_resource(AmbientLight { color: Color::WHITE, brightness: 700.0 });
+        world.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 700.0, ..default() });
         world.spawn((
             DirectionalLight { illuminance: 9_000.0, ..default() },
             Transform::from_xyz(3.0, 6.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -1084,7 +1085,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let lib = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
                 world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
-                    let mut poses = world.resource_mut::<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>();
+                    let mut poses = world.resource_mut::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
                     UnitRenderLibrary::upload(&mut art, &mut meshes, &mut materials, &mut *images, &mut poses)
                 })
             })

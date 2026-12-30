@@ -464,7 +464,7 @@ pub(crate) fn pour_flame_streams(
             continue;
         }
         let size = stream_size(stream.who.is_some());
-        let seed = entity.index() as f32 * 0.618_034 % 1.0;
+        let seed = entity.index_u32() as f32 * 0.618_034 % 1.0;
         Jet { nozzle, land, size, age, from, to, seed }.draw(&mut canvas, pieces);
 
         let pouring = stream.shut.is_none();

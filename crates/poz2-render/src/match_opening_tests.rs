@@ -9,7 +9,7 @@ const FRAME: Duration = Duration::from_millis(50);
 #[derive(Resource, Default)]
 struct Heard(Vec<&'static str>);
 
-fn listen(mut events: EventReader<GameSfx>, mut heard: ResMut<Heard>) {
+fn listen(mut events: MessageReader<GameSfx>, mut heard: ResMut<Heard>) {
     heard.0.extend(events.read().map(|sfx| match sfx {
         GameSfx::OpeningTick => "tick",
         GameSfx::BattleCommences => "start",
@@ -23,9 +23,9 @@ fn opening_app(net: NetMode, clock: Clock) -> App {
     let mut app = crate::net_status::tests::match_app(world, 0, net);
     // The order lock belongs to the thread: every system runs on this one.
     app.edit_schedule(Update, |schedule| {
-        schedule.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
     });
-    app.init_resource::<Time<Real>>().init_resource::<Heard>().add_event::<GameSfx>();
+    app.init_resource::<Time<Real>>().init_resource::<Heard>().add_message::<GameSfx>();
     app.add_plugins(MatchOpeningPlugin).add_systems(Update, listen.after(run_opening));
     app.world_mut().resource_mut::<MatchOpening>().arm(clock);
     app
@@ -334,7 +334,7 @@ fn the_battlefield_is_drawn_without_colour() {
         world.spawn((Mesh3d(card), MeshMaterial3d(paint), Transform::from_xyz(x, 0.0, 0.0)));
     }
     let camera = stage.look(Transform::from_xyz(0.0, 0.0, 5.0), 2.0, 1.0);
-    stage.app.world_mut().get_mut::<Camera>(camera).unwrap().hdr = true;
+    stage.app.world_mut().entity_mut(camera).insert(bevy::camera::Hdr);
     let sky = MapSkyIbl(crate::sky_ibl::SkyIblConfig::langres_default());
     let spread = |[r, g, b]: [i32; 3]| r.max(g).max(b) - r.min(g).min(b);
     for (secs, grey) in [(1.0, true), (END_SECS, false)] {

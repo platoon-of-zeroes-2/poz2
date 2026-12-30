@@ -90,7 +90,7 @@ fn flare(commands: &mut Commands, shared: &SharedAssets, vfx: &mut CombatVfxStat
         Mesh3d(shared.flame_card_mesh.clone()),
         MeshMaterial3d(shared.mat_flame_jet.clone()),
         Transform::from_translation(at).with_rotation(turned).with_scale(Vec3::splat(0.35)),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         CombatVfxParticle {
             vel,
             age: 0.0,
@@ -119,7 +119,7 @@ fn spray(commands: &mut Commands, shared: &SharedAssets, vfx: &mut CombatVfxStat
             Mesh3d(shared.clod_meshes[shape].clone()),
             MeshMaterial3d(shared.mat_dirt_clod.clone()),
             Transform::from_translation(at).with_scale(Vec3::splat(size)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: back * (4.0 + 4.0 * vfx.next_f32()) + aside + Vec3::Y * (3.0 + 3.5 * vfx.next_f32()),
                 age: 0.0,

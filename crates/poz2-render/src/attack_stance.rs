@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use poz2_sim::{AttackStance, PlayerId, SimCommand, SimWorld, SquadId, StanceUnitClass};
 
 use crate::SimResource;
+use crate::ui_button::{Button, Interaction};
 use crate::input::PlayerControlState;
 
 /// What each stance does, in a sentence a new player understands.
@@ -26,14 +27,14 @@ pub const STANCE_GUIDE: [(AttackStance, &str); 4] = [
 ];
 
 /// The guide, a line for each stance.
-pub(crate) fn spawn_stance_guide(p: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_stance_guide(p: &mut ChildSpawnerCommands<'_>) {
     for (stance, what) in STANCE_GUIDE {
-        let font = TextFont { font_size: 12.0, ..default() };
+        let font = TextFont { font_size: FontSize::Px(12.0), ..default() };
         p.spawn((
             Text::new(format!("{}: ", stance.label())),
             font.clone(),
             TextColor(Color::srgb(0.95, 0.86, 0.55)),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ))
         .with_child((TextSpan::new(what), font, TextColor(Color::srgb(0.84, 0.85, 0.84))));
     }
@@ -201,19 +202,19 @@ pub(crate) fn show_stance_tooltip(
     mut commands: Commands,
     scale: Res<UiScale>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    chips: Query<(&Interaction, &Node, &ComputedNode, &GlobalTransform), With<AttackStanceChip>>,
+    chips: Query<(&Interaction, &Node, &ComputedNode, &UiGlobalTransform), With<AttackStanceChip>>,
     shown: Query<Entity, With<StanceTooltip>>,
 ) {
     let hovered = chips.iter().find(|(i, node, ..)| **i != Interaction::None && node.display != Display::None);
-    let Some(((_, _, chip, at), window)) = hovered.zip(windows.get_single().ok()) else {
-        shown.iter().for_each(|e| commands.entity(e).despawn_recursive());
+    let Some(((_, _, chip, at), window)) = hovered.zip(windows.single().ok()) else {
+        shown.iter().for_each(|e| commands.entity(e).despawn());
         return;
     };
     if !shown.is_empty() {
         return;
     }
     let screen = window.size() / scale.0;
-    let rect = Rect::from_center_size(at.translation().truncate(), chip.size());
+    let rect = Rect::from_center_size(at.translation, chip.size());
     let rect = Rect { min: rect.min * chip.inverse_scale_factor(), max: rect.max * chip.inverse_scale_factor() };
     commands
         .spawn((
@@ -230,17 +231,17 @@ pub(crate) fn show_stance_tooltip(
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.06, 0.07, 0.97)),
-            BorderColor(Color::srgba(0.78, 0.66, 0.36, 0.9)),
+            BorderColor::all(Color::srgba(0.78, 0.66, 0.36, 0.9)),
             GlobalZIndex(crate::command_tooltip::COMMAND_TOOLTIP_Z),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ))
         .with_children(|p| {
             spawn_stance_guide(p);
             p.spawn((
                 Text::new("Click: next stance. Right-click: back to the default in Options."),
-                TextFont { font_size: 11.0, ..default() },
+                TextFont { font_size: FontSize::Px(11.0), ..default() },
                 TextColor(Color::srgb(0.66, 0.68, 0.68)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
@@ -251,7 +252,7 @@ const STANCE_CHIP_HOVER_BG: Color = Color::srgba(0.20, 0.23, 0.26, 0.96);
 
 /// Spawn the (hidden) stance chip at the end of the selected unit's header line. It never
 /// makes that line higher.
-pub(crate) fn spawn_attack_stance_chip(header: &mut ChildBuilder) {
+pub(crate) fn spawn_attack_stance_chip(header: &mut ChildSpawnerCommands) {
     header
         .spawn((
             Button,
@@ -264,15 +265,15 @@ pub(crate) fn spawn_attack_stance_chip(header: &mut ChildBuilder) {
                 ..default()
             },
             BackgroundColor(STANCE_CHIP_BG),
-            BorderColor(Color::srgba(0.78, 0.66, 0.36, 0.9)),
+            BorderColor::all(Color::srgba(0.78, 0.66, 0.36, 0.9)),
         ))
         .with_child((
             Text::new(""),
-            TextFont { font_size: 11.0, ..default() },
-            TextLayout::new_with_no_wrap(),
+            TextFont { font_size: FontSize::Px(11.0), ..default() },
+            TextLayout::no_wrap(),
             TextColor(Color::srgb(0.95, 0.86, 0.55)),
             AttackStanceChipText,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
 }
 
@@ -285,7 +286,7 @@ pub(crate) fn handle_attack_stance_chip(
     lobby: Option<Res<crate::lobby::LobbyState>>,
     pause: Option<Res<crate::gui::PauseMenuState>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut sfx: EventWriter<crate::audio::GameSfx>,
+    mut sfx: MessageWriter<crate::audio::GameSfx>,
     mut chip_q: Query<(&Interaction, &mut Node, &mut BackgroundColor), With<AttackStanceChip>>,
     pressed_q: Query<&Interaction, (With<AttackStanceChip>, Changed<Interaction>)>,
     mut text_q: Query<&mut Text, With<AttackStanceChipText>>,
@@ -295,14 +296,14 @@ pub(crate) fn handle_attack_stance_chip(
     let pid = sim.local_player_id;
     let squads = if in_match { stance_selection(&sim.world, pid, &ctrl.selected) } else { Vec::new() };
     let caption = stance_chip_text(&sim.world, &squads);
-    let Ok((interaction, mut node, mut bg)) = chip_q.get_single_mut() else {
+    let Ok((interaction, mut node, mut bg)) = chip_q.single_mut() else {
         return;
     };
     let display = if caption.is_some() && !frozen { Display::Flex } else { Display::None };
     if node.display != display {
         node.display = display;
     }
-    if let (Some(caption), Ok(mut text)) = (caption.as_deref(), text_q.get_single_mut())
+    if let (Some(caption), Ok(mut text)) = (caption.as_deref(), text_q.single_mut())
         && text.0 != caption
     {
         text.0 = caption.to_string();
@@ -326,13 +327,14 @@ pub(crate) fn handle_attack_stance_chip(
         Vec::new()
     };
     if !cmds.is_empty() {
-        sfx.send(crate::audio::GameSfx::UiClick);
+        sfx.write(crate::audio::GameSfx::UiClick);
         sim.issue_player_commands(&cmds);
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::ui_button::Interaction;
     use super::*;
     use poz2_sim::{ArmyStatsDb, Faction, MatchSetup, SquadRole};
 

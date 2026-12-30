@@ -50,16 +50,16 @@ fn spawn_mute_badge(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.07, 0.10, 0.80)),
-            BorderColor(MODS_HEADER_GOLD.with_alpha(0.45)),
+            BorderColor::all(MODS_HEADER_GOLD.with_alpha(0.45)),
             GlobalZIndex(BADGE_Z),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ))
         .with_children(|badge| {
             badge.spawn((
                 Text::new(LABEL),
-                TextFont { font_size: 11.0, ..default() },
+                TextFont { font_size: FontSize::Px(11.0), ..default() },
                 TextColor(MODS_HEADER_GOLD.with_alpha(0.90)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
@@ -103,14 +103,14 @@ mod tests {
         let shown = |app: &mut App| {
             app.update();
             let world = app.world_mut();
-            let node = world.query_filtered::<&Node, With<MuteBadge>>().single(world);
+            let node = world.query_filtered::<&Node, With<MuteBadge>>().single(world).unwrap();
             node.display == Display::Flex
         };
         assert!(!shown(&mut app));
         app.world_mut().resource_mut::<AudioDirector>().muted = true;
         assert!(shown(&mut app));
         let world = app.world_mut();
-        assert!(world.query::<&Text>().single(world).0.contains("Ctrl+M"), "it names the way back");
+        assert!(world.query::<&Text>().single(world).unwrap().0.contains("Ctrl+M"), "it names the way back");
         app.world_mut().resource_mut::<AudioDirector>().muted = false;
         assert!(!shown(&mut app));
     }

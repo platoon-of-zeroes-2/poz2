@@ -11,6 +11,7 @@ use crate::input::PlayerControlState;
 use crate::lobby::{
     GameOptions, MatchRuleField, NetMode, OptionsRow, cycle_match_rule, match_rule_value_text,
 };
+use crate::ui_button::{Button, Interaction};
 use crate::qol::*;
 
 pub(crate) fn world() -> SimWorld {
@@ -303,9 +304,10 @@ pub(crate) fn input_app(world: SimWorld, ctrl: PlayerControlState, at: (f32, f32
             primary_window: None,
             exit_condition: bevy::window::ExitCondition::DontExit,
             close_when_requested: false,
+            ..default()
         },
         TransformPlugin,
-        bevy::render::camera::CameraPlugin,
+        crate::engine_helpers::tests::CameraPlugin,
         ImagePlugin::default(),
     ))
     .init_resource::<ButtonInput<KeyCode>>()
@@ -313,10 +315,10 @@ pub(crate) fn input_app(world: SimWorld, ctrl: PlayerControlState, at: (f32, f32
     .insert_resource(sim_resource(world))
     .insert_resource(ctrl)
     .insert_resource(crate::keybinds::KeybindConfig::default())
-    .add_event::<crate::audio::GameSfx>()
+    .add_message::<crate::audio::GameSfx>()
     .add_systems(Update, crate::input::handle_player_rts_input);
     let mut window = Window {
-        resolution: WindowResolution::new(1280.0, 720.0).with_scale_factor_override(1.0),
+        resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.0),
         ..default()
     };
     window.set_cursor_position(Some(Vec2::new(640.0, 360.0)));
@@ -355,7 +357,7 @@ fn right_click(app: &mut App, slip: f32) {
     let mid = Vec2::new(640.0, 360.0);
     let point = |app: &mut App, at: Vec2| {
         let mut windows = app.world_mut().query_filtered::<&mut Window, With<PrimaryWindow>>();
-        windows.single_mut(app.world_mut()).set_cursor_position(Some(at));
+        windows.single_mut(app.world_mut()).unwrap().set_cursor_position(Some(at));
     };
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
     app.update();
@@ -474,8 +476,8 @@ fn a_paused_offline_match_takes_orders_and_runs_them_on_resume() {
         .insert_resource(crate::gui::PauseMenuState::default())
         .insert_resource(crate::keybinds::KeybindConfig::default())
         .insert_resource(crate::gui::OptionsModalState::default())
-        .add_event::<crate::audio::GameSfx>()
-        .add_event::<bevy::app::AppExit>()
+        .add_message::<crate::audio::GameSfx>()
+        .add_message::<bevy::app::AppExit>()
         .add_systems(Update, crate::gui::handle_pause_menu);
     let frozen = |app: &App| app.world().resource::<crate::gui::PauseMenuState>().input_frozen;
     app.update();
@@ -525,7 +527,7 @@ fn large_roster_cards_grow_as_a_whole_and_shrink_back() {
     let mut app = App::new();
     app.insert_resource(GameOptions::default()).add_systems(Update, size_roster_cards);
     let px = |w: f32, h: f32| Node { width: Val::Px(w), height: Val::Px(h), ..default() };
-    let count = app.world_mut().spawn((px(10.0, 8.0), TextFont { font_size: 10.0, ..default() })).id();
+    let count = app.world_mut().spawn((px(10.0, 8.0), TextFont { font_size: FontSize::Px(10.0), ..default() })).id();
     let card = app.world_mut().spawn((GuiAction::SelectSquad(1), px(44.0, 76.0))).add_child(count).id();
     let other = app.world_mut().spawn((GuiAction::Stop, px(57.0, 57.0))).id();
     let widths = |app: &App| {
@@ -533,7 +535,7 @@ fn large_roster_cards_grow_as_a_whole_and_shrink_back() {
             Val::Px(p) => p.round(),
             v => panic!("{v:?}"),
         };
-        (w(card), w(count), w(other), app.world().get::<TextFont>(count).unwrap().font_size.round())
+        (w(card), w(count), w(other), crate::engine_helpers::font_px(app.world().get::<TextFont>(count).unwrap()).round())
     };
     app.update();
     assert_eq!(widths(&app), (44.0, 10.0, 57.0, 10.0));
@@ -555,7 +557,7 @@ fn a_double_click_on_a_card_takes_every_squad_of_its_kind() {
     squad(&mut w, 0, SquadRole::MachineGun, -30.0, 0.0);
     squad(&mut w, 1, SquadRole::LineInfantry, -30.0, 9.0);
     let mut app = crate::gui::bunker_card_tests::hud_app(&w, PlayerControlState::default());
-    app.add_event::<crate::audio::GameSfx>()
+    app.add_message::<crate::audio::GameSfx>()
         .init_resource::<Time>()
         .init_resource::<ButtonInput<MouseButton>>()
         .add_systems(Update, handle_command_gui_clicks);

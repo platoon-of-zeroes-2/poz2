@@ -19,13 +19,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use bevy::hierarchy::ChildBuilder;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use serde::{Deserialize, Serialize};
 
 use crate::input::PlayerControlState;
 use crate::ui_chrome::{Chrome, Plate};
+use crate::ui_button::{Button, Interaction};
 use crate::unsaved_prompt::{UnsavedChoice, UnsavedIn, UnsavedPrompt, UnsavedPromptRoot, spawn_unsaved_prompt};
 
 /// Second tap within this window counts as a double-tap.
@@ -1501,7 +1501,7 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
                         ..default()
                     },
                     BackgroundColor(STEEL_BG),
-                    BorderColor(STEEL_EDGE),
+                    BorderColor::all(STEEL_EDGE),
                 ))
                 .with_children(|panel| {
                     spawn_text(panel, "HOTKEYS", 22.0, BRASS);
@@ -1564,11 +1564,11 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
                         KeybindStatusText,
                         Text::new(cfg.status_msg.clone()),
                         TextFont {
-                            font_size: 13.0,
+                            font_size: FontSize::Px(13.0),
                             ..default()
                         },
                         TextColor(MUTED),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                     panel
                         .spawn(Node {
@@ -1602,19 +1602,19 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
         });
 }
 
-fn spawn_text(parent: &mut ChildBuilder<'_>, text: &str, size: f32, color: Color) {
+fn spawn_text(parent: &mut ChildSpawnerCommands<'_>, text: &str, size: f32, color: Color) {
     parent.spawn((
         Text::new(text),
         TextFont {
-            font_size: size,
+            font_size: FontSize::Px(size),
             ..default()
         },
         TextColor(color),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
-fn spawn_section_header(parent: &mut ChildBuilder<'_>, title: &str) {
+fn spawn_section_header(parent: &mut ChildSpawnerCommands<'_>, title: &str) {
     parent.spawn((
         Node {
             flex_shrink: 0.0,
@@ -1627,11 +1627,11 @@ fn spawn_section_header(parent: &mut ChildBuilder<'_>, title: &str) {
         },
         Text::new(title),
         TextFont {
-            font_size: 16.0,
+            font_size: FontSize::Px(16.0),
             ..default()
         },
         TextColor(BRASS),
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
@@ -1643,7 +1643,7 @@ fn preset_colors(active: bool) -> (Color, Color, Color) {
     }
 }
 
-fn spawn_preset_button(parent: &mut ChildBuilder<'_>, preset: HotkeyPreset, active: bool) {
+fn spawn_preset_button(parent: &mut ChildSpawnerCommands<'_>, preset: HotkeyPreset, active: bool) {
     let (bg, edge, ink) = preset_colors(active);
     parent
         .spawn((
@@ -1659,24 +1659,24 @@ fn spawn_preset_button(parent: &mut ChildBuilder<'_>, preset: HotkeyPreset, acti
                 ..default()
             },
             BackgroundColor(bg),
-            BorderColor(edge),
+            BorderColor::all(edge),
             FocusPolicy::Block,
         ))
         .with_children(|button| {
             button.spawn((
                 Text::new(preset.title()),
                 TextFont {
-                    font_size: 13.0,
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(ink),
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
 
-fn spawn_binding_row(parent: &mut ChildBuilder<'_>, action: KeyAction, cfg: &KeybindConfig) {
+fn spawn_binding_row(parent: &mut ChildSpawnerCommands<'_>, action: KeyAction, cfg: &KeybindConfig) {
     let listening = cfg.listening_for == Some(action);
     let (row_bg, row_edge, label, label_color) = if listening {
         (AMBER_BG, AMBER, "Press a key... (Esc cancels)".to_string(), AMBER_INK)
@@ -1700,7 +1700,7 @@ fn spawn_binding_row(parent: &mut ChildBuilder<'_>, action: KeyAction, cfg: &Key
                 ..default()
             },
             BackgroundColor(row_bg),
-            BorderColor(row_edge),
+            BorderColor::all(row_edge),
             FocusPolicy::Block,
         ))
         .with_children(|row| {
@@ -1711,12 +1711,12 @@ fn spawn_binding_row(parent: &mut ChildBuilder<'_>, action: KeyAction, cfg: &Key
                 },
                 Text::new(action.title()),
                 TextFont {
-                    font_size: 13.0,
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(PAPER),
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             row.spawn((
                 Node {
@@ -1730,28 +1730,28 @@ fn spawn_binding_row(parent: &mut ChildBuilder<'_>, action: KeyAction, cfg: &Key
                     ..default()
                 },
                 BackgroundColor(FIELD_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ))
             .with_children(|field| {
                 field.spawn((
                     KeybindRowLabel(action),
                     Text::new(label),
                     TextFont {
-                        font_size: 12.0,
+                        font_size: FontSize::Px(12.0),
                         ..default()
                     },
                     TextColor(label_color),
                     FocusPolicy::Pass,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             });
         });
 }
 
 fn spawn_footer_button(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     action: KeybindFooterAction,
     label: &str,
     background: Color,
@@ -1772,19 +1772,19 @@ fn spawn_footer_button(
                 ..default()
             },
             BackgroundColor(background),
-            BorderColor(border),
+            BorderColor::all(border),
             FocusPolicy::Block,
         ))
         .with_children(|button| {
             button.spawn((
                 Text::new(label),
                 TextFont {
-                    font_size: 13.0,
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(text),
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
@@ -1903,7 +1903,7 @@ pub struct KeybindModalUi<'w, 's> {
         With<KeybindListScroll>,
     >,
     node_size_q: Query<'w, 's, &'static ComputedNode, Without<KeybindListScroll>>,
-    wheel: EventReader<'w, 's, bevy::input::mouse::MouseWheel>,
+    wheel: MessageReader<'w, 's, bevy::input::mouse::MouseWheel>,
     prompt: UnsavedPrompt<'w, 's>,
     lobby: Option<Res<'w, crate::lobby::LobbyState>>,
 }
@@ -2010,13 +2010,13 @@ pub fn handle_keybind_modal(
                 let content: f32 = children
                     .map(|kids| {
                         kids.iter()
-                            .filter_map(|kid| ui.node_size_q.get(*kid).ok())
+                            .filter_map(|kid| ui.node_size_q.get(kid).ok())
                             .map(|kid| kid.size().y * scale + 2.0)
                             .sum()
                     })
                     .unwrap_or(0.0)
                     + 12.0;
-                scroll.offset_y = keybind_list_scroll(scroll.offset_y, lines, content, viewport);
+                scroll.y = keybind_list_scroll(scroll.y, lines, content, viewport);
             }
         }
     } else {
@@ -2032,7 +2032,7 @@ pub fn handle_keybind_modal(
     let asking = cfg.modal_open && cfg.asking;
     ui.prompt.show(UnsavedIn::Hotkeys, asking);
 
-    if let Ok(mut root) = ui.root_q.get_single_mut() {
+    if let Ok(mut root) = ui.root_q.single_mut() {
         root.display = if cfg.modal_open {
             Display::Flex
         } else {
@@ -2055,13 +2055,13 @@ pub fn handle_keybind_modal(
     for (button, interaction, mut background, mut border) in &mut ui.row_style_q {
         if cfg.listening_for == Some(button.0) {
             *background = BackgroundColor(AMBER_BG);
-            *border = BorderColor(AMBER);
+            *border = BorderColor::all(AMBER);
         } else if *interaction == Interaction::Hovered {
             *background = BackgroundColor(FIELD_BG);
-            *border = BorderColor(BRASS_DIM);
+            *border = BorderColor::all(BRASS_DIM);
         } else {
             *background = BackgroundColor(ROW_BG);
-            *border = BorderColor(Color::NONE);
+            *border = BorderColor::all(Color::NONE);
         }
     }
     let exact = cfg.matches_preset();
@@ -2069,9 +2069,9 @@ pub fn handle_keybind_modal(
         let active = cfg.preset == button.0;
         let (bg, edge, ink) = preset_colors(active);
         *background = BackgroundColor(if active && !exact { BRASS_DIM } else { bg });
-        *border = BorderColor(edge);
+        *border = BorderColor::all(edge);
         for kid in children.into_iter().flat_map(|kids| kids.iter()) {
-            if let Ok(mut color) = ui.preset_text_q.get_mut(*kid) {
+            if let Ok(mut color) = ui.preset_text_q.get_mut(kid) {
                 *color = TextColor(ink);
             }
         }

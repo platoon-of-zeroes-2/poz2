@@ -21,6 +21,7 @@ use crate::party_and_ladder::{ago, clock};
 use crate::player_cards::{PlayerCardRegistry, PlayerNameLink, standing_line};
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Career, Coh2Match, Rating, SiteMatch};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::{Chrome, Plate, forged::FRAME_PX};
 
 const SHEET_W: f32 = 1_200.0;
@@ -154,7 +155,7 @@ fn listed<'a>(view: &ProfileView, here: &'a [SiteMatch], career: Option<&'a Care
 // ---------------------------------------------------------------------------------------
 
 /// A line of cells, each as wide as its heading.
-fn cells<const N: usize>(parent: &mut ChildBuilder, widths: [f32; N], cells: [(String, Color); N]) {
+fn cells<const N: usize>(parent: &mut ChildSpawnerCommands, widths: [f32; N], cells: [(String, Color); N]) {
     parent.spawn(Node { width: Val::Auto, ..row(8.0) }).with_children(|line| {
         for (width, (cell, tint)) in widths.into_iter().zip(cells) {
             text(line, &cell, 13.0, tint, Some(width), ());
@@ -162,7 +163,7 @@ fn cells<const N: usize>(parent: &mut ChildBuilder, widths: [f32; N], cells: [(S
     });
 }
 
-fn heads<const N: usize>(parent: &mut ChildBuilder, columns: [(&str, f32); N]) {
+fn heads<const N: usize>(parent: &mut ChildSpawnerCommands, columns: [(&str, f32); N]) {
     cells(parent, columns.map(|(_, width)| width), columns.map(|(name, _)| (name.to_string(), BRASS)));
 }
 
@@ -225,7 +226,7 @@ fn rating_cells(rating: Option<&Rating>, mode: TeamSize, army: &str) -> [(String
     ]
 }
 
-fn spawn_standings(page: &mut ChildBuilder, career: Option<&Career>, asking: bool) {
+fn spawn_standings(page: &mut ChildSpawnerCommands, career: Option<&Career>, asking: bool) {
     page.spawn(Node { align_items: AlignItems::FlexStart, ..row(22.0) }).with_children(|cols| {
         cols.spawn(column(3.0)).with_children(|left| {
             text(left, "POZ2 AUTOMATCH", 15.0, MILITARY_BRASS, None, ());
@@ -310,7 +311,7 @@ fn match_cells(played: &Played, player: &str, now: u64) -> [(String, Color); 8] 
 }
 
 /// Both teams of a match, the Allies on the left.
-fn spawn_teams(page: &mut ChildBuilder, m: &SiteMatch) {
+fn spawn_teams(page: &mut ChildSpawnerCommands, m: &SiteMatch) {
     let allied = |team: u8| m.players.iter().find(|p| p.team == team).and_then(|p| faction_is_allied(&p.faction)) == Some(true);
     let sides = if allied(1) && !allied(0) { [1, 0] } else { [0, 1] };
     let frame = Node { padding: UiRect::new(Val::Px(62.0), Val::Px(10.0), Val::Px(4.0), Val::Px(8.0)), align_items: AlignItems::FlexStart, ..row(30.0) };
@@ -336,7 +337,7 @@ fn spawn_teams(page: &mut ChildBuilder, m: &SiteMatch) {
 
 const ASKING: &str = "Asking the community site for their record...";
 
-fn spawn_matches(page: &mut ChildBuilder, view: &ProfileView, rows: &[Played], asking: bool) {
+fn spawn_matches(page: &mut ChildSpawnerCommands, view: &ProfileView, rows: &[Played], asking: bool) {
     if rows.is_empty() {
         let line = if asking { ASKING } else { "No match of theirs is known here." };
         return text(page, line, 14.0, MUTED, None, ());
@@ -353,9 +354,9 @@ fn spawn_matches(page: &mut ChildBuilder, view: &ProfileView, rows: &[Played], a
                 ..row(0.0)
             },
             BackgroundColor(ROW_BG),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
         );
-        let line = |line: &mut ChildBuilder| cells(line, widths, match_cells(played, &view.player, now));
+        let line = |line: &mut ChildSpawnerCommands| cells(line, widths, match_cells(played, &view.player, now));
         match played {
             Played::Poz2(m) => {
                 page.spawn((Button, ProfileButton::Match(m.ended_unix), frame)).with_children(line);
@@ -373,7 +374,7 @@ fn spawn_matches(page: &mut ChildBuilder, view: &ProfileView, rows: &[Played], a
 // ---------------------------------------------------------------------------------------
 
 /// The sheet, on the dimmed screen of the player card.
-pub(crate) fn spawn_profile(screen: &mut ChildBuilder) {
+pub(crate) fn spawn_profile(screen: &mut ChildSpawnerCommands) {
     screen
         .spawn((
             ProfileSheet,
@@ -391,7 +392,7 @@ pub(crate) fn spawn_profile(screen: &mut ChildBuilder) {
             },
             Chrome::Plate(Plate::RivetedFrame),
             BackgroundColor(PANEL_BG),
-            BorderColor(MILITARY_BRASS),
+            BorderColor::all(MILITARY_BRASS),
             FocusPolicy::Block,
         ))
         .with_children(|sheet| {
@@ -465,19 +466,19 @@ pub(crate) fn press_profile_buttons(
 /// The wheel moves the page, never past its end.
 pub(crate) fn scroll_profile(
     view: Res<ProfileView>,
-    mut wheel: EventReader<MouseWheel>,
+    mut wheel: MessageReader<MouseWheel>,
     mut panes: Query<(&mut ScrollPosition, &ComputedNode), With<ProfilePane>>,
     pages: Query<&ComputedNode, With<ProfilePage>>,
 ) {
     let turned: f32 = wheel.read().map(|e| if e.unit == MouseScrollUnit::Line { e.y * NOTCH } else { e.y }).sum();
-    let (Ok((mut at, pane)), Ok(page)) = (panes.get_single_mut(), pages.get_single()) else { return };
+    let (Ok((mut at, pane)), Ok(page)) = (panes.single_mut(), pages.single()) else { return };
     if !view.open || pane.is_empty() {
         return;
     }
     let most = ((page.size().y - pane.size().y) * pane.inverse_scale_factor()).max(0.0);
-    let want = (at.offset_y - turned).clamp(0.0, most);
-    if at.offset_y != want {
-        at.offset_y = want;
+    let want = (at.y - turned).clamp(0.0, most);
+    if at.y != want {
+        at.y = want;
     }
 }
 
@@ -531,7 +532,7 @@ pub(crate) fn show_profile(
         let (fill, border) = if on { (LIT_BG, GO_EDGE) } else { (ROW_BG, STEEL_EDGE) };
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     for (interaction, mut tint) in &mut names {
         set_color(&mut tint, if *interaction == Interaction::None { PAPER } else { BRASS });
@@ -557,11 +558,11 @@ pub(crate) fn show_profile(
     let page_of = |s: &Shown| (s.view.player.clone(), s.view.tab, s.view.game, s.view.mode);
     if shown.as_ref().map(page_of) != Some(page_of(&want)) {
         for mut at in &mut panes {
-            at.offset_y = 0.0;
+            at.y = 0.0;
         }
     }
-    if let Ok(page) = pages.get_single() {
-        commands.entity(page).despawn_descendants().with_children(|page| match view.tab {
+    if let Ok(page) = pages.single() {
+        commands.entity(page).despawn_children().with_children(|page| match view.tab {
             Tab::Standings => spawn_standings(page, career, asking),
             Tab::Matches => {
                 let here = site.map_or(&[][..], |(site, lobby)| site.matches_of(&view.player, lobby));

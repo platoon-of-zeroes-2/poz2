@@ -737,9 +737,9 @@ mod tests {
             sq.retail_squad = stem.to_string();
             sq.display_name = "Unrelated".to_string();
         }
-        let penal = Handle::<Image>::weak_from_u128(28_001);
-        let guards_sym = Handle::<Image>::weak_from_u128(28_002);
-        let priest_sym = Handle::<Image>::weak_from_u128(28_003);
+        let penal = crate::handle_from_u128::<Image>(28_001);
+        let guards_sym = crate::handle_from_u128::<Image>(28_002);
+        let priest_sym = crate::handle_from_u128::<Image>(28_003);
         let mut handles = HashMap::new();
         handles.insert("Icons_symbols_unit_soviet_penal_battalion_symbol".to_string(), penal.clone());
         handles.insert("Icons_symbols_unit_soviet_guards_symbol".to_string(), guards_sym.clone());

@@ -47,7 +47,7 @@ fn one<T: Component>(app: &mut App) -> Rect {
 }
 
 fn screen(app: &mut App) -> Rect {
-    let size = app.world_mut().query::<&Window>().single(app.world()).size();
+    let size = app.world_mut().query::<&Window>().single(app.world()).unwrap().size();
     Rect::from_corners(Vec2::ZERO, size / app.world().resource::<UiScale>().0)
 }
 
@@ -225,7 +225,8 @@ fn the_rules_card_lists_what_is_changed_at_every_window_size() {
             let texts: Vec<Rect> = with::<rules_card::RulesCardText>(app).into_iter().filter_map(|e| rect_of(app.world(), e)).collect();
             for (i, text) in texts.iter().enumerate() {
                 assert!(card.contains(text.min) && card.contains(text.max), "{what}: {text:?} leaves {card:?}");
-                assert!(!overlap(*text, rules) && texts[i + 1..].iter().all(|t| !overlap(*text, *t)), "{what}: {text:?}");
+                let over = texts[i + 1..].iter().chain([&rules]).find(|t| overlap(*text, **t));
+                assert!(over.is_none(), "{what}: {text:?} and {over:?}");
             }
             assert_eq!(cut_texts(app), Vec::<String>::new(), "{what}");
             assert_eq!(flat_boxes(app), Vec::<String>::new(), "{what}");

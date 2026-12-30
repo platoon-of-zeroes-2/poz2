@@ -77,7 +77,7 @@ impl OpenCard<'_, '_> {
             .flatten()
             .filter_map(|tile| self.tiles.get(*tile).ok())
             .filter(|(_, node, _)| node.display != Display::None && node.width != Val::Px(0.0))
-            .map(|(action, _, kids)| (*action, kids.iter().find_map(|kid| letter(*kid))))
+            .map(|(action, _, kids)| (*action, kids.iter().find_map(&letter)))
             .collect()
     }
 }
@@ -91,7 +91,7 @@ pub fn sync_upgrade_column_keys(
     ctrl: Res<PlayerControlState>,
     keybinds: Option<Res<KeybindConfig>>,
     card: OpenCard,
-    columns: Query<(&Node, &Children), Or<(With<SpecialUpgradeColumn>, With<HqSideUpgradeSlot>)>>,
+    columns: Query<(&Node, &Children, Has<HqSideUpgradeSlot>), Or<(With<SpecialUpgradeColumn>, With<HqSideUpgradeSlot>)>>,
     mut letters: Query<&mut TileRetailLetter>,
 ) {
     let mut free = [true; 12];
@@ -108,8 +108,11 @@ pub fn sync_upgrade_column_keys(
     }
     let kit = KitCard::of(&sim.world, sim.local_player_id, &ctrl);
     let liked = kit_upgrade_letters(&sim.world, sim.local_player_id, &ctrl, &kit);
-    for (column, kids) in &columns {
-        for (action, node, texts) in kids.iter().filter_map(|tile| card.tiles.get(*tile).ok()) {
+    // The column on the left picks first.
+    let mut columns: Vec<_> = columns.iter().collect();
+    columns.sort_by_key(|(_, _, hq_side)| *hq_side);
+    for (column, kids, _) in columns {
+        for (action, node, texts) in kids.iter().filter_map(|tile| card.tiles.get(tile).ok()) {
             let likes = match action {
                 GuiAction::PurchaseKitUpgrade(i) => liked.get(*i).copied().flatten(),
                 _ => None,
@@ -120,7 +123,7 @@ pub fn sync_upgrade_column_keys(
                 free[slot] = false;
             }
             for text in texts.iter() {
-                if let Ok(mut letter) = letters.get_mut(*text)
+                if let Ok(mut letter) = letters.get_mut(text)
                     && letter.0 != slot
                 {
                     letter.0 = slot;

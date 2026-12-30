@@ -96,7 +96,7 @@ fn bug421_player_colour_flags_keep_the_retail_cloth_texture() {
             let image = images.get(&art.dye(side, victory)).expect("dye image");
             let size = image.texture_descriptor.size;
             let n = (size.width * size.height) as usize;
-            let grey: Vec<f32> = image.data[..n * 4].as_chunks::<4>().0.iter().map(|p| p[0] as f32 / 255.0).collect();
+            let grey: Vec<f32> = crate::engine_helpers::pixels(image)[..n * 4].as_chunks::<4>().0.iter().map(|p| p[0] as f32 / 255.0).collect();
             let mean = grey.iter().sum::<f32>() / n as f32;
             let spread = (grey.iter().map(|g| (g - mean).powi(2)).sum::<f32>() / n as f32).sqrt();
             assert!(size.width >= 64 && image.texture_descriptor.mip_level_count > 1, "{side:?} {victory}: {size:?}");
@@ -290,7 +290,7 @@ fn bug419_options_display_mode_and_classic_zoom_label() {
     o.nudge(OptionsRow::DisplayMode, 5);
     assert_eq!(o.display_mode, DisplayMode::Fullscreen, "the right arrow stops at Fullscreen");
 
-    // Startup modes must never use MonitorSelection::Current (panics in bevy_winit 0.15 on window creation).
+    // Startup modes must never use MonitorSelection::Current (there is none yet when the window is created).
     assert_eq!(DisplayMode::Windowed.startup_window_mode(), WindowMode::Windowed);
     assert_eq!(
         DisplayMode::BorderlessFullscreen.startup_window_mode(),

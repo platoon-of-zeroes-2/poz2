@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use bevy::render::mesh::skinning::SkinnedMesh;
+use bevy::mesh::skinning::SkinnedMesh;
 use poz2_art::{RgaArchive, RgaChannel, RgaClip};
 use poz2_sim::{CoverLevel, OrderKind, SquadId, SuppressionState, VAULT_COVER_SECS};
 use poz2_vfs::Vfs;
@@ -3632,7 +3632,7 @@ pub fn sync_held_slot_weapons(
             continue;
         }
         for e in held.meshes.drain(..) {
-            commands.entity(e).despawn_recursive();
+            commands.entity(e).despawn();
         }
         held.meshes = match want {
             Some(kind) => {

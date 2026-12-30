@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use bevy::prelude::*;
-use bevy::render::texture::TRANSPARENT_IMAGE_HANDLE;
+use bevy::image::TRANSPARENT_IMAGE_HANDLE;
 use bevy::ui::FocusPolicy;
 use poz2_net::SlotController;
 use poz2_sim::{BuildingTech, FactionTech, PlayerId, PlayerState, PointKind, SIM_TICK_HZ, SimWorld, TechUpgrade};
@@ -31,6 +31,7 @@ use crate::player_loadouts_tab::commander_badge;
 use crate::player_names::PlayerName;
 use crate::postgame::{clip_chars, cpu_name, faction_crest_symbol, mmss_from_tick, seat_is_ai, seat_name};
 use crate::tick_playout::CatchUp;
+use crate::ui_button::{Button, Interaction};
 use crate::{SessionPeerBridge, SimResource};
 
 /// Shows or hides the caster overlay.
@@ -572,7 +573,7 @@ struct CasterFill(u8, u8, u8);
 
 /// Clipped, unwrapped text of a fixed width (`None`: its own).
 pub(crate) fn spawn_line(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     marker: impl Bundle,
     size: f32,
     color: Color,
@@ -586,16 +587,16 @@ pub(crate) fn spawn_line(
     };
     parent.spawn((
         Text::default(),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        TextLayout::new_with_no_wrap(),
+        TextLayout::no_wrap(),
         node,
         marker,
         FocusPolicy::Pass,
     ));
 }
 
-pub(crate) fn spawn_picture(parent: &mut ChildBuilder<'_>, marker: impl Bundle, size: f32) {
+pub(crate) fn spawn_picture(parent: &mut ChildSpawnerCommands<'_>, marker: impl Bundle, size: f32) {
     parent.spawn((
         ImageNode::new(TRANSPARENT_IMAGE_HANDLE),
         Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, ..default() },
@@ -643,12 +644,12 @@ fn spawn_observer_hud(mut commands: Commands) {
                             ..default()
                         },
                         BackgroundColor(CHIP_BG),
-                        BorderColor(CHIP_EDGE),
+                        BorderColor::all(CHIP_EDGE),
                     ))
                     .with_children(|button| {
                         button.spawn((
                             Text::new(label),
-                            TextFont { font_size: 11.0, ..default() },
+                            TextFont { font_size: FontSize::Px(11.0), ..default() },
                             TextColor(TEXT),
                             FocusPolicy::Pass,
                         ));
@@ -706,7 +707,7 @@ fn spawn_observer_hud(mut commands: Commands) {
         });
 }
 
-fn spawn_strip(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
+fn spawn_strip(column: &mut ChildSpawnerCommands<'_>, side: u8, slot: u8) {
     column
         .spawn((
             CasterBox::Strip(side, slot),
@@ -718,7 +719,7 @@ fn spawn_strip(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
                 ..default()
             },
             BackgroundColor(PANEL_BG),
-            BorderColor(DIM),
+            BorderColor::all(DIM),
             FocusPolicy::Pass,
         ))
         .with_children(|strip| {
@@ -776,7 +777,7 @@ fn spawn_strip(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
         });
 }
 
-fn spawn_ticker(column: &mut ChildBuilder<'_>) {
+fn spawn_ticker(column: &mut ChildSpawnerCommands<'_>) {
     column
         .spawn((
             Node {
@@ -978,7 +979,7 @@ fn paint_observer_hud(
         let shown = match *which {
             CasterBox::Strip(side, slot) => {
                 if let (Some(s), Some(mut border)) = (strip(side, slot), border) {
-                    border.set_if_neq(BorderColor(s.color));
+                    border.set_if_neq(BorderColor::all(s.color));
                 }
                 strip(side, slot).is_some()
             }

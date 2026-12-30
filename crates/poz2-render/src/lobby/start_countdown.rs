@@ -13,6 +13,7 @@ use super::*;
 use crate::SessionPeerBridge;
 use crate::audio::GameSfx;
 use crate::chat_ping::ChatState;
+use crate::ui_button::Interaction;
 use crate::ui_chrome::NoChrome;
 
 /// Over every sheet of the lobby and the Options window, under the loading screen.
@@ -90,7 +91,7 @@ pub(crate) fn spawn_countdown_bar(mut commands: Commands) {
                 ..default()
             },
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             GlobalZIndex(BAR_Z),
         ))
         .with_children(|root| {
@@ -106,7 +107,7 @@ pub(crate) fn spawn_countdown_bar(mut commands: Commands) {
                 },
                 NoChrome,
                 BackgroundColor(GUNMETAL_DEEP),
-                BorderColor(GO_EDGE),
+                BorderColor::all(GO_EDGE),
                 FocusPolicy::Block,
             ))
             .with_children(|bar| {
@@ -160,7 +161,7 @@ pub(crate) fn sync_countdown_bar(
     mut bars: Query<&mut Node, (With<CountdownBar>, Without<CancelStartButton>)>,
     mut buttons: Query<(&Interaction, &mut Node, &mut BackgroundColor, &mut BorderColor), With<CancelStartButton>>,
     mut lines: Query<&mut Text, With<CountdownLine>>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
 ) {
     let session = waiting_session(&bridge).filter(|_| lobby.open);
     let left_ms = match session {
@@ -176,7 +177,7 @@ pub(crate) fn sync_countdown_bar(
         told.notice_until = (left_ms.is_none() && still_here).then(|| Instant::now() + NOTICE);
         told.left_ms = left_ms;
         if left_ms.is_some() {
-            sfx.send(GameSfx::UiClick);
+            sfx.write(GameSfx::UiClick);
         }
     }
     let line = match left_ms {
@@ -196,7 +197,7 @@ pub(crate) fn sync_countdown_bar(
         set_display(&mut node, left_ms.is_some() && plays);
         let (fill, border) = button_hover_style(CANCEL_BG, GO_EDGE, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     if let Some(line) = line {
         for mut label in &mut lines {
@@ -208,6 +209,7 @@ pub(crate) fn sync_countdown_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, lobby_app, overlap, rect_of, with};
 
     /// A 1v1 hosted here with its second seat open, and somebody in it.
@@ -317,7 +319,7 @@ mod tests {
         app.insert_resource(state)
             .init_resource::<SessionPeerBridge>()
             .init_resource::<ChatState>()
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_systems(Startup, spawn_countdown_bar)
             .add_systems(
                 Update,
@@ -363,7 +365,7 @@ mod tests {
                 (0..4).for_each(|_| app.update());
                 let shown = line(app).unwrap();
                 assert!(shown.starts_with("STARTING IN ") && shown.ends_with('\u{2026}'), "{shown}");
-                assert_eq!(app.world().resource::<Events<GameSfx>>().iter_current_update_events().count(), 0, "one tick a second");
+                assert_eq!(app.world().resource::<Messages<GameSfx>>().iter_current_update_messages().count(), 0, "one tick a second");
                 let k = 1.0 / app.world().resource::<UiScale>().0;
                 let screen = Rect::new(0.0, 0.0, w * k, h * k);
                 let cancel = cancel_rect(app).expect("everybody may cancel");
@@ -399,14 +401,14 @@ mod tests {
         world.insert_resource(host);
         world.init_resource::<SessionPeerBridge>();
         world.init_resource::<ChatState>();
-        world.init_resource::<Events<GameSfx>>();
+        world.init_resource::<Messages<GameSfx>>();
         let mut schedule = Schedule::default();
         schedule.add_systems(sync_countdown_bar);
         let mut ticks = Vec::new();
         for left in [Some(5000), Some(5000), Some(4000), Some(4000), Some(3000), None, None] {
             world.resource_mut::<LobbyState>().lobby.launch_countdown_ms = left;
             schedule.run(&mut world);
-            ticks.push(world.resource_mut::<Events<GameSfx>>().drain().count());
+            ticks.push(world.resource_mut::<Messages<GameSfx>>().drain().count());
         }
         assert_eq!(ticks, [1, 0, 1, 0, 1, 0, 0]);
     }

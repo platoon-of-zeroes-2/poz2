@@ -9,6 +9,7 @@ use crate::hud_scale::{HudScale, MinimapSize, minimap_factor_in, ui_scale_for};
 use crate::lobby::GameOptions;
 use crate::lobby::loadout_drag::tests::{mouse, point};
 use crate::minimap::MinimapInteractive;
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{overlap, rect_of, retail, spawn_screen, ui_app, with};
 
 const FRAMES: [&str; 2] =
@@ -119,8 +120,8 @@ fn live_every_figure_is_centred_on_its_pad() {
 }
 
 /// The windowless app has no renderer to say what is seen, and Bevy's focus pass asks.
-fn see_everything(mut nodes: Query<&mut ViewVisibility, With<Node>>) {
-    nodes.iter_mut().for_each(|mut seen| seen.set());
+fn see_everything(mut nodes: Query<&mut InheritedVisibility, With<Node>>) {
+    nodes.iter_mut().for_each(|mut seen| *seen = InheritedVisibility::VISIBLE);
 }
 
 /// The minimap alone with its buttons, kept in place by the match's own systems.
@@ -133,7 +134,7 @@ fn minimap(w: f32, h: f32, options: GameOptions) -> App {
         .insert_resource(UiScale(ui_scale_for(Vec2::new(w, h), options.hud_scale, true)))
         .insert_resource(options)
         .add_systems(Update, (crate::hud_scale::sync_minimap_size, place_bezel_buttons).chain())
-        .add_systems(PreUpdate, see_everything.before(bevy::ui::UiSystem::Focus));
+        .add_systems(PreUpdate, see_everything.before(bevy::ui::UiSystems::Focus));
     spawn_screen(&mut app, |commands, icons| {
         crate::minimap::spawn_minimap_and_tacmap(commands, &map, icons.get("none"), icons.get(FRAMES[0]));
         crate::gui::spawn_coh2_bottom_and_commander_hud(commands, icons, poz2_sim::Faction::Soviet);
@@ -178,7 +179,7 @@ fn every_button_is_dead_centre_on_its_pad_at_every_size() {
                 assert!(off <= 1.25 * px, "{at} {this:?}: {} is not on {pad}", rect.center());
                 assert!((rect.width() - 2.0 * this.pad().radius * rim.width()).abs() <= px, "{at} {this:?}: {rect:?}");
                 assert!((rect.width() - rect.height()).abs() <= 1.01 * px, "{at} {this:?}: round, {rect:?}");
-                assert_eq!(app.world().get::<BorderRadius>(e), Some(&BorderRadius::MAX), "{at} {this:?}");
+                assert_eq!(app.world().get::<Node>(e).map(|n| n.border_radius), Some(BorderRadius::MAX), "{at} {this:?}");
                 assert!(rect.min.cmpge(rim.min).all() && rect.max.cmple(rim.max).all(), "{at} {this:?} on the frame");
                 let (x, y, r) = MINIMAP_VIEWPORT_CIRCLE;
                 let map = Rect::from_center_half_size(rim.min + Vec2::new(x, y) * k, Vec2::splat(r * k));
@@ -292,7 +293,7 @@ fn the_2nd_button_and_f9_open_and_close_the_second_map() {
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
         let maps = crate::minimap::init_minimap_state(sim.world.map(), None, 256, &mut images);
         // Closing the window takes its camera away, which the renderer wants to hear of.
-        app.add_plugins(bevy::render::sync_world::SyncWorldPlugin);
+        app.add_plugins(bevy::extract::sync_world::SyncWorldPlugin::<bevy::render::RenderApp>::default());
         app.insert_resource(maps).init_resource::<SecondMap>().add_systems(Update, run_second_monitor_window);
         let open = |app: &mut App| with::<SecondMonitorTacMapWindow>(app).len();
         let e = button(&mut app, BezelButton::SecondMonitor);

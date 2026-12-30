@@ -266,7 +266,7 @@ fn a_message_nobody_saw_stays_new() {
     assert!(!watched(&app), "under another window");
     app.world_mut().resource_mut::<LobbyState>().loadout_open = false;
     let said = with::<MailPart>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&MailPart::Said)).unwrap();
-    app.world_mut().get_mut::<ScrollPosition>(said).unwrap().offset_y = 10.0;
+    app.world_mut().get_mut::<ScrollPosition>(said).unwrap().y = 10.0;
     step(&mut app);
     assert!(!watched(&app), "further up");
     // What arrives then is told.

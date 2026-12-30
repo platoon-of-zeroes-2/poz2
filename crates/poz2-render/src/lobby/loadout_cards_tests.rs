@@ -61,7 +61,7 @@ fn a_card_holds_its_picture_and_its_whole_name() {
                         assert_eq!(line, SUPPORTED, "{what}: a badge that is not shown");
                         continue;
                     };
-                    let laid = app.world().get::<bevy::text::TextLayoutInfo>(e).unwrap().size;
+                    let laid = crate::ui_chrome_tests::text_size(app.world().get::<bevy::text::TextLayoutInfo>(e).unwrap());
                     assert!(laid.y <= r.height() + 1.5, "{what}: {line:?} is {laid:?} in {r:?}");
                     assert!(rect.contains(r.min) && rect.contains(r.max), "{what}: {line:?} outside its card");
                     for (other, seen) in &lines {

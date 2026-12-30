@@ -89,12 +89,12 @@ impl ExtraRule {
 /// itself only hides the row's button.
 fn sync_extra_rule_rows(
     lobby: Option<Res<LobbyState>>,
-    buttons: Query<(&M41LobbyButton, &Parent)>,
+    buttons: Query<(&M41LobbyButton, &ChildOf)>,
     mut rows: Query<&mut Node, With<LobbyRuleRow>>,
 ) {
     let Some(lobby) = lobby else { return };
     for (button, row) in &buttons {
-        let Ok(mut node) = rows.get_mut(row.get()) else { continue };
+        let Ok(mut node) = rows.get_mut(row.parent()) else { continue };
         let display = if lobby.m41_button_shown(*button) { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
@@ -180,7 +180,7 @@ fn spawn_wave_banner(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.90)),
-            BorderColor(Color::srgba(0.48, 0.52, 0.58, 0.94)),
+            BorderColor::all(Color::srgba(0.48, 0.52, 0.58, 0.94)),
             Chrome::Plate(Plate::Card),
             GlobalZIndex(BANNER_Z),
             FocusPolicy::Pass,
@@ -349,7 +349,7 @@ mod tests {
                     if let (Some(text), Some(rect)) = (app.world().get::<Text>(e), rect_of(app.world(), e)) {
                         found.push((text.0.clone(), rect));
                     }
-                    inside.extend(app.world().get::<Children>(e).into_iter().flat_map(|c| c.iter().copied()));
+                    inside.extend(app.world().get::<Children>(e).into_iter().flat_map(|c| c.iter()));
                 }
             }
             found

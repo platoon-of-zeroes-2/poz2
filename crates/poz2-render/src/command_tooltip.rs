@@ -94,10 +94,10 @@ pub(crate) fn place_hover_tooltip(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     deck: Query<(&Node, &FollowsMinimap), Without<TooltipBox>>,
-    tiles: Query<(&GuiAction, &ComputedNode, &GlobalTransform)>,
+    tiles: Query<(&GuiAction, &ComputedNode, &UiGlobalTransform)>,
     mut tooltip: Query<&mut Node, With<TooltipBox>>,
 ) {
-    let canvas = match (windows.get_single(), ui_scale) {
+    let canvas = match (windows.single(), ui_scale) {
         (Ok(window), Some(scale)) => window.size() / scale.0.max(0.01),
         _ => Vec2::INFINITY,
     };
@@ -111,7 +111,7 @@ pub(crate) fn place_hover_tooltip(
     let compact = options.is_some_and(|o| o.hud_layout == HudLayout::Compact);
     let (left, right, bottom) = if let Some((_, node, at)) = stars {
         let px = node.inverse_scale_factor();
-        let stars = Rect::from_center_size(at.translation().truncate() * px, node.size() * px);
+        let stars = Rect::from_center_size(at.translation * px, node.size() * px);
         let (left, bottom) = tooltip_above(stars, canvas);
         (Val::Px(left), Val::Auto, bottom)
     } else if compact {
@@ -167,7 +167,7 @@ mod tests {
             .insert_resource(GameOptions { hud_scale: scale, minimap_size, ..Default::default() })
             .init_resource::<PlayerControlState>()
             .init_resource::<CommanderModalState>()
-            .add_event::<crate::audio::GameSfx>();
+            .add_message::<crate::audio::GameSfx>();
         let mut world = crate::attack_stance::tests::world();
         let squad = world.spawn_squad(0, poz2_sim::SquadRole::LineInfantry).expect("a section");
         // The longest caption.
@@ -279,7 +279,7 @@ mod tests {
         let mut chip = Some(with::<AttackStanceChip>(&mut app)[0]);
         while let Some(e) = chip {
             assert!(z(&app, tip) > z(&app, e));
-            chip = app.world().get::<Parent>(e).map(|p| p.get());
+            chip = app.world().get::<ChildOf>(e).map(|p| p.parent());
         }
     }
 

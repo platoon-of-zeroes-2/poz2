@@ -14,17 +14,19 @@ use std::collections::HashMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderRef, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
+use bevy::shader::ShaderRef;
 use poz2_art::{RgmDecalSheet, RgmModel, RgtTexture};
 
+use crate::engine_helpers::add_shader;
 use crate::props::{self, MipMode};
 use crate::texture_upload::{TextureStore, make_each};
 
-const HOUSE_WALL_SHADER: Handle<Shader> = Handle::weak_from_u128(0x850A_11D0_0525_4C3E_9B7F_61D2_A4E8_330C);
-const HOUSE_WALL_WGSL: &str = include_str!("house_wall.wgsl");
+const HOUSE_WALL_SHADER: Handle<Shader> = crate::handle_from_u128(0x850A_11D0_0525_4C3E_9B7F_61D2_A4E8_330C);
+const HOUSE_WALL_WESL: &str = include_str!("house_wall.wesl");
 /// The walls' depth and normals for ambient occlusion, with the same openings.
-const HOUSE_WALL_PREPASS_SHADER: Handle<Shader> = Handle::weak_from_u128(0x940A_11D0_0525_4C3E_9B7F_61D2_A4E8_330D);
-const HOUSE_WALL_PREPASS_WGSL: &str = include_str!("house_wall_prepass.wgsl");
+const HOUSE_WALL_PREPASS_SHADER: Handle<Shader> = crate::handle_from_u128(0x940A_11D0_0525_4C3E_9B7F_61D2_A4E8_330D);
+const HOUSE_WALL_PREPASS_WESL: &str = include_str!("house_wall_prepass.wesl");
 
 /// Sheet alpha below this is an opening: retail stores 0 there and about one half where the
 /// wall shows its own texture.
@@ -41,11 +43,8 @@ pub struct HouseWallPlugin;
 impl Plugin for HouseWallPlugin {
     fn build(&self, app: &mut App) {
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-        shaders.insert(HOUSE_WALL_SHADER.id(), Shader::from_wgsl(HOUSE_WALL_WGSL, "house_wall.wgsl"));
-        shaders.insert(
-            HOUSE_WALL_PREPASS_SHADER.id(),
-            Shader::from_wgsl(HOUSE_WALL_PREPASS_WGSL, "house_wall_prepass.wgsl"),
-        );
+        add_shader(&mut shaders, &HOUSE_WALL_SHADER, HOUSE_WALL_WESL, "house_wall.wesl");
+        add_shader(&mut shaders, &HOUSE_WALL_PREPASS_SHADER, HOUSE_WALL_PREPASS_WESL, "house_wall_prepass.wesl");
         // A wall casts its shadow like any other prop.
         app.add_plugins(MaterialPlugin::<HouseWallMaterial>::default());
     }
@@ -224,9 +223,9 @@ mod tests {
     use crate::building_texture_audit::{building_maps, modded_vfs};
     use crate::test_pictures::Stage;
     use crate::props::{MapPropVisual, PreloadedMapProps, PropArt};
-    use crate::terrain::m43_tests::{gpu, preprocess};
+    use crate::terrain::m43_tests::{compose, gpu};
 
-    /// The bevy_pbr 0.15 items `house_wall.wgsl` imports, so naga can type-check our own code.
+    /// The bevy_pbr items `house_wall.wesl` imports, so naga can type-check our own code.
     const BEVY_STUBS: &str = r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -272,7 +271,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
 "#;
 
     fn source() -> String {
-        preprocess(&format!("{BEVY_STUBS}\n{HOUSE_WALL_WGSL}"), &[])
+        compose(&format!("{HOUSE_WALL_WESL}\n{BEVY_STUBS}"), &[])
     }
 
     /// The wall shader goes through naga's front end and validator, then the DirectX 12 and
@@ -289,7 +288,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         for model in [hlsl::ShaderModel::V5_1, hlsl::ShaderModel::V6_0] {
             let options = hlsl::Options { shader_model: model, ..Default::default() };
             let mut out = String::new();
-            let reflection = hlsl::Writer::new(&mut out, &options).write(&module, &info, None).expect("HLSL");
+            let reflection = hlsl::Writer::new(&mut out, &options, &hlsl::PipelineOptions::default()).write(&module, &info, None).expect("HLSL");
             assert_eq!(reflection.entry_point_names.len(), 1);
             assert!(out.contains("discard"), "{model:?}: the openings are cut");
         }
@@ -298,7 +297,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         // The bindings are the ones the Rust side declares.
         let bound: Vec<u32> = src
             .lines()
-            .filter_map(|l| l.trim().strip_prefix("@group(2) @binding("))
+            .filter_map(|l| l.trim().strip_prefix("@group(3) @binding("))
             .map(|rest| rest[..rest.find(')').unwrap()].parse().unwrap())
             .collect();
         assert_eq!(bound, vec![100, 101, 102, 103]);
@@ -307,12 +306,12 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             return;
         };
         let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            device.create_shader_module(ShaderModuleDescriptor {
+            device.create_and_validate_shader_module(ShaderModuleDescriptor {
                 label: Some("house_wall (m85 test)"),
                 source: ShaderSource::Wgsl(src.into()),
             })
         }));
-        assert!(compiled.is_ok(), "house_wall.wgsl failed to compile (see the wgpu error above)");
+        assert!(compiled.is_ok(), "house_wall.wesl failed to compile (see the wgpu error above)");
     }
 
     fn rgba(w: u32, h: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> RgtTexture {
@@ -325,7 +324,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
     /// differ in the way their paint leans; the sun stands low on the right.
     #[test]
     fn m85_a_wall_is_drawn_with_its_opening_its_substance_and_its_paint() {
-        use bevy::render::mesh::{Indices, PrimitiveTopology};
+        use bevy::mesh::{Indices, PrimitiveTopology};
         const ROWS: u32 = 5;
         let Some(mut stage) = Stage::new(64, 16 * ROWS, |app| {
             app.add_plugins(HouseWallPlugin);
@@ -334,7 +333,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         };
 
         let world = stage.app.world_mut();
-        world.insert_resource(AmbientLight { color: Color::WHITE, brightness: 300.0 });
+        world.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 300.0, ..default() });
         let sheet = sheet_image(
             &rgba(64, 16, |_, _| [20, 20, 250, 255]),
             &rgba(64, 16, |x, _| [0, 0, 0, [0, 128, 191, 255][(x / 16) as usize]]),
@@ -410,7 +409,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let (w, h) = (img.texture_descriptor.size.width as usize, img.texture_descriptor.size.height as usize);
         let x = ((uv.x.rem_euclid(1.0) * w as f32) as usize).min(w - 1);
         let y = ((uv.y.rem_euclid(1.0) * h as f32) as usize).min(h - 1);
-        let a = f32::from(img.data[(y * w + x) * 4 + 3]) / 255.0;
+        let a = f32::from(crate::engine_helpers::pixels(img)[(y * w + x) * 4 + 3]) / 255.0;
         (a >= OPENING_BELOW).then(|| (a * 2.0 - 1.0).clamp(0.0, 1.0))
     }
 

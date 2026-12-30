@@ -386,7 +386,7 @@ fn spawn_round(
     tf.look_to(dir, if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y });
     let vis = if seen { Visibility::Inherited } else { Visibility::Hidden };
     let root = commands.spawn((tf, vis, r, MapScopedEntity)).id();
-    let body = commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), bevy::pbr::NotShadowCaster)).id();
+    let body = commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), bevy::light::NotShadowCaster)).id();
     commands.entity(root).add_child(body);
     // The white-hot spot at its tail that the eye follows; a thrown grenade has none.
     let glow = match round {
@@ -400,8 +400,8 @@ fn spawn_round(
                 Mesh3d(shared.vfx_sphere_mesh.clone()),
                 MeshMaterial3d(shared.mat_muzzle_flash.clone()),
                 Transform::from_xyz(0.0, 0.0, len * 0.5 + glow * 0.6).with_scale(Vec3::new(glow, glow, glow * 2.6)),
-                bevy::pbr::NotShadowCaster,
-                bevy::pbr::NotShadowReceiver,
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
             ))
             .id();
         commands.entity(root).add_child(spot);
@@ -533,7 +533,7 @@ pub(crate) fn fly_at_rounds(
             vis.set_if_neq(if seen { Visibility::Inherited } else { Visibility::Hidden });
             continue;
         }
-        commands.entity(ent).despawn_recursive();
+        commands.entity(ent).despawn();
         let flat = Vec2::new(r.to.x - r.from.x, r.to.z - r.from.z).normalize_or_zero();
         if let Some(id) = r.target.filter(|_| r.rocks) {
             for (mut hull, _) in hulls.iter_mut().filter(|(h, _)| h.squad_id == id) {
@@ -641,8 +641,8 @@ fn impact_fx(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(at).with_scale(Vec3::splat(start)),
-            bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
+            bevy::light::NotShadowCaster,
+            bevy::light::NotShadowReceiver,
             CombatVfxParticle {
                 vel,
                 age: 0.0,
@@ -706,8 +706,8 @@ pub(crate) const PANZERFAUST_RGM: &str = "data/art/armies/german/weapons/panzerf
 
 /// The Panzerfaust as its bone has it (`+X` toward the warhead), whole and without its warhead.
 pub(crate) fn panzerfaust_meshes(rgm: &poz2_art::RgmModel) -> Option<[Mesh; 2]> {
-    use bevy::render::mesh::{Indices, PrimitiveTopology};
-    use bevy::render::render_asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    use bevy::asset::RenderAssetUsages;
     let mut bone = rgm.bones.iter().position(|b| b.name.eq_ignore_ascii_case(FAUST_BONE))?;
     let mut stands = Mat4::IDENTITY;
     loop {
@@ -799,7 +799,7 @@ pub(crate) fn sync_held_fausts(
     }
     for (ent, mut faust, mut tf, mut mesh, mut vis) in &mut held {
         let Some((at, spent, seen)) = firing.remove(&faust.man) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         *tf = at;
@@ -1022,7 +1022,7 @@ mod tests {
         w.last_shots = vec![shot("m9_bazooka_mp", false)];
         w.tick += 1;
         let mut film = Film::new(w, FogPov::Team0Blue);
-        let r = film.ecs.query::<&AtRoundInFlight>().single(&film.ecs).clone();
+        let r = film.ecs.query::<&AtRoundInFlight>().single(&film.ecs).unwrap().clone();
         assert!(r.miss && r.target.is_none());
         assert!(r.to.z > TANK_Z + 1.0 && r.to.y < 0.3, "{}", r.to);
         assert!(film.until_impact(3.0, false).last().unwrap().impact > 0);

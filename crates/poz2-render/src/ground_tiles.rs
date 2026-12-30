@@ -6,11 +6,12 @@
 //! stays in memory, for everyone who reads the ground ([`TerrainSurface`]), and what is drawn
 //! is cut from it in tiles. A shell redraws the ones it landed on, one to four.
 
-use bevy::asset::RenderAssetUsages;
-use bevy::pbr::NotShadowCaster;
+use bevy::asset::{AssetEventSystems, RenderAssetUsages};
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::render::primitives::Aabb;
 
 use crate::TerrainSurface;
 use crate::terrain::{self, Coh2TerrainMaterial, GridRect, TerrainMeshGrid};
@@ -24,9 +25,11 @@ pub(crate) struct GroundTilesPlugin;
 impl Plugin for GroundTilesPlugin {
     fn build(&self, app: &mut App) {
         // Late enough for a ground that was made and dug in this frame, and before anything asks
-        // what is in view.
-        app.init_resource::<GroundTiles>()
-            .add_systems(PostUpdate, (lay_tiles, redraw_tiles).chain().before(TransformSystem::TransformPropagate));
+        // what is in view or which meshes changed.
+        app.init_resource::<GroundTiles>().add_systems(
+            PostUpdate,
+            (lay_tiles, redraw_tiles).chain().before(TransformSystems::Propagate).before(AssetEventSystems),
+        );
     }
 }
 
@@ -158,6 +161,8 @@ fn lay_tiles(
             GroundTile { triangles: tile.indices.len() / 3 },
             Mesh3d(mesh.clone()),
             bounds,
+            // Bevy would measure the tile anew, without the room for craters.
+            NoAutoAabb,
             NotShadowCaster,
         ));
         if let Some(material) = painted {
@@ -166,11 +171,11 @@ fn lay_tiles(
         if let Some(material) = plain {
             drawn.insert(material.clone());
         }
-        drawn.set_parent(ground);
+        drawn.insert(ChildOf(ground));
         tiles.tiles.push((mesh, tile));
     }
     tiles.ground = Some(whole.0.id());
-    if let Some(whole) = meshes.get_mut(&whole.0) {
+    if let Some(mut whole) = meshes.get_mut(&whole.0) {
         // Everyone goes on reading it, and nothing draws it any more.
         whole.asset_usage = RenderAssetUsages::MAIN_WORLD;
     }
@@ -185,9 +190,9 @@ fn redraw_tiles(mut tiles: ResMut<GroundTiles>, mut meshes: ResMut<Assets<Mesh>>
     let Some(ground) = tiles.ground.and_then(|g| meshes.get(g)) else { return };
     let meet = |a: &GridRect, b: &GridRect| a.iter().zip(b).all(|(a, b)| a.0 <= b.1 && b.0 <= a.1);
     let there = tiles.tiles.iter().filter(|(_, t)| changed.iter().any(|c| meet(c, &t.rect)));
-    let anew: Vec<_> = there.filter_map(|(mesh, tile)| Some((mesh.id(), tile.mesh(ground)?))).collect();
+    let anew: Vec<_> = there.filter_map(|(mesh, tile)| Some((mesh.clone(), tile.mesh(ground)?))).collect();
     for (mesh, now) in anew {
-        meshes.insert(mesh, now);
+        crate::engine_helpers::put(&mut meshes, &mesh, now);
     }
 }
 
@@ -202,6 +207,7 @@ mod tests {
     use poz2_sim::{ShellCrater, SimWorld};
 
     use super::*;
+    use crate::engine_helpers::readable_mesh;
     use crate::terrain::{CraterDig, TerrainOverlayKind, TerrainOverlaySurface};
     use crate::{FogPov, SimResource, TerrainCraterDeform, dig_shell_craters_into_terrain};
 
@@ -304,7 +310,7 @@ mod tests {
 
     /// The meshes that changed in the last frame.
     fn redrawn(app: &mut App) -> HashSet<AssetId<Mesh>> {
-        let mut events = app.world_mut().resource_mut::<Events<AssetEvent<Mesh>>>();
+        let mut events = app.world_mut().resource_mut::<Messages<AssetEvent<Mesh>>>();
         let changed = |e| match e {
             AssetEvent::Modified { id } => Some(id),
             _ => None,
@@ -316,10 +322,10 @@ mod tests {
     fn check(app: &mut App, ground: Entity) -> usize {
         let world = app.world_mut();
         let tiles: Vec<(AssetId<Mesh>, Aabb, usize)> = world
-            .query::<(&Mesh3d, &Aabb, &GroundTile, &Parent, &NotShadowCaster, &MeshMaterial3d<StandardMaterial>)>()
+            .query::<(&Mesh3d, &Aabb, &GroundTile, &ChildOf, &NotShadowCaster, &MeshMaterial3d<StandardMaterial>)>()
             .iter(world)
             .map(|(mesh, bounds, tile, parent, ..)| {
-                assert_eq!(parent.get(), ground);
+                assert_eq!(parent.parent(), ground);
                 (mesh.id(), *bounds, tile.triangles)
             })
             .collect();
@@ -378,7 +384,7 @@ mod tests {
         assert!(drop < -0.8, "it is a deep hole: {drop}");
 
         // The next map's ground takes the tiles of this one with it.
-        app.world_mut().entity_mut(ground).despawn_recursive();
+        app.world_mut().entity_mut(ground).despawn();
         let next = terrain::build_terrain_mesh(&hills(100, 80, 0.0), true);
         let world = app.world_mut();
         world.resource_mut::<SimResource>().world.craters.clear();
@@ -398,14 +404,13 @@ mod tests {
         let mut pictures = Vec::new();
         for tiled in [false, true] {
             let more = |app: &mut App| {
-                app.add_plugins(crate::mesh_memory::MeshMemoryPlugin);
                 if tiled {
                     app.add_plugins(GroundTilesPlugin);
                 }
             };
             let Some((mut stage, map)) = crate::seated::tests::real_ground(&vfs, "langres", PX, PX, more) else { return };
             let world = stage.app.world_mut();
-            let ground = world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).0.clone();
+            let ground = world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).unwrap().0.clone();
             let grid = grid_of(world.resource::<Assets<Mesh>>().get(&ground).unwrap()).unwrap();
             // The corner of tiles nearest to the middle of the map.
             let corner = |from: f32, step: f32| from + (-from / step / TILE_CELLS as f32).round() * TILE_CELLS as f32 * step;
@@ -416,7 +421,7 @@ mod tests {
             let world = stage.app.world_mut();
             let craters = [CraterDig { x: x + 1.0, z: z - 1.0, radius: 5.0, depth: 0.9, scorch: 1.0, heavy: false }];
             let mut meshes = world.resource_mut::<Assets<Mesh>>();
-            assert!(terrain::dig_terrain_craters(meshes.get_mut(&ground).unwrap(), &craters) > 20);
+            assert!(terrain::dig_terrain_craters(&mut meshes.get_mut(&ground).unwrap(), &craters) > 20);
             if tiled {
                 world.resource_mut::<GroundTiles>().changed_at(grid.changed_by(&craters));
             }
@@ -425,7 +430,7 @@ mod tests {
                 let world = stage.app.world_mut();
                 assert!(world.query::<&GroundTile>().iter(world).count() > 20);
                 let left = world.resource::<Assets<Mesh>>();
-                assert!(left.contains(&ground) && left.iter().all(|(_, m)| m.asset_usage != RenderAssetUsages::RENDER_WORLD));
+                assert!(left.contains(&ground) && left.iter().all(|(id, m)| m.asset_usage != RenderAssetUsages::RENDER_WORLD || readable_mesh(left, id).is_none()));
             }
             pictures.push((whole, dug, map));
         }

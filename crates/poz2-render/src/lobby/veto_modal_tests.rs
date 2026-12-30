@@ -9,6 +9,7 @@ use crate::hud_scale::{HudScale, ui_scale_for};
 use crate::lobby::online::apply_online_button;
 use crate::party_and_ladder::tests::{SIZES, settle};
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, with};
+use crate::ui_button::Button;
 use crate::ui_theme::{OUTLINE, UiThemeId};
 
 fn open(w: f32, h: f32, tab: TeamSize) -> App {
@@ -57,7 +58,10 @@ fn tiles(app: &mut App) -> Vec<(u8, Entity, Rect)> {
 /// The part of `e` that its scrolling parent leaves to be seen.
 fn seen(app: &App, e: Entity, rect: Rect) -> Rect {
     let k = app.world().get::<ComputedNode>(e).unwrap().inverse_scale_factor();
-    app.world().get::<CalculatedClip>(e).map_or(rect, |c| rect.intersect(Rect { min: c.clip.min * k, max: c.clip.max * k }))
+    app.world().get::<CalculatedClip>(e).map_or(rect, |c| rect.intersect({
+        let cut = crate::engine_helpers::clip_box(c);
+        Rect { min: cut.min * k, max: cut.max * k }
+    }))
 }
 
 /// Nothing cut, nothing over anything, nothing off the screen; and every map can be scrolled to.
@@ -173,7 +177,7 @@ fn a_struck_map_is_crossed_out() {
     };
     let edge = |app: &mut App, i| {
         let tile = button_of(app, M78Button::AmVeto(i));
-        app.world().get::<BorderColor>(tile).unwrap().0
+        app.world().get::<BorderColor>(tile).unwrap().top
     };
     assert_eq!(crossed(&mut app), [0, 1, 2]);
     for id in UiThemeId::ALL {
@@ -274,12 +278,12 @@ fn the_wheel_is_the_matchs_once_the_menu_is_gone() {
     let mut app = open(1280.0, 720.0, TeamSize::FourVFour);
     let left = |app: &mut App, open: bool| {
         app.world_mut().resource_mut::<LobbyState>().open = open;
-        let window = app.world_mut().query::<(Entity, &Window)>().single(app.world()).0;
-        let turn = MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: -1.0, window };
-        app.init_resource::<Events<MouseWheel>>();
-        app.world_mut().send_event(turn);
+        let window = app.world_mut().query::<(Entity, &Window)>().single(app.world()).unwrap().0;
+        let turn = MouseWheel { phase: bevy::input::touch::TouchPhase::Moved, unit: MouseScrollUnit::Line, x: 0.0, y: -1.0, window };
+        app.init_resource::<Messages<MouseWheel>>();
+        app.world_mut().write_message(turn);
         app.world_mut().run_schedule(Update);
-        let mut events = app.world_mut().resource_mut::<Events<MouseWheel>>();
+        let mut events = app.world_mut().resource_mut::<Messages<MouseWheel>>();
         events.drain().count()
     };
     assert_eq!(left(&mut app, true), 0, "taken by the maps");

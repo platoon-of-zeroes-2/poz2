@@ -105,8 +105,8 @@ pub(super) fn laid_out(world: &World, mut e: Entity) -> bool {
         if world.get::<Node>(e).is_some_and(|n| n.display == Display::None || n.width == Val::Px(0.0)) {
             return false;
         }
-        match world.get::<Parent>(e) {
-            Some(p) => e = p.get(),
+        match world.get::<ChildOf>(e) {
+            Some(p) => e = p.parent(),
             None => return true,
         }
     }

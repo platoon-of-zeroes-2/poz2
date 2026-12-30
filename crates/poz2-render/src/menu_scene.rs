@@ -138,8 +138,8 @@ pub(crate) fn sync_menu_scene(
         let replay = std::mem::take(&mut scene.was_replay);
         lobby.match_behind = !replay && matches!(sim.active_net, NetMode::Offline) && sim.world.winner_team.is_none();
         for visual in &visuals {
-            if let Some(entity) = commands.get_entity(visual) {
-                entity.despawn_recursive();
+            if let Ok(mut entity) = commands.get_entity(visual) {
+                entity.despawn();
             }
         }
         corpses.prev_squads.clear();
@@ -225,7 +225,7 @@ mod tests {
             let awake = |e: Entity, w: &World| w.get::<Camera>(e).unwrap().is_active;
             let (field, menu) = (awake(self.field_camera, &self.world), awake(self.menu_camera, &self.world));
             let mut ui = self.world.query_filtered::<(Entity, &Camera), With<IsDefaultUiCamera>>();
-            let (holder, camera) = ui.single(&self.world);
+            let (holder, camera) = ui.single(&self.world).unwrap();
             assert!(camera.is_active, "the interface is on a camera that draws");
             assert_eq!(holder, if field { self.field_camera } else { self.menu_camera });
             (field, menu)

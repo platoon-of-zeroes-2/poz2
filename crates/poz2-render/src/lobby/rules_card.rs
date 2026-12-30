@@ -16,6 +16,7 @@ use super::match_rules_sheet::{WATCH_LABEL, map_sides, standard_sides, watch_tex
 use super::widgets::{set_color, set_text};
 use super::*;
 use crate::coop_hud::ExtraRule;
+use crate::ui_button::Interaction;
 use crate::mod_manager::plain;
 
 /// Lines of changed rules the card has room for in a small window, and the most in a large one.
@@ -322,7 +323,7 @@ pub enum RulesCardText {
 #[derive(Component)]
 pub struct RulesCardLine(usize);
 
-pub(super) fn spawn_rules_card(col: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_rules_card(col: &mut ChildSpawnerCommands<'_>) {
     col.spawn((
         RulesCard::default(),
         Hint::default(),
@@ -337,11 +338,12 @@ pub(super) fn spawn_rules_card(col: &mut ChildBuilder<'_>) {
         },
         SteelBox::plain(),
         BackgroundColor(crate::gui::OPTIONS_SLATE),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
         FocusPolicy::Pass,
     ))
     .with_children(|card| {
-        card.spawn(Node { flex_shrink: 0.0, ..row_node(8.0) }).with_children(|head| {
+        // A pixel under the button: a box is rounded in place and size, and may end one lower.
+        card.spawn(Node { flex_shrink: 0.0, margin: UiRect::bottom(Val::Px(1.0)), ..row_node(8.0) }).with_children(|head| {
             let room = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() };
             head.spawn(room).with_children(|cell| card_text(cell, RulesCardText::Title, 15.0, LineBreak::WordBoundary));
             let rules = (LobbyButton::OpenRules, ThemedButton::Tool);
@@ -357,15 +359,15 @@ pub(super) fn spawn_rules_card(col: &mut ChildBuilder<'_>) {
     });
 }
 
-fn card_text(parent: &mut ChildBuilder<'_>, role: RulesCardText, size: f32, wrap: LineBreak) {
+fn card_text(parent: &mut ChildSpawnerCommands<'_>, role: RulesCardText, size: f32, wrap: LineBreak) {
     parent.spawn((
         Text::new(""),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(PAPER),
-        TextLayout::new_with_linebreak(wrap),
+        TextLayout::linebreak(wrap),
         role,
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
 }
 
@@ -395,7 +397,7 @@ pub fn sync_rules_card(
     mut rows: Query<(&RulesCardLine, &mut Node), Without<RulesCard>>,
     mut texts: Query<(&RulesCardText, &mut Text, &mut TextColor)>,
 ) {
-    let Ok((mut card, mut tip, node, mut edge, mut layout)) = cards.get_single_mut() else { return };
+    let Ok((mut card, mut tip, node, mut edge, mut layout)) = cards.single_mut() else { return };
     if !lobby.open {
         return;
     }
@@ -413,7 +415,7 @@ pub fn sync_rules_card(
         card.lines = shown.len();
     }
     tip.set_if_neq(hint(&lobby, &changes));
-    edge.set_if_neq(BorderColor(if changes.is_empty() { STEEL_EDGE } else { BRASS_DIM }));
+    edge.set_if_neq(BorderColor::all(if changes.is_empty() { STEEL_EDGE } else { BRASS_DIM }));
     let inner = node.size().x * node.inverse_scale_factor() - 2.0 * (pad + BORDER);
     for (row, mut node) in &mut rows {
         set_display(&mut node, row.0 < shown.len());

@@ -37,6 +37,7 @@ use crate::lobby::{
     self, ALLIED_STEEL_BLUE, AXIS_CRIMSON_RUST, GUNMETAL_DEEP, GUNMETAL_PANEL, LaunchMatchRequest, LobbyState, MILITARY_BRASS,
     MODS_HEADER_GOLD, MODS_IVORY, NetMode, WEATHERED_STEEL,
 };
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::NoChrome;
 
 /// Holds the enabled packs, next to `last_lobby.json` in the config folder.
@@ -786,7 +787,7 @@ pub struct ModManagerPlugin;
 
 impl Plugin for ModManagerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_event::<MouseWheel>().add_systems(Startup, spawn_screen).add_systems(
+        app.add_message::<MouseWheel>().add_systems(Startup, spawn_screen).add_systems(
             Update,
             (press_buttons, light_flat_controls, scroll_cards, announce_mods, show_screen)
                 .chain()
@@ -811,14 +812,15 @@ fn light_flat_controls(
     mut controls: Query<(&Interaction, &FlatLook, &mut BackgroundColor, &mut BorderColor), Changed<Interaction>>,
 ) {
     for (interaction, look, mut fill, mut edge) in &mut controls {
-        (fill.0, edge.0) = lobby::button_hover_style(look.fill, look.edge, *interaction);
+        let (body, line) = lobby::button_hover_style(look.fill, look.edge, *interaction);
+        (*fill, *edge) = (body.into(), BorderColor::all(line));
     }
 }
 
 /// The wheel moves the cards. The layout keeps the offset within them.
 fn scroll_cards(
     lobby: Res<LobbyState>,
-    mut wheel: EventReader<MouseWheel>,
+    mut wheel: MessageReader<MouseWheel>,
     mut lists: Query<&mut ScrollPosition, With<CardList>>,
 ) {
     let turned: f32 = wheel.read().map(|e| if e.unit == MouseScrollUnit::Line { e.y * NOTCH } else { e.y }).sum();
@@ -826,7 +828,7 @@ fn scroll_cards(
         return;
     }
     for mut list in &mut lists {
-        list.offset_y = (list.offset_y - turned).max(0.0);
+        list.y = (list.y - turned).max(0.0);
     }
 }
 
@@ -873,13 +875,13 @@ fn show_screen(
     if shown.as_ref() == Some(&view) {
         return;
     }
-    if let Ok(body) = body.get_single() {
+    if let Ok(body) = body.single() {
         // A switch or a move leaves the list where the player scrolled it.
         let same_list = shown.as_ref().is_some_and(|old| (old.filter, old.page) == (view.filter, view.page));
-        let scroll = lists.get_single().ok().filter(|_| same_list).cloned().unwrap_or_default();
+        let scroll = lists.single().ok().filter(|_| same_list).cloned().unwrap_or_default();
         commands
             .entity(body)
-            .despawn_descendants()
+            .despawn_children()
             .with_children(|parent| spawn_panel(parent, &view, scroll));
         *shown = Some(view);
     }
@@ -916,7 +918,7 @@ fn spawn_screen(mut commands: Commands) {
                     ..default()
                 },
                 BackgroundColor(GUNMETAL_PANEL),
-                BorderColor(WEATHERED_STEEL),
+                BorderColor::all(WEATHERED_STEEL),
             ));
         });
 }
@@ -931,20 +933,20 @@ fn row_node(gap: f32) -> Node {
     }
 }
 
-fn text(parent: &mut ChildBuilder<'_>, value: &str, size: f32, color: Color) {
+fn text(parent: &mut ChildSpawnerCommands<'_>, value: &str, size: f32, color: Color) {
     if !value.is_empty() {
         parent.spawn((
             Text::new(value),
-            TextFont { font_size: size, ..default() },
+            TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(color),
             // Paths and ids come without a space to break at.
-            TextLayout::new_with_linebreak(LineBreak::WordOrCharacter),
+            TextLayout::linebreak(LineBreak::WordOrCharacter),
             FocusPolicy::Pass,
         ));
     }
 }
 
-fn button(parent: &mut ChildBuilder<'_>, action: ModAction, caption: &str, width: f32) {
+fn button(parent: &mut ChildSpawnerCommands<'_>, action: ModAction, caption: &str, width: f32) {
     parent
         .spawn((
             Button,
@@ -960,14 +962,14 @@ fn button(parent: &mut ChildBuilder<'_>, action: ModAction, caption: &str, width
                 ..default()
             },
             BackgroundColor(GUNMETAL_DEEP),
-            BorderColor(MILITARY_BRASS),
+            BorderColor::all(MILITARY_BRASS),
             FocusPolicy::Block,
         ))
         .with_children(|inner| text(inner, caption, 13.0, MODS_IVORY));
 }
 
 /// A button without the retail plate: a matte fill in a thin line.
-fn flat_button(parent: &mut ChildBuilder<'_>, action: ModAction, caption: &str, height: f32, on: bool) {
+fn flat_button(parent: &mut ChildSpawnerCommands<'_>, action: ModAction, caption: &str, height: f32, on: bool) {
     let look = if on { FlatLook { fill: BRASS_DEEP, edge: MILITARY_BRASS } } else { FlatLook { fill: SLATE, edge: SLATE_EDGE } };
     parent
         .spawn((
@@ -985,14 +987,14 @@ fn flat_button(parent: &mut ChildBuilder<'_>, action: ModAction, caption: &str, 
                 ..default()
             },
             BackgroundColor(look.fill),
-            BorderColor(look.edge),
+            BorderColor::all(look.edge),
             FocusPolicy::Block,
         ))
         .with_children(|inner| text(inner, caption, 13.0, if on { MODS_HEADER_GOLD } else { MODS_IVORY }));
 }
 
 /// A small word in a rounded box, `width` wide at least.
-fn pill(parent: &mut ChildBuilder<'_>, caption: &str, fill: Color, edge: Color, ink: Color, width: f32) {
+fn pill(parent: &mut ChildSpawnerCommands<'_>, caption: &str, fill: Color, edge: Color, ink: Color, width: f32) {
     parent
         .spawn((
             NoChrome,
@@ -1002,17 +1004,17 @@ fn pill(parent: &mut ChildBuilder<'_>, caption: &str, fill: Color, edge: Color, 
                 justify_content: JustifyContent::Center,
                 padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
                 border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..default()
             },
             BackgroundColor(fill),
-            BorderColor(edge),
-            BorderRadius::all(Val::Px(3.0)),
+            BorderColor::all(edge),
             FocusPolicy::Pass,
         ))
         .with_children(|inner| text(inner, caption, 11.0, ink));
 }
 
-fn spawn_panel(panel: &mut ChildBuilder<'_>, view: &PanelView, scroll: ScrollPosition) {
+fn spawn_panel(panel: &mut ChildSpawnerCommands<'_>, view: &PanelView, scroll: ScrollPosition) {
     text(panel, "MODS", 18.0, MODS_HEADER_GOLD);
     text(panel, &view.set, 12.0, MODS_IVORY);
     if let Some(host) = &view.host {
@@ -1061,7 +1063,7 @@ fn spawn_panel(panel: &mut ChildBuilder<'_>, view: &PanelView, scroll: ScrollPos
     text(panel, &format!("Your mods folder: {}", view.folder), 11.0, DIM_TEXT);
 }
 
-fn spawn_card(list: &mut ChildBuilder<'_>, view: &CardView) {
+fn spawn_card(list: &mut ChildSpawnerCommands<'_>, view: &CardView) {
     let on = view.state == CardState::On;
     let look = FlatLook {
         fill: if on { SLATE_ON } else { SLATE },
@@ -1075,7 +1077,7 @@ fn spawn_card(list: &mut ChildBuilder<'_>, view: &CardView) {
             ..row_node(10.0)
         },
         BackgroundColor(look.fill),
-        BorderColor(look.edge),
+        BorderColor::all(look.edge),
     ));
     if let Some(action) = &view.press {
         body.insert((Button, action.clone(), look, FocusPolicy::Block));
@@ -1146,6 +1148,7 @@ mod tests {
     use poz2_net::{NetClient, NetHost};
 
     use super::*;
+    use crate::ui_button::Interaction;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, with};
 
     /// A mods folder and a config folder of their own, removed afterwards.
@@ -1460,7 +1463,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(folder.lobby()).add_plugins(ModManagerPlugin);
         let shown = |app: &mut App| {
-            app.world_mut().query_filtered::<&Node, With<ModScreen>>().single(app.world()).display != Display::None
+            app.world_mut().query_filtered::<&Node, With<ModScreen>>().single(app.world()).unwrap().display != Display::None
         };
         let press = |app: &mut App, action: ModAction| {
             let mut q = app.world_mut().query::<(Entity, &ModAction)>();
@@ -1618,14 +1621,14 @@ mod tests {
     fn point(app: &mut App, at: Vec2, state: Option<ButtonState>) {
         let k = app.world().resource::<UiScale>().0;
         let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
-        let (window, mut shape) = windows.single_mut(app.world_mut());
+        let (window, mut shape) = windows.single_mut(app.world_mut()).unwrap();
         shape.set_cursor_position(Some(at * k));
         // The windowless app has no visibility pass, and the pointer only finds what is seen.
-        for mut seen in app.world_mut().query::<&mut ViewVisibility>().iter_mut(app.world_mut()) {
-            seen.set();
+        for mut seen in app.world_mut().query::<&mut InheritedVisibility>().iter_mut(app.world_mut()) {
+            *seen = InheritedVisibility::VISIBLE;
         }
         if let Some(state) = state {
-            app.world_mut().send_event(MouseButtonInput { button: MouseButton::Left, state, window });
+            app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state, window });
         }
         app.update();
     }
@@ -1760,13 +1763,13 @@ mod tests {
 
                 let cards = |app: &mut App| -> Vec<Rect> {
                     let list = with::<CardList>(app)[0];
-                    app.world().get::<Children>(list).unwrap().iter().filter_map(|e| rect_of(app.world(), *e)).collect()
+                    app.world().get::<Children>(list).unwrap().iter().filter_map(|e| rect_of(app.world(), e)).collect()
                 };
                 let end = |app: &mut App| cards(app).last().unwrap().max.y;
                 let last = end(&mut app);
                 assert!(long || last <= list.max.y + 1.5, "{what}: a page of ordinary mods ends at {last}, the list at {list:?} in {panel:?}");
                 let window = Entity::PLACEHOLDER;
-                app.world_mut().send_event(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: -40.0, window });
+                app.world_mut().write_message(MouseWheel { phase: bevy::input::touch::TouchPhase::Moved, unit: MouseScrollUnit::Line, x: 0.0, y: -40.0, window });
                 settle(&mut app);
                 assert!(end(&mut app) <= list.max.y + 1.5, "{what}: the last card comes up");
                 // Switching a mod down there does not throw the list back to its top.

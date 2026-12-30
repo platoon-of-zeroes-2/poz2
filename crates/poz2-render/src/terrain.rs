@@ -10,13 +10,14 @@ use bevy::pbr::{
     MaterialPlugin,
 };
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, Shader, ShaderRef, ShaderType,
+    AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType,
     SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
+use bevy::shader::ShaderRef;
 use poz2_art::{RgtPixelFormat, RgtTexture};
 use poz2_map::{PaintedIce, RgbaImage, ScenarioMap, TerrainDecal, TerrainPaintLayer, TerrainSpline};
 use poz2_vfs::{Vfs, normalize_vfs_path};
@@ -1130,7 +1131,7 @@ pub(crate) const OVERLAY_ROUGHNESS: f32 = 0.90;
 pub(crate) const OVERLAY_REFLECTANCE: f32 = 0.40;
 
 pub const COH2_TERRAIN_SHADER_HANDLE: Handle<Shader> =
-    Handle::weak_from_u128(0xC0E2_7E44_A11A_4E11_B017_0000_0001);
+    crate::handle_from_u128(0xC0E2_7E44_A11A_4E11_B017_0000_0001);
 
 /// Multi-layer CoH2 PBR terrain fragment shader.
 ///
@@ -1149,7 +1150,7 @@ pub const COH2_TERRAIN_SHADER_HANDLE: Handle<Shader> =
 /// - `_nrm` is used at authored strength. The normal mip chain stores each level's averaged length in
 ///   alpha, and the shader widens roughness by it (Toksvig), so distant grit does not sparkle.
 /// - Albedo is blended in linear space and never contrast-pivoted around 0.5 (that crushed dark ground).
-const COH2_TERRAIN_WGSL: &str = include_str!("coh2_terrain.wgsl");
+const COH2_TERRAIN_WESL: &str = include_str!("coh2_terrain.wesl");
 
 /// Registers the embedded terrain shader and the extended PBR materials (terrain and,
 /// since Milestone 43, the animated water that `spawn_terrain_overlays` puts on rivers).
@@ -1159,9 +1160,11 @@ pub struct Coh2TerrainPlugin;
 impl Plugin for Coh2TerrainPlugin {
     fn build(&self, app: &mut App) {
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-        shaders.insert(
-            COH2_TERRAIN_SHADER_HANDLE.id(),
-            Shader::from_wgsl(COH2_TERRAIN_WGSL, "coh2_terrain.wgsl"),
+        crate::engine_helpers::add_shader(
+            &mut shaders,
+            &COH2_TERRAIN_SHADER_HANDLE,
+            COH2_TERRAIN_WESL,
+            "coh2_terrain.wesl",
         );
         // M82: neither material is drawn into the sun's shadow maps. The
         // terrain was: its one mesh (0.6 to 1.3 million triangles, never culled, since its
@@ -1169,24 +1172,8 @@ impl Plugin for Coh2TerrainPlugin {
         // shadows that gentle RTS ground barely casts on itself. Its relief shading is
         // baked into the vertex colours ([`terrain_visual_relief`]) and it still receives
         // every shadow that props, buildings and units cast on it.
-        app.add_plugins(terrain_material_plugin());
-        app.add_plugins(MaterialPlugin::<Coh2WaterMaterial> {
-            prepass_enabled: false,
-            shadows_enabled: false,
-            ..default()
-        });
-    }
-}
-
-/// The terrain material's plugin: no shadow maps (see [`Coh2TerrainPlugin`]), and a prepass
-/// for the one camera setting that asks for it. Ambient occlusion reads the scene's depth and
-/// normals; ground missing from them would be shaded as if it were the sky behind it. No
-/// camera runs a prepass while that option is off.
-pub(crate) fn terrain_material_plugin() -> MaterialPlugin<Coh2TerrainMaterial> {
-    MaterialPlugin::<Coh2TerrainMaterial> {
-        prepass_enabled: true,
-        shadows_enabled: false,
-        ..default()
+        app.add_plugins(MaterialPlugin::<Coh2TerrainMaterial>::default());
+        app.add_plugins(MaterialPlugin::<Coh2WaterMaterial>::default());
     }
 }
 
@@ -1232,6 +1219,18 @@ pub struct Coh2TerrainExt {
 }
 
 impl MaterialExtension for Coh2TerrainExt {
+    /// For the one camera setting that asks for it. Ambient occlusion reads the scene's depth and
+    /// normals; ground missing from them would be shaded as if it were the sky behind it. No
+    /// camera runs a prepass while that option is off.
+    fn enable_prepass() -> bool {
+        true
+    }
+
+    /// See [`Coh2TerrainPlugin`].
+    fn enable_shadows() -> bool {
+        false
+    }
+
     fn fragment_shader() -> ShaderRef {
         COH2_TERRAIN_SHADER_HANDLE.into()
     }
@@ -1242,7 +1241,7 @@ impl MaterialExtension for Coh2TerrainExt {
 /// and depth bias; the shader writes colour, roughness and the rippled normal.
 pub type Coh2WaterMaterial = ExtendedMaterial<StandardMaterial, Coh2WaterExt>;
 
-/// Shader def that switches `coh2_terrain.wgsl` to its water fragment.
+/// Shader def that switches `coh2_terrain.wesl` to its water fragment.
 pub const COH2_WATER_SHADER_DEF: &str = "COH2_WATER";
 
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
@@ -1420,6 +1419,14 @@ pub struct Coh2WaterExt {
 }
 
 impl MaterialExtension for Coh2WaterExt {
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     fn fragment_shader() -> ShaderRef {
         COH2_TERRAIN_SHADER_HANDLE.into()
     }
@@ -2375,7 +2382,7 @@ fn array_image(
     );
     if let Some(mipped) = mipped_data
         && mip_levels > 1 {
-            image.data = mipped;
+            image.data = Some(mipped);
             image.texture_descriptor.mip_level_count = mip_levels;
         }
     image.texture_view_descriptor = Some(TextureViewDescriptor {
@@ -2402,7 +2409,7 @@ fn heightfield_extents(map: &ScenarioMap) -> (f32, f32) {
 }
 
 /// Shading-only slope gain the terrain shader applies to the heightfield normal
-/// (`macro_geo` in `coh2_terrain.wgsl`). Overlays use the same gain so a road on a
+/// (`macro_geo` in `coh2_terrain.wesl`). Overlays use the same gain so a road on a
 /// shaded bank is exactly as dark as the bank under it.
 pub(crate) const TERRAIN_MACRO_RELIEF_GAIN: f32 = 1.65;
 
@@ -2485,11 +2492,11 @@ fn terrain_visual_relief(map: &ScenarioMap, x: f32, z: f32) -> (Vec3, f32) {
 }
 
 // ---------------------------------------------------------------------------
-// Milestone 51b: wartime ground (CPU mirrors of `coh2_terrain.wgsl`, and the baked
+// Milestone 51b: wartime ground (CPU mirrors of `coh2_terrain.wesl`, and the baked
 // prop contact occlusion).
 // ---------------------------------------------------------------------------
 
-/// Share of a lime pasture green's distance from grey the shader removes (`coh2_terrain.wgsl`).
+/// Share of a lime pasture green's distance from grey the shader removes (`coh2_terrain.wesl`).
 pub const WARTIME_GREEN_DESAT: f32 = 0.28;
 /// Olive-mud warmth on green-led ground: red gain and blue gain at constant luma.
 pub const WARTIME_OLIVE_R: f32 = 1.05;
@@ -2600,7 +2607,7 @@ pub fn macro_weathering_terms(x: f32, z_relic: f32, snow: f32) -> (f32, f32) {
 }
 
 /// Terrain vertex colour carrying `shade` (relief x contact occlusion) in red and green
-/// and the trampled share as blue's drop below them (`coh2_terrain.wgsl` decodes it).
+/// and the trampled share as blue's drop below them (`coh2_terrain.wesl` decodes it).
 pub fn encode_contact_shade(shade: f32, trample: f32) -> [f32; 4] {
     let t = trample.clamp(0.0, 1.0);
     [shade, shade, shade * (1.0 - TRAMPLE_CHANNEL_SPAN * t), 1.0]
@@ -4120,7 +4127,7 @@ pub fn spawn_terrain_overlays(
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
                 // Flat sheets on the ground: they receive shadows, casting one is waste.
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 crate::ground_sheets::LiesOnGround,
             ))
             .id();
@@ -4154,7 +4161,7 @@ pub(crate) fn overlay_material(colour: Handle<Image>, normals: Option<Handle<Ima
         // The terrain shader's dry-ground F0 (`reflectance_from_spc` 0.30..0.60, mostly
         // ~0.40): Bevy's default 0.5 made every road glint paler than the field around it.
         reflectance: OVERLAY_REFLECTANCE,
-        // Bevy 0.15 stores a cutoff only on `AlphaMode::Mask`. Mask would
+        // Bevy stores a cutoff only on `AlphaMode::Mask`. Mask would
         // clip the feather into a hard edge, so the ribbons stay blended
         // and `depth_bias` keeps them off the terrain.
         alpha_mode: AlphaMode::Blend,
@@ -4231,7 +4238,7 @@ fn spawn_overlay_batch(
             MeshMaterial3d(material),
             Transform::IDENTITY,
             // Roads and decals lie on the terrain: they receive shadows but never cast one.
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             crate::ground_sheets::LiesOnGround,
         ))
         .id()
@@ -4267,7 +4274,7 @@ pub(crate) fn flat_image(
         RenderAssetUsages::RENDER_WORLD,
     );
     if mip_levels > 1 {
-        image.data = mipped;
+        image.data = Some(mipped);
         image.texture_descriptor.mip_level_count = mip_levels;
     }
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -6136,7 +6143,7 @@ pub fn spawn_ice_sheet(
             Mesh3d(mesh),
             MeshMaterial3d(material),
             Transform::IDENTITY,
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             IceSheetVisual {
                 layout,
                 ice_signature: ICE_ALL_SOLID_SIGNATURE,
@@ -6147,15 +6154,15 @@ pub fn spawn_ice_sheet(
         .with_child((
             Mesh3d(snow),
             MeshMaterial3d(snow_material),
-            bevy::pbr::NotShadowCaster,
-            bevy::render::view::NoFrustumCulling,
+            bevy::light::NotShadowCaster,
+            bevy::camera::visibility::NoFrustumCulling,
         ))
         .with_child((
             Mesh3d(fractures),
             MeshMaterial3d(fracture_material),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             // Its mesh grows as the ice breaks; the box it is culled by would not.
-            bevy::render::view::NoFrustumCulling,
+            bevy::camera::visibility::NoFrustumCulling,
         ))
         .id()
 }
@@ -6492,7 +6499,7 @@ fn crater_stack(e: f32, add: f32) -> f32 {
 /// The untouched vertex heights of a terrain mesh, kept before its first crater so
 /// later digs can level off deep stacks (see [`dig_terrain_craters_over`]).
 pub fn terrain_base_heights(mesh: &Mesh) -> Option<Vec<f32>> {
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
         Some(VertexAttributeValues::Float32x3(p)) => Some(p.iter().map(|p| p[1]).collect()),
         _ => None,
@@ -6523,7 +6530,7 @@ pub fn dig_terrain_craters_over(mesh: &mut Mesh, craters: &[CraterDig], base: Op
 /// [`dig_terrain_craters_over`] but for the ground `flat`, which stays level under a capture
 /// point's pedestal (it burns like the rest).
 pub fn dig_terrain_craters_around(mesh: &mut Mesh, craters: &[CraterDig], base: Option<&[f32]>, flat: &[FlatGround]) -> usize {
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
         return 0;
@@ -6721,7 +6728,7 @@ pub struct PristineGround {
 impl PristineGround {
     /// Remember what `craters` are about to change in `mesh`.
     pub fn keep(&mut self, mesh: &Mesh, craters: &[CraterDig]) {
-        use bevy::render::mesh::VertexAttributeValues as V;
+        use bevy::mesh::VertexAttributeValues as V;
         let (Some(V::Float32x3(positions)), Some(V::Float32x3(normals)), Some(V::Float32x4(colors))) = (
             mesh.attribute(Mesh::ATTRIBUTE_POSITION),
             mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
@@ -6758,7 +6765,7 @@ pub fn refill_terrain_craters(
     pristine: &mut PristineGround,
     flat: &[FlatGround],
 ) {
-    use bevy::render::mesh::VertexAttributeValues as V;
+    use bevy::mesh::VertexAttributeValues as V;
     let (Some(V::Float32x3(positions)), Some(V::Float32x3(normals)), Some(V::Float32x4(colors))) = (
         mesh.attribute(Mesh::ATTRIBUTE_POSITION),
         mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
@@ -6920,7 +6927,7 @@ impl TerrainSurfacePatch {
     /// ([`terrain_base_heights`], kept before the first crater); without them every
     /// overlay vertex near a crater is re-seated, with them only where the ground moved.
     pub fn from_mesh(terrain: &Mesh, base_heights: Option<&[f32]>, min_x: f32, min_z: f32, max_x: f32, max_z: f32) -> Option<Self> {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(VertexAttributeValues::Float32x3(positions)) = terrain.attribute(Mesh::ATTRIBUTE_POSITION) else {
             return None;
         };
@@ -7028,7 +7035,7 @@ impl OverlayBuffers {
     /// Takes them out of `mesh`, until [`Self::put`]: a road texture's mesh is large, and
     /// nobody else looks at it meanwhile.
     fn take(mesh: &mut Mesh) -> Option<Self> {
-        use bevy::render::mesh::VertexAttributeValues as V;
+        use bevy::mesh::VertexAttributeValues as V;
         let Some(V::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
             return None;
         };
@@ -7293,7 +7300,7 @@ fn beside(sides: &[u8], corners: [usize; 3]) -> bool {
 
 /// Whether a triangle of `overlay` reaches into one of `zones`.
 fn reaches_in(overlay: &Mesh, zones: &[(f32, f32, f32)]) -> bool {
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     let Some(VertexAttributeValues::Float32x3(positions)) = overlay.attribute(Mesh::ATTRIBUTE_POSITION) else {
         return false;
     };
@@ -7310,7 +7317,7 @@ fn reaches_in(overlay: &Mesh, zones: &[(f32, f32, f32)]) -> bool {
 }
 
 /// Whether `craters` may move a road or a decal with these bounds.
-pub fn craters_reach(craters: &[CraterDig], bounds: &bevy::render::primitives::Aabb) -> bool {
+pub fn craters_reach(craters: &[CraterDig], bounds: &bevy::camera::primitives::Aabb) -> bool {
     let (at, half) = (bounds.center, bounds.half_extents);
     let mut zones = crater_zones(craters).into_iter();
     zones.any(|(x, z, reach)| (at.x - x).abs() <= half.x + reach && (at.z - z).abs() <= half.z + reach)
@@ -7321,7 +7328,7 @@ pub fn craters_reach(craters: &[CraterDig], bounds: &bevy::render::primitives::A
 /// dug into it ([`dig_terrain_craters_over`] with the same batch). `base_heights` are the
 /// terrain's untouched heights (`terrain_base_heights`, the same ones the dig used).
 /// Call it right after each dig. Returns the overlay meshes it changed; their entities'
-/// `bevy::render::primitives::Aabb` should be removed so Bevy recomputes the bounds of a
+/// `bevy::camera::primitives::Aabb` should be removed so Bevy recomputes the bounds of a
 /// road that sank below its old box. `refilled` as in [`re_conform_roads_and_decals_to_crater`].
 pub fn conform_terrain_overlays_to_craters(
     meshes: &mut Assets<Mesh>,
@@ -7354,13 +7361,13 @@ pub fn conform_terrain_overlays_to_craters(
     for &(id, kind) in overlays {
         // M85: a look first. A mesh that is taken to be changed goes to the graphics card again,
         // and every road and decal of the map went there with every shell.
-        if !meshes.get(id).is_some_and(|m| reaches_in(m, &zones)) {
+        if !crate::engine_helpers::readable_mesh(meshes, id).is_some_and(|m| reaches_in(m, &zones)) {
             continue;
         }
-        let Some(mesh) = meshes.get_mut(id) else {
+        let Some(mut mesh) = meshes.get_mut(id) else {
             continue;
         };
-        if re_conform_roads_and_decals_to_crater(mesh, kind, &patch, craters, refilled) > 0 {
+        if re_conform_roads_and_decals_to_crater(&mut mesh, kind, &patch, craters, refilled) > 0 {
             changed.push(id);
         }
     }
@@ -7370,7 +7377,7 @@ pub fn conform_terrain_overlays_to_craters(
 #[cfg(test)]
 mod crater_tests {
     use super::*;
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     use poz2_map::{CoverGrid, Heightfield, ScenarioInfo};
 
     fn flat_map(n: usize) -> ScenarioMap {
@@ -7406,7 +7413,7 @@ mod crater_tests {
         }
     }
 
-    fn attr3(mesh: &Mesh, a: bevy::render::mesh::MeshVertexAttribute) -> Vec<[f32; 3]> {
+    fn attr3(mesh: &Mesh, a: bevy::mesh::MeshVertexAttribute) -> Vec<[f32; 3]> {
         match mesh.attribute(a) {
             Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
             _ => panic!("attribute"),
@@ -7558,7 +7565,7 @@ mod crater_tests {
 
     #[test]
     fn m31_terrain_shader_paints_ash_and_undoes_the_same_scorch_darkening() {
-        let shader = include_str!("coh2_terrain.wgsl");
+        let shader = include_str!("coh2_terrain.wesl");
         assert!(
             shader.contains(&format!("1.0 - {CRATER_SCORCH_DARKEN} * scorch")),
             "the shader's relief term must divide out CRATER_SCORCH_DARKEN"
@@ -7848,8 +7855,8 @@ mod crater_tests {
         let seated = conform(&mut alone);
         assert!(seated > 20);
         let mut all = road(0.0, 60.0);
-        all.merge(&road(0.0, 0.0));
-        all.merge(&road(-40.0, -60.0));
+        all.merge(&road(0.0, 0.0)).unwrap();
+        all.merge(&road(-40.0, -60.0)).unwrap();
         let before = all.clone();
         assert_eq!(conform(&mut all), seated);
         // Triangles by where their corners are, in their order.
@@ -8039,14 +8046,14 @@ mod ground_audit_tests;
 #[cfg(test)]
 pub(crate) mod m43_tests {
     use super::*;
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     use bevy::render::render_resource::{ShaderModuleDescriptor, ShaderSource};
     use bevy::render::renderer::RenderDevice;
     use poz2_map::{CoverGrid, Heightfield, ScenarioInfo, WaterMark};
 
     // ----- WGSL: a parse + validate pass over every shader variant ---------------
 
-    /// The bevy_pbr items `coh2_terrain.wgsl` imports, with Bevy 0.15's signatures
+    /// The bevy_pbr items `coh2_terrain.wesl` imports, with Bevy's signatures
     /// (`forward_io::VertexOutput`, `pbr_types::PbrInput`, `pbr_functions::*`,
     /// `mesh_view_bindings::{view, globals}`), so naga can type-check our own code.
     const BEVY_STUBS: &str = r#"
@@ -8055,12 +8062,10 @@ struct VertexOutput {
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-#ifdef COH2_SEATED
+    @if(COH2_SEATED)
     @location(3) uv_b: vec2<f32>,
-#endif
-#ifdef VERTEX_COLORS
+    @if(VERTEX_COLORS)
     @location(5) color: vec4<f32>,
-#endif
 }
 struct FragmentOutput {
     @location(0) color: vec4<f32>,
@@ -8070,7 +8075,7 @@ struct StandardMaterial {
     emissive: vec4<f32>,
     perceptual_roughness: f32,
     metallic: f32,
-    reflectance: f32,
+    reflectance: vec3<f32>,
     flags: u32,
     alpha_cutoff: f32,
 }
@@ -8104,7 +8109,7 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
     p.N = in.world_normal;
     return p;
 }
-fn alpha_discard(material: StandardMaterial, output_color: vec4<f32>) -> vec4<f32> {
+fn alpha_discard(material_flags: u32, alpha_cutoff: f32, output_color: vec4<f32>) -> vec4<f32> {
     return output_color;
 }
 fn apply_pbr_lighting(in: PbrInput) -> vec4<f32> {
@@ -8115,53 +8120,32 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
 }
 "#;
 
-    /// naga_oil-style preprocessing: `#ifdef` / `#ifndef` / `#else` / `#endif` against
-    /// `defs`; `#define_import_path` and `#import` statements dropped (the stubs stand
-    /// in for the imports).
+    /// `src` as plain WGSL with the declarations and statements `defs` leave in it. Its import
+    /// statements are dropped (the stubs stand in for the imports).
     pub(crate) fn preprocess(src: &str, defs: &[&str]) -> String {
-        let mut out = String::new();
-        let mut stack: Vec<(bool, bool)> = Vec::new(); // (parent active, this branch on)
-        let mut in_import = false;
-        for line in src.lines() {
-            let t = line.trim();
-            let active = stack.iter().all(|&(_, on)| on);
-            if let Some(name) = t.strip_prefix("#ifdef ") {
-                stack.push((active, defs.contains(&name.trim())));
-                continue;
-            }
-            if let Some(name) = t.strip_prefix("#ifndef ") {
-                stack.push((active, !defs.contains(&name.trim())));
-                continue;
-            }
-            if t == "#else" {
-                let top = stack.last_mut().expect("#else without #ifdef");
-                top.1 = !top.1;
-                continue;
-            }
-            if t == "#endif" {
-                stack.pop().expect("#endif without #ifdef");
-                continue;
-            }
-            if !active {
-                continue;
-            }
-            if in_import {
-                in_import = !t.ends_with('}');
-                continue;
-            }
-            if t.starts_with("#define_import_path") {
-                continue;
-            }
-            if t.starts_with("#import") {
-                in_import = t.contains('{') && !t.ends_with('}');
-                continue;
-            }
-            assert!(!t.starts_with('#'), "unhandled directive {t}");
-            out.push_str(line);
-            out.push('\n');
+        translate(src, defs, false)
+    }
+
+    /// [`preprocess`], and nothing in it that the entry point does not reach: what Bevy hands
+    /// to the graphics card.
+    pub(crate) fn compose(src: &str, defs: &[&str]) -> String {
+        translate(src, defs, true)
+    }
+
+    fn translate(src: &str, defs: &[&str], strip: bool) -> String {
+        let group = bevy::pbr::MATERIAL_BIND_GROUP_INDEX.to_string();
+        let src = src.replace("constants::MATERIAL_BIND_GROUP", &group);
+        let mut text: wesl::syntax::TranslationUnit = src.parse().unwrap_or_else(|e| panic!("{e}"));
+        text.imports.clear();
+        let path: wesl::syntax::ModulePath = "package::shader".parse().unwrap();
+        let mut resolver = wesl::resolver::VirtualResolver::new();
+        resolver.add_module(path.clone(), text.to_string().into());
+        let mut options = wesl::CompileOptions { imports: false, visibility: false, strip, ..Default::default() };
+        options.features.flags.extend(defs.iter().map(|def| (def.to_string(), true.into())));
+        match wesl::compile(&path, &options, &resolver) {
+            Ok(shader) => shader.to_string(),
+            Err(e) => panic!("{defs:?}: {e}"),
         }
-        assert!(stack.is_empty(), "unbalanced #ifdef");
-        out
     }
 
     const VARIANTS: [&[&str]; 5] = [
@@ -8174,7 +8158,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
     ];
 
     fn variant_source(defs: &[&str]) -> String {
-        preprocess(&format!("{BEVY_STUBS}\n{COH2_TERRAIN_WGSL}"), defs)
+        compose(&format!("{COH2_TERRAIN_WESL}\n{BEVY_STUBS}"), defs)
     }
 
     /// Held while a graphics instance is made or taken down: the Vulkan loader crashes when
@@ -8188,12 +8172,9 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let device = DEVICE.get_or_init(|| {
             let _alone = GPU_INSTANCES.lock().unwrap_or_else(|e| e.into_inner());
             std::panic::catch_unwind(|| {
-                let instance = Default::default();
-                bevy::tasks::block_on(bevy::render::renderer::initialize_renderer(
-                    &instance,
-                    &bevy::render::settings::WgpuSettings::default(),
-                    &Default::default(),
-                ))
+                let settings = bevy::render::settings::WgpuSettings::default();
+                let backends = settings.backends.expect("a graphics API");
+                bevy::tasks::block_on(bevy::render::renderer::initialize_renderer(backends, None, &settings))
                 .0
             })
             .ok()
@@ -8201,34 +8182,33 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         device.clone()
     }
 
-    /// Every variant of `coh2_terrain.wgsl` (terrain with and without vertex colours,
+    /// Every variant of `coh2_terrain.wesl` (terrain with and without vertex colours,
     /// water with and without) compiles on the GPU: wgpu runs naga's WGSL parser and
     /// validator, then the backend translation, and its default error handler panics
-    /// on any error. (The full Bevy-import composition was also checked with naga_oil
-    /// 0.16 + naga 23 against bevy_pbr 0.15.3 during Milestone 43.)
+    /// on any error. (Composed with Bevy's own modules it is drawn by the picture tests.)
     #[test]
     fn m43_terrain_and_water_wgsl_compile_on_the_gpu() {
         // Text checks that hold everywhere.
         for defs in VARIANTS {
             let src = variant_source(defs);
             assert_eq!(src.matches("@fragment").count(), 1, "{defs:?}");
-            let group2: Vec<u32> = src
+            let bound: Vec<u32> = src
                 .lines()
-                .filter_map(|l| l.trim().strip_prefix("@group(2) @binding("))
+                .filter_map(|l| l.trim().strip_prefix("@group(3) @binding("))
                 .map(|rest| rest[..rest.find(')').unwrap()].parse().unwrap())
                 .collect();
             if defs.contains(&"COH2_WATER") {
-                assert_eq!(group2, vec![100], "water binds only its uniform");
+                assert_eq!(bound, vec![100], "water binds only its uniform");
                 assert!(src.contains("globals.time") && src.contains("view.world_position"));
             } else if defs.contains(&"COH2_SEATED") {
-                assert_eq!(group2, (100..=114).collect::<Vec<_>>(), "the terrain's bindings and the skirt's own");
+                assert_eq!(bound, (100..=114).collect::<Vec<_>>(), "the terrain's bindings and the skirt's own");
                 assert!(!src.contains("globals.time"));
             } else {
-                assert_eq!(group2, (100..=110).collect::<Vec<_>>(), "terrain bindings");
+                assert_eq!(bound, (100..=110).collect::<Vec<_>>(), "terrain bindings");
                 assert!(!src.contains("globals.time"));
             }
         }
-        assert!(COH2_TERRAIN_WGSL.contains(&format!("#ifdef {COH2_WATER_SHADER_DEF}")));
+        assert!(COH2_TERRAIN_WESL.contains(&format!("@if({COH2_WATER_SHADER_DEF})")));
         let Some(device) = gpu() else {
             eprintln!("skipping GPU shader compile: no wgpu adapter");
             return;
@@ -8236,18 +8216,18 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         for defs in VARIANTS {
             let src = variant_source(defs);
             let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                device.create_shader_module(ShaderModuleDescriptor {
+                device.create_and_validate_shader_module(ShaderModuleDescriptor {
                     label: Some("coh2_terrain (m43 test)"),
                     source: ShaderSource::Wgsl(src.clone().into()),
                 })
             }));
-            assert!(compiled.is_ok(), "{defs:?}: coh2_terrain.wgsl failed to compile (see the wgpu error above)");
+            assert!(compiled.is_ok(), "{defs:?}: coh2_terrain.wesl failed to compile (see the wgpu error above)");
         }
         // The check has teeth: a type error is caught.
         let broken = variant_source(&["VERTEX_COLORS"]).replace("let wet = clamp(max(bank, puddle), 0.0, 1.0)", "let wet = clamp(max(bank, puddle), 0.0, 1u)");
         assert!(broken.contains("1u)"));
         let bad = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            device.create_shader_module(ShaderModuleDescriptor {
+            device.create_and_validate_shader_module(ShaderModuleDescriptor {
                 label: Some("coh2_terrain broken (m43 test)"),
                 source: ShaderSource::Wgsl(broken.into()),
             })
@@ -8255,7 +8235,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         assert!(bad.is_err(), "a mistyped shader must not compile");
     }
 
-    /// Milestone 54: every variant of `coh2_terrain.wgsl` goes through naga's WGSL
+    /// Milestone 54: every variant of `coh2_terrain.wesl` goes through naga's WGSL
     /// front end and validator with only the default (core WebGPU) capabilities, then
     /// through the HLSL back end wgpu's DirectX 12 path uses (shader model 5.1 for FXC,
     /// and 6.0 for DXC) and the SPIR-V back end Vulkan uses. Runs on any machine, no GPU.
@@ -8276,7 +8256,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             for model in [hlsl::ShaderModel::V5_1, hlsl::ShaderModel::V6_0] {
                 let options = hlsl::Options { shader_model: model, ..Default::default() };
                 let mut out = String::new();
-                let reflection = hlsl::Writer::new(&mut out, &options)
+                let reflection = hlsl::Writer::new(&mut out, &options, &hlsl::PipelineOptions::default())
                     .write(&module, &info, None)
                     .unwrap_or_else(|e| panic!("{defs:?}: HLSL {model:?} translation failed: {e}"));
                 assert_eq!(reflection.entry_point_names.len(), 1);
@@ -8292,7 +8272,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
 
     /// Value of `const NAME: f32 = x;` (or `u32 = xu;`) in the shader.
     fn wgsl_const(name: &str) -> f64 {
-        let src = preprocess(COH2_TERRAIN_WGSL, &[]);
+        let src = preprocess(&format!("{COH2_TERRAIN_WESL}\n{BEVY_STUBS}"), &[]);
         let at = src
             .find(&format!("const {name}: "))
             .unwrap_or_else(|| panic!("shader lacks const {name}"));
@@ -8348,14 +8328,14 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         assert_eq!(all.iter().fold(0, |a, b| a | b), all.iter().sum::<u32>());
         // Uniform layouts: same fields in the same order, and the std140 sizes the
         // WGSL structs have (16 + 16x16 + 4x16 + 16 + 16 and 4x16 bytes).
-        let terrain = preprocess(COH2_TERRAIN_WGSL, &[]);
+        let terrain = preprocess(&format!("{COH2_TERRAIN_WESL}\n{BEVY_STUBS}"), &[]);
         assert_eq!(
             wgsl_struct_fields(&terrain, "Coh2TerrainGpuParams"),
             ["layer_count", "world_w", "world_h", "pad", "layer_params", "layer_scale_v", "wet_rect", "surface"]
         );
         assert!(terrain.contains("layer_params: array<vec4<f32>, 16>,") && terrain.contains("layer_scale_v: array<vec4<f32>, 4>,"));
         assert_eq!(Coh2TerrainGpuParams::min_size().get(), 16 + 16 * 16 + 4 * 16 + 16 + 16);
-        let water = preprocess(COH2_TERRAIN_WGSL, &["COH2_WATER"]);
+        let water = preprocess(&format!("{COH2_TERRAIN_WESL}\n{BEVY_STUBS}"), &["COH2_WATER"]);
         assert_eq!(wgsl_struct_fields(&water, "Coh2WaterGpuParams"), ["shallow", "deep", "foam", "wind"]);
         assert_eq!(Coh2WaterGpuParams::min_size().get(), 4 * 16);
         // The melt ring outruns the burn's own fade-in, so snow melts past the dirt.
@@ -8681,9 +8661,9 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             assert!(sheet.colors.iter().any(|c| water_edge_alpha(c[3]) == 1.0), "the channel itself is water");
         }
         // The shader applies the same fade, and its foam goes with the water.
-        assert!(COH2_TERRAIN_WGSL.contains("let edge_fade = smoothstep(0.5, 1.0, edge);"));
-        assert!(COH2_TERRAIN_WGSL.contains("out.color = vec4<f32>(out.color.rgb / cover, cover * edge_fade);"));
-        assert!(!COH2_TERRAIN_WGSL.contains("smoothstep(0.90, 1.0, shore) * 0.85"), "the old 15% edge is gone");
+        assert!(COH2_TERRAIN_WESL.contains("let edge_fade = smoothstep(0.5, 1.0, edge);"));
+        assert!(COH2_TERRAIN_WESL.contains("out.color = vec4<f32>(out.color.rgb / cover, cover * edge_fade);"));
+        assert!(!COH2_TERRAIN_WESL.contains("smoothstep(0.90, 1.0, shore) * 0.85"), "the old 15% edge is gone");
     }
 
     /// M81: a road through a ford lies on the river bed under the water. Its submerged
@@ -9104,14 +9084,14 @@ mod m20_ice_tests {
         // Every cell broken: only the corners the round holes leave on the bank carry any.
         let broken = build_ice_snow_mesh(&layout, |_| IceCellLook::Hole);
         let holes = crate::ice_surface::IceHoles::new(&layout, |_| true);
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(at)) = broken.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(at)) = broken.attribute(Mesh::ATTRIBUTE_POSITION) else {
             panic!("positions");
         };
         assert!(at.iter().all(|p| holes.openness(Vec2::new(p[0], p[2])) < 0.65), "none over the water");
         assert!(!at.iter().any(|p| p[0].abs() < 3.0 && p[2].abs() < 3.0), "nor in the middle of it");
         let most = |look: IceCellLook| {
             let mesh = build_ice_snow_mesh(&layout, |_| look);
-            let Some(bevy::render::mesh::VertexAttributeValues::Float32x4(c)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
                 panic!("colours");
             };
             c.iter().map(|c| c[3]).fold(0.0, f32::max)
@@ -9162,7 +9142,7 @@ mod m20_ice_tests {
             panic!("u32 indices");
         };
         assert!(idx.len() > frozen * 6);
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos)) =
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
             panic!("positions");
@@ -9194,7 +9174,7 @@ mod m20_ice_tests {
         grid.freeze_rect(-12.0, -12.0, 12.0, 12.0);
         let surface = -0.3 + ICE_SURFACE_LIFT_M;
         let lowest = |mesh: &Mesh| {
-            let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos)) =
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
                 mesh.attribute(Mesh::ATTRIBUTE_POSITION)
             else {
                 panic!("positions");
@@ -9348,7 +9328,7 @@ mod tests {
 
     #[test]
     fn off_map_skirt_is_coarse_watertight_and_the_playable_area_stays_one_to_one() {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let n = 161usize;
         let map = bumpy_map(n, 16.0);
         let mesh = build_terrain_mesh(&map, true);
@@ -10036,9 +10016,9 @@ mod tests {
             spc_img.texture_descriptor.mip_level_count, 11,
             "1024 -> 1 is 11 mips"
         );
-        assert!(COH2_TERRAIN_WGSL.contains("textureSampleGrad"));
-        assert!(COH2_TERRAIN_WGSL.contains("unpack_rotated_ts_normal"));
-        assert!(COH2_TERRAIN_WGSL.contains("overlay_weights[0] = max(0.0, 1.0 - overlay_sum)"));
+        assert!(COH2_TERRAIN_WESL.contains("textureSampleGrad"));
+        assert!(COH2_TERRAIN_WESL.contains("unpack_rotated_ts_normal"));
+        assert!(COH2_TERRAIN_WESL.contains("overlay_weights[0] = max(0.0, 1.0 - overlay_sum)"));
 
         // 3. DirectX `-Y` orientation verified geometrically on convex dirt pile & concave crater.
         let mound_bytes = vfs
@@ -10109,15 +10089,15 @@ mod tests {
 
     #[test]
     fn langres_terrain_vertex_relief_has_slope_and_concavity() {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
 
         // The custom shader used to throw vertex shade away. These strings are
         // the wiring that puts concavity on the splat; tile normals stay at
         // their authored strength (no horizontal gain).
-        assert!(COH2_TERRAIN_WGSL.contains("VERTEX_COLORS"));
-        assert!(COH2_TERRAIN_WGSL.contains("albedo = albedo * relief"));
-        assert!(COH2_TERRAIN_WGSL.contains("geo.x * 1.65"));
-        assert!(!COH2_TERRAIN_WGSL.contains("* 2.15"));
+        assert!(COH2_TERRAIN_WESL.contains("VERTEX_COLORS"));
+        assert!(COH2_TERRAIN_WESL.contains("albedo = albedo * relief"));
+        assert!(COH2_TERRAIN_WESL.contains("geo.x * 1.65"));
+        assert!(!COH2_TERRAIN_WESL.contains("* 2.15"));
 
         let dir =
             std::path::Path::new("/mnt/games/SteamLibrary/steamapps/common/Company of Heroes 2");
@@ -10267,7 +10247,7 @@ mod tests {
     /// `HFLD` sample over the whole heightfield, true (ungained) normals.
     #[test]
     fn langres_mesh_follows_hfld_and_authored_prop_heights() {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(vfs) = installed_vfs() else {
             return;
         };
@@ -10348,7 +10328,7 @@ mod tests {
     /// 512 m map the old 256-segment mesh sampled every 2 m.
     #[test]
     fn hilly_maps_mesh_follows_authored_prop_heights() {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(vfs) = installed_vfs() else {
             return;
         };
@@ -10476,12 +10456,12 @@ mod tests {
         );
     }
 
-    /// The shader lives in coh2_terrain.wgsl and adds close-up micro-relief and grain
+    /// The shader lives in coh2_terrain.wesl and adds close-up micro-relief and grain
     /// from a rotated 3.71x sample of the dominant layer, faded out with distance, plus
     /// cavity specular occlusion. The matte guarantees above still hold.
     #[test]
     fn terrain_shader_adds_faded_close_up_detail() {
-        let w = COH2_TERRAIN_WGSL;
+        let w = COH2_TERRAIN_WESL;
         assert!(
             w.starts_with("// CoH2 multi-layer terrain"),
             "file, not a stale copy"
@@ -10535,7 +10515,7 @@ mod tests {
         let mut images = Assets::<Image>::default();
         let _material = create_terrain_pbr_material(pbr, &mut images);
         let t2 = std::time::Instant::now();
-        let gpu_bytes: usize = images.iter().map(|(_, img)| img.data.len()).sum();
+        let gpu_bytes: usize = images.iter().map(|(_, img)| crate::engine_helpers::pixels(img).len()).sum();
         println!(
             "langres {layers} layers: tiles {:.0} ms, arrays+mips {:.0} ms, {:.0} MiB upload",
             (t1 - t0).as_secs_f64() * 1e3,
@@ -10570,7 +10550,7 @@ mod tests {
         assert_eq!(img.texture_descriptor.mip_level_count, 11, "1024 -> 1");
         let per_slice: usize = (0..11).map(|m| (1024usize >> m).pow(2) * 4).sum();
         assert_eq!(
-            img.data.len(),
+            crate::engine_helpers::pixels(&img).len(),
             per_slice * layers as usize,
             "LayerMajor chains"
         );
@@ -10584,7 +10564,7 @@ mod tests {
         for (k, b) in expected.iter_mut().enumerate() {
             *b = ((slice + k) * 31 % 251) as u8;
         }
-        assert_eq!(&img.data[per_slice..per_slice + 16], &expected[..]);
+        assert_eq!(&crate::engine_helpers::pixels(&img)[per_slice..per_slice + 16], &expected[..]);
     }
 
     /// A native 1024² tile is copied bit for bit; smaller ones are upscaled.
@@ -10663,17 +10643,17 @@ mod tests {
     /// WGSL must match these CPU mirrors.
     #[test]
     fn langres_terrain_shading_stays_matte() {
-        assert!(COH2_TERRAIN_WGSL.contains("let s = spc_luma(spc);"));
-        assert!(COH2_TERRAIN_WGSL.contains("clamp(0.97 - s * (0.20 + 0.18 * s), 0.68, 0.97)"));
-        assert!(COH2_TERRAIN_WGSL.contains("clamp(0.30 + spc_luma(spc) * 0.55, 0.30, 0.60)"));
-        assert!(COH2_TERRAIN_WGSL.contains("toksvig_roughness(rough, normal_len)"));
-        assert!(COH2_TERRAIN_WGSL.contains("pbr_input.material.reflectance = reflectance"));
+        assert!(COH2_TERRAIN_WESL.contains("let s = spc_luma(spc);"));
+        assert!(COH2_TERRAIN_WESL.contains("clamp(0.97 - s * (0.20 + 0.18 * s), 0.68, 0.97)"));
+        assert!(COH2_TERRAIN_WESL.contains("clamp(0.30 + spc_luma(spc) * 0.55, 0.30, 0.60)"));
+        assert!(COH2_TERRAIN_WESL.contains("toksvig_roughness(rough, normal_len)"));
+        assert!(COH2_TERRAIN_WESL.contains("pbr_input.material.reflectance = vec3<f32>(reflectance)"));
         assert!(
-            !COH2_TERRAIN_WGSL.contains("mix(1.0, 0.78, slope)"),
+            !COH2_TERRAIN_WESL.contains("mix(1.0, 0.78, slope)"),
             "no slope gloss"
         );
         assert!(
-            !COH2_TERRAIN_WGSL.contains("* 1.08 +"),
+            !COH2_TERRAIN_WESL.contains("* 1.08 +"),
             "no linear-space contrast pivot"
         );
 
@@ -10823,7 +10803,7 @@ mod tests {
 
     #[test]
     fn slope_normals_follow_the_heightfield_gradient() {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let map = ramp_map();
         let (n, _) = terrain_visual_relief(&map, 0.0, 0.0);
         let expect = Vec3::new(-1.0, 1.0, 0.0).normalize();
@@ -10872,7 +10852,7 @@ mod tests {
 
     #[test]
     fn water_sheet_covers_the_dipped_basin_and_not_the_bank() {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         use poz2_map::WaterMark;
 
         let width = 33usize;
@@ -11140,7 +11120,7 @@ mod tests {
     /// grass wherever it dips or faces away from the sun).
     #[test]
     fn overlays_take_the_terrain_relief_shade_and_macro_normal() {
-        let shader = include_str!("coh2_terrain.wgsl");
+        let shader = include_str!("coh2_terrain.wesl");
         assert!(
             shader.contains(&format!("geo.x * {TERRAIN_MACRO_RELIEF_GAIN}"))
                 && shader.contains(&format!("geo.z * {TERRAIN_MACRO_RELIEF_GAIN}")),
@@ -11221,14 +11201,14 @@ mod tests {
 #[cfg(test)]
 mod m51_tests {
     use super::*;
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     use poz2_map::{CoverGrid, CoverObject, Heightfield, PlacedEntity, ScenarioInfo, TerrainSplinePoint};
 
     fn shader_const(name: &str) -> f32 {
-        let at = COH2_TERRAIN_WGSL
+        let at = COH2_TERRAIN_WESL
             .find(&format!("const {name}: f32 = "))
             .unwrap_or_else(|| panic!("shader lacks const {name}"));
-        let rest = &COH2_TERRAIN_WGSL[at..];
+        let rest = &COH2_TERRAIN_WESL[at..];
         rest[rest.find('=').unwrap() + 1..rest.find(';').unwrap()].trim().parse().unwrap()
     }
 
@@ -11352,7 +11332,7 @@ mod m51_tests {
             "let slope_dirt = smoothstep(SLOPE_DIRT_START",
             "trample = clamp((1.0 - in.color.b / max(peak, 1e-3)) / TRAMPLE_CHANNEL_SPAN",
         ] {
-            assert!(COH2_TERRAIN_WGSL.contains(call), "{call}");
+            assert!(COH2_TERRAIN_WESL.contains(call), "{call}");
         }
     }
 
@@ -11767,17 +11747,17 @@ mod m82_tests {
             ("WATER_F0", WATER_F0),
             ("WATER_ROUGHNESS", WATER_ROUGHNESS),
         ] {
-            assert!(COH2_TERRAIN_WGSL.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?}");
+            assert!(COH2_TERRAIN_WESL.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?}");
         }
-        assert!(COH2_TERRAIN_WGSL.contains("let depth_m = depth01 * WATER_DEEP_M;"));
-        assert!(COH2_TERRAIN_WGSL.contains(
+        assert!(COH2_TERRAIN_WESL.contains("let depth_m = depth01 * WATER_DEEP_M;"));
+        assert!(COH2_TERRAIN_WESL.contains(
             "let wash = smoothstep(0.0, WATER_FOAM_PEAK_M, depth_m) * (1.0 - smoothstep(WATER_FOAM_PEAK_M, WATER_FOAM_REACH_M, depth_m));"
         ));
-        assert!(COH2_TERRAIN_WGSL.contains("let foam = water.foam.a * WATER_FOAM_STRENGTH * wash * mix(0.5, 1.0, lace);"));
-        let water_main = &COH2_TERRAIN_WGSL[COH2_TERRAIN_WGSL.find("let depth_m = depth01").unwrap()..];
+        assert!(COH2_TERRAIN_WESL.contains("let foam = water.foam.a * WATER_FOAM_STRENGTH * wash * mix(0.5, 1.0, lace);"));
+        let water_main = &COH2_TERRAIN_WESL[COH2_TERRAIN_WESL.find("let depth_m = depth01").unwrap()..];
         let foam_code = &water_main[..water_main.find("cover * edge_fade);").unwrap()];
         assert!(!foam_code.contains("shore"), "the wash no longer follows the sheet's outline");
-        assert!(!COH2_TERRAIN_WGSL.contains("near_bank") && !COH2_TERRAIN_WGSL.contains("foam * 0.9"));
+        assert!(!COH2_TERRAIN_WESL.contains("near_bank") && !COH2_TERRAIN_WESL.contains("foam * 0.9"));
     }
 
     /// M82 (frame rate): the terrain and the water are drawn once a frame, in the main
@@ -11786,13 +11766,12 @@ mod m82_tests {
     /// shader reads each pixel's paint weights once, and skips layers too faint to see.
     #[test]
     fn m82_terrain_is_drawn_once_a_frame_and_skips_faint_layers() {
-        let plugin = terrain_material_plugin();
-        assert!(!plugin.shadows_enabled, "no terrain in the shadow maps");
-        assert!(plugin.prepass_enabled, "ambient occlusion has to know where the ground is");
-        assert!(COH2_TERRAIN_WGSL.contains(&format!("const LAYER_MIN_WEIGHT: f32 = {TERRAIN_LAYER_MIN_WEIGHT:?};")));
-        assert!(COH2_TERRAIN_WGSL.contains("LAYER_MIN_WEIGHT) {"), "faint layers are skipped");
-        assert!(!COH2_TERRAIN_WGSL.contains("fn layer_weight("), "one weight fetch a slice, not one a layer");
-        assert!(COH2_TERRAIN_WGSL.contains("let total_w = max(used_w, 1e-4);"), "the blend is renormalised");
+        assert!(!Coh2TerrainExt::enable_shadows(), "no terrain in the shadow maps");
+        assert!(Coh2TerrainExt::enable_prepass(), "ambient occlusion has to know where the ground is");
+        assert!(COH2_TERRAIN_WESL.contains(&format!("const LAYER_MIN_WEIGHT: f32 = {TERRAIN_LAYER_MIN_WEIGHT:?};")));
+        assert!(COH2_TERRAIN_WESL.contains("LAYER_MIN_WEIGHT) {"), "faint layers are skipped");
+        assert!(!COH2_TERRAIN_WESL.contains("fn layer_weight("), "one weight fetch a slice, not one a layer");
+        assert!(COH2_TERRAIN_WESL.contains("let total_w = max(used_w, 1e-4);"), "the blend is renormalised");
         // A skipped layer could move a pixel by about one 8-bit step at the very most
         // (a white layer over black ground).
         assert!(TERRAIN_LAYER_MIN_WEIGHT * 255.0 <= 1.05 && TERRAIN_LAYER_MIN_WEIGHT > 0.0);

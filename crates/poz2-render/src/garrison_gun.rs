@@ -151,7 +151,7 @@ pub(crate) fn sync_garrison_guns(
             Some((sq, b, gun_window(world, b, sq, Some(gun.slot))?))
         });
         let Some((sq, b, (w, moving))) = stand else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(gun.squad_id);
@@ -284,7 +284,7 @@ mod tests {
     }
 
     fn gun(ecs: &mut World) -> (u8, f32, Transform, Visibility) {
-        let (g, tf, vis) = ecs.query::<(&GarrisonGun, &Transform, &Visibility)>().single(ecs);
+        let (g, tf, vis) = ecs.query::<(&GarrisonGun, &Transform, &Visibility)>().single(ecs).unwrap();
         (g.slot, g.aim, *tf, *vis)
     }
 

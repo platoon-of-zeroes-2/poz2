@@ -10,10 +10,10 @@ use std::f32::consts::TAU;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Affine2;
-use bevy::pbr::{NotShadowCaster, NotShadowReceiver};
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::render::view::NoFrustumCulling;
+use bevy::camera::visibility::NoFrustumCulling;
 
 use crate::battle_fx::quality_of;
 use crate::debris_fx::chance;
@@ -37,7 +37,7 @@ impl Plugin for WeatherAtmospherePlugin {
         )
         .add_systems(
             PostUpdate,
-            fly_weather_sheets.before(bevy::transform::TransformSystem::TransformPropagate),
+            fly_weather_sheets.before(bevy::transform::TransformSystems::Propagate),
         );
     }
 }
@@ -332,7 +332,7 @@ fn fly_weather_sheets(
     if count == 0 {
         return;
     }
-    let Ok((camera, eye, projection)) = cameras.get_single() else {
+    let Ok((camera, eye, projection)) = cameras.single() else {
         return;
     };
     let Projection::Perspective(lens) = projection else {
@@ -363,7 +363,7 @@ fn fly_weather_sheets(
         // What moves right in the picture has its texture moved left; `v` runs down.
         let slide = Vec2::new(-slide.x, slide.y);
         sheet.slid = (sheet.slid + Vec2::from_angle(lean).rotate(slide)).fract_gl();
-        if let Some(material) = materials.get_mut(&material.0) {
+        if let Some(mut material) = materials.get_mut(&material.0) {
             material.uv_transform = Affine2::from_scale_angle_translation(Vec2::ONE, lean, sheet.slid)
                 * Affine2::from_scale(size / tile);
             material.base_color.set_alpha(alpha);

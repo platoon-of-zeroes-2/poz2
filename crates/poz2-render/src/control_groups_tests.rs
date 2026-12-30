@@ -12,17 +12,17 @@ fn game(select: &[SquadId], world: SimWorld) -> App {
     app.insert_resource(crate::qol_tests::sim_resource(world))
         .insert_resource(crate::qol_tests::select(select))
         .init_resource::<KeybindConfig>()
-        .add_event::<crate::audio::GameSfx>()
+        .add_message::<crate::audio::GameSfx>()
         .add_systems(Update, crate::input::handle_player_rts_input);
     app
 }
 
 /// A tap of the last key while the others are held.
 fn tap(app: &mut App, codes: &[KeyCode]) {
-    let window = app.world_mut().query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(app.world());
+    let window = app.world_mut().query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(app.world()).unwrap();
     for state in [ButtonState::Pressed, ButtonState::Released] {
         for key_code in codes {
-            app.world_mut().send_event(KeyboardInput { key_code: *key_code, logical_key: Key::Dead(None), state, repeat: false, window });
+            app.world_mut().write_message(KeyboardInput { text: None, key_code: *key_code, logical_key: Key::Dead(None), state, repeat: false, window });
         }
         app.update();
     }

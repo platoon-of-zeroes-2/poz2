@@ -17,6 +17,7 @@ use super::drawer::press;
 use super::*;
 use crate::lobby::unix_now;
 use crate::party_and_ladder::ago;
+use crate::ui_button::Button;
 use crate::ui_theme::{Face, hairline};
 
 /// The letters a player may still type are told once there are fewer than this.
@@ -298,7 +299,7 @@ pub(crate) enum MailPart {
     Typed,
 }
 
-pub(super) fn spawn_messages(page: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_messages(page: &mut ChildSpawnerCommands<'_>) {
     let fills = || Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_height: Val::Px(0.0), ..column(0.0) };
     let scrolls = |gap: f32| (Node { row_gap: Val::Px(gap), overflow: Overflow::scroll_y(), ..fills() }, ScrollPosition::default());
     text(page, "", LETTERS, MUTED, None, (MailPart::Notice, Face::Body));
@@ -307,9 +308,8 @@ pub(super) fn spawn_messages(page: &mut ChildBuilder<'_>) {
         talk.spawn(row(8.0)).with_children(|head| {
             head.spawn((
                 MailPart::Light,
-                Node { width: Val::Px(10.0), height: Val::Px(10.0), flex_shrink: 0.0, ..default() },
+                Node { width: Val::Px(10.0), height: Val::Px(10.0), flex_shrink: 0.0, border_radius: BorderRadius::MAX, ..default() },
                 NoChrome,
-                BorderRadius::MAX,
                 BackgroundColor(AWAY),
             ));
             text(head, "", 21.0, PAPER, None, (MailPart::Name, Face::Display));
@@ -331,7 +331,7 @@ pub(super) fn spawn_messages(page: &mut ChildBuilder<'_>) {
                 border: UiRect::bottom(Val::Px(2.0)),
                 ..default()
             };
-            r.spawn((Button, FriendsButton::Write, NoChrome, node, BackgroundColor(FIELD_BG), BorderColor(STEEL_EDGE)))
+            r.spawn((Button, FriendsButton::Write, NoChrome, node, BackgroundColor(FIELD_BG), BorderColor::all(STEEL_EDGE)))
                 .with_children(|field| words(field, "", LETTERS, MUTED, (MailPart::Typed, crate::typography::BodyText)));
             press(r, FriendsButton::Send, "SEND", ThemedButton::Chip, Val::Px(72.0), 36.0, 18.0, ());
         });
@@ -339,16 +339,16 @@ pub(super) fn spawn_messages(page: &mut ChildBuilder<'_>) {
 }
 
 /// Running text that breaks anywhere rather than leave its box.
-fn words(p: &mut ChildBuilder<'_>, line: &str, size: f32, color: Color, role: impl Bundle) {
+fn words(p: &mut ChildSpawnerCommands<'_>, line: &str, size: f32, color: Color, role: impl Bundle) {
     p.spawn((
         Text::new(line),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        TextLayout::new_with_linebreak(LineBreak::WordOrCharacter),
+        TextLayout::linebreak(LineBreak::WordOrCharacter),
         Node { max_width: Val::Percent(100.0), flex_shrink: 0.0, ..default() },
         Face::Body,
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         role,
     ));
 }
@@ -434,7 +434,7 @@ impl Page {
         Page::Talk(key.clone(), said)
     }
 
-    fn spawn(&self, p: &mut ChildBuilder<'_>) {
+    fn spawn(&self, p: &mut ChildSpawnerCommands<'_>) {
         match self {
             Page::Nothing(_) => {}
             Page::Friends(rows) => {
@@ -464,7 +464,7 @@ impl Page {
 }
 
 impl FriendRow {
-    fn spawn(&self, p: &mut ChildBuilder<'_>, i: u8) {
+    fn spawn(&self, p: &mut ChildSpawnerCommands<'_>, i: u8) {
         let node = Node {
             width: Val::Percent(100.0),
             height: Val::Px(ROW_H),
@@ -475,14 +475,13 @@ impl FriendRow {
             border: UiRect::left(Val::Px(3.0)),
             ..default()
         };
-        let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
+        let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
         p.spawn((Button, FriendsButton::Talk(i), ThemedButton::Entry, node, flat)).with_children(|line| {
             line.spawn((
-                Node { width: Val::Px(10.0), height: Val::Px(10.0), flex_shrink: 0.0, ..default() },
+                Node { width: Val::Px(10.0), height: Val::Px(10.0), flex_shrink: 0.0, border_radius: BorderRadius::MAX, ..default() },
                 NoChrome,
-                BorderRadius::MAX,
                 BackgroundColor(status_text(self.status).1),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             let who = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), overflow: Overflow::clip(), ..column(2.0) };
             line.spawn((who, FocusPolicy::Pass)).with_children(|who| {
@@ -499,7 +498,7 @@ impl FriendRow {
             });
             if self.unread > 0 {
                 let node = Node { min_width: Val::Px(22.0), height: Val::Px(20.0), padding: UiRect::horizontal(Val::Px(5.0)), ..new_badge() };
-                line.spawn((node, Skin::Pip(true), BackgroundColor(Color::NONE), BorderColor(Color::NONE), PickingBehavior::IGNORE))
+                line.spawn((node, Skin::Pip(true), BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), Pickable::IGNORE))
                     .with_children(|badge| text(badge, &self.unread.to_string(), 14.0, INK, None, Face::Display));
             }
         });
@@ -526,9 +525,9 @@ pub(crate) fn show_messages(
     lobby: Res<LobbyState>,
     covers: drawer::Covers,
     (windows, every_window): (Query<&Window, With<PrimaryWindow>>, Query<&Window>),
-    mut wheel: EventReader<MouseWheel>,
+    mut wheel: MessageReader<MouseWheel>,
     mut parts: Query<(Entity, &MailPart, &mut Node, Option<&mut Text>, Option<&mut TextColor>, Option<&mut BackgroundColor>)>,
-    mut rolls: Query<(&MailPart, &ComputedNode, &GlobalTransform, &InheritedVisibility, &mut ScrollPosition)>,
+    mut rolls: Query<(&MailPart, &ComputedNode, &UiGlobalTransform, &InheritedVisibility, &mut ScrollPosition)>,
     mut drawn: Local<Option<Page>>,
     (mut to_the_end, mut end, mut height, mut tags): (Local<u8>, Local<f32>, Local<f32>, Local<u64>),
 ) {
@@ -598,22 +597,22 @@ pub(crate) fn show_messages(
         }
         let fills = matches!((part, &page), (MailPart::Friends, Page::Friends(_)) | (MailPart::Said, Page::Talk(..)));
         if changed && fills {
-            commands.entity(entity).despawn_descendants().with_children(|p| page.spawn(p));
+            commands.entity(entity).despawn_children().with_children(|p| page.spawn(p));
         }
     }
-    let cursor = windows.get_single().ok().and_then(Window::physical_cursor_position).filter(|_| !covered && turned != 0.0);
+    let cursor = windows.single().ok().and_then(Window::physical_cursor_position).filter(|_| !covered && turned != 0.0);
     for (part, node, place, visible, mut roll) in &mut rolls {
-        let under = Rect::from_center_size(place.translation().truncate(), node.size());
+        let under = Rect::from_center_size(place.translation, node.size());
         if visible.get() && !node.is_empty() && cursor.is_some_and(|at| under.contains(at)) {
             // The layout stops it at the last line.
-            roll.offset_y = (roll.offset_y - turned.signum() * NOTCH).max(0.0);
+            roll.y = (roll.y - turned.signum() * NOTCH).max(0.0);
             *to_the_end = 0;
         }
         // The field grows with what is typed in it, and leaves less of the list.
         let resized = *part == MailPart::Said && std::mem::replace(&mut *height, node.size().y) != node.size().y;
         if *part == MailPart::Said && (changed || resized) {
             // Whoever has turned back to read is left there.
-            let was_at_the_end = roll.offset_y + NOTCH > *end;
+            let was_at_the_end = roll.y + NOTCH > *end;
             let same = matches!((&*drawn, &page), (Some(Page::Talk(a, _)), Page::Talk(b, _)) if a == b);
             // What the player has just sent is worth seeing.
             if !same || was_at_the_end || *tags != mail.tags {
@@ -624,13 +623,13 @@ pub(crate) fn show_messages(
         if *part == MailPart::Said && *to_the_end > 0 {
             *to_the_end -= 1;
             // The layout has stopped it there.
-            *end = roll.offset_y;
+            *end = roll.y;
             if *to_the_end > 0 {
-                roll.offset_y = f32::from(u16::MAX);
+                roll.y = f32::from(u16::MAX);
             }
         }
         if *part == MailPart::Said {
-            let at_the_end = *to_the_end > 0 || roll.offset_y + NOTCH > *end;
+            let at_the_end = *to_the_end > 0 || roll.y + NOTCH > *end;
             watched = in_front && at_the_end && matches!(page, Page::Talk(..));
         }
     }

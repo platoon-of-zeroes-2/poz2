@@ -1,6 +1,6 @@
 // The fog of war on whatever stands higher than the fog sheet: see `fog_shade.rs`.
-#import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
-#import bevy_render::view::View
+import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import bevy_render::view::View;
 
 struct FogShade {
     // Metres the mask and the height grid cover, centred on the origin.
@@ -12,11 +12,10 @@ struct FogShade {
 }
 
 @group(0) @binding(0) var<uniform> view: View;
-#ifdef MULTISAMPLED
+@if(MULTISAMPLED)
 @group(0) @binding(1) var depth: texture_depth_multisampled_2d;
-#else
+@else
 @group(0) @binding(1) var depth: texture_depth_2d;
-#endif
 @group(0) @binding(2) var mask: texture_2d<f32>;
 @group(0) @binding(3) var mask_sampler: sampler;
 @group(0) @binding(4) var heights: texture_2d<f32>;

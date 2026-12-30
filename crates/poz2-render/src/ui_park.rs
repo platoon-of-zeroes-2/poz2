@@ -2,7 +2,7 @@
 //!
 //! Measured on Langres (`--fps-bench`, cargo feature `trace`): the UI tree held 7250
 //! nodes, 5200 of them in screens that were not shown (the lobby alone 3650, the
-//! post-game screen 830, the options and keybind sheets). Bevy 0.15 walks every UI root
+//! post-game screen 830, the options and keybind sheets). Bevy walks every UI root
 //! and all its children each frame, shown or not, in four passes: layout geometry
 //! (`ui_layout_system`), clipping, stacking and the target camera. Those four took
 //! about 3.3 ms of an 8 ms frame.
@@ -14,9 +14,9 @@
 //! entities, components and Taffy nodes all stay, so the code that shows and hides
 //! screens by writing `Node::display` needs no change.
 //!
-//! How the parking node stays out of every pass (Bevy 0.15 `bevy_ui`):
+//! How the parking node stays out of every pass (`bevy_ui`):
 //!
-//! - The passes start from the UI roots, `(With<Node>, Without<Parent>)`. The parking
+//! - The passes start from the UI roots, `(With<Node>, Without<ChildOf>)`. The parking
 //!   node has a parent ([`UiParkingLot::top`], an entity with no `Node`), so it is no
 //!   root, and that parent is no UI node, so no walk starts there either.
 //! - The parking node keeps `Node` (a parked root's parent must be a UI node, or
@@ -36,9 +36,18 @@
 //!   glyph of it was drawn (the Options and Hotkeys windows at 4K).
 //! - Its styles, when no UI root at all was shown for a while: the layout then resets every
 //!   node to the default style, and puts back only the nodes that change.
+//! - What was hung into it. The layout learns of a node's new children on its walk from the
+//!   roots, in the very frame they are new: a screen that was put up hidden opened as an empty
+//!   box.
+//!
+//! Every node has its camera and its scale from its root ([`Inherited`]). The parking node
+//! hands on those of the main view, so that nothing changes in a screen that comes or goes:
+//! taking them off its thousands of nodes and putting them back would hold up the frame.
 
+use crate::ui_button::Interaction;
+use bevy::app::{Inherited, Propagate};
 use bevy::prelude::*;
-use bevy::ui::UiSystem;
+use bevy::ui::{ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiSystems, UiTargetCamera};
 
 /// A UI root that is hidden (`Display::None`) and parked under [`UiParkingLot::node`].
 #[derive(Component)]
@@ -67,8 +76,9 @@ impl Plugin for UiParkPlugin {
         app.insert_resource(lot).add_systems(
             PostUpdate,
             (
-                unpark_shown_ui_roots.before(UiSystem::Prepare),
-                park_hidden_ui_roots.after(UiSystem::Stack),
+                unpark_shown_ui_roots.before(UiSystems::Prepare),
+                show_the_lot_the_view.after(UiSystems::Prepare).before(UiSystems::Propagate),
+                park_hidden_ui_roots.after(UiSystems::Stack),
             ),
         );
     }
@@ -77,7 +87,7 @@ impl Plugin for UiParkPlugin {
 /// Spawn the parking lot: a plain, visible parent and under it a `Display::None` node
 /// without `ComputedNode`.
 pub fn spawn_parking_lot(world: &mut World) -> UiParkingLot {
-    let top = world.spawn((Transform::default(), Visibility::Visible)).id();
+    let top = world.spawn(Visibility::Visible).id();
     let node = world
         .spawn(Node { display: Display::None, ..default() })
         .remove::<ComputedNode>()
@@ -97,7 +107,7 @@ pub fn may_park(display: Display, size: Vec2) -> bool {
 pub fn park_hidden_ui_roots(
     mut commands: Commands,
     lot: Res<UiParkingLot>,
-    roots: Query<(Entity, &Node, &ComputedNode), (Without<Parent>, Without<NeverParkUi>)>,
+    roots: Query<(Entity, &Node, &ComputedNode), (Without<ChildOf>, Without<NeverParkUi>)>,
     children: Query<&Children>,
     mut interactions: Query<&mut Interaction>,
 ) {
@@ -116,20 +126,43 @@ pub fn park_hidden_ui_roots(
     }
 }
 
+/// What a parked screen would have from its own root: the camera of the main view and its scale.
+#[allow(clippy::type_complexity)]
+fn show_the_lot_the_view(
+    mut commands: Commands,
+    lot: Res<UiParkingLot>,
+    roots: Query<
+        (&Propagate<ComputedUiTargetCamera>, &Propagate<ComputedUiRenderTargetInfo>),
+        (With<Node>, Without<ChildOf>, Without<UiTargetCamera>),
+    >,
+    now: Query<(&Inherited<ComputedUiTargetCamera>, &Inherited<ComputedUiRenderTargetInfo>)>,
+) {
+    let Some((camera, view)) = roots.iter().next() else { return };
+    if now.get(lot.node).is_ok_and(|(had, was)| had.0 == camera.0 && was.0 == view.0) {
+        return;
+    }
+    commands.entity(lot.node).insert((Inherited(camera.0), Inherited(view.0)));
+}
+
 /// Before layout: a parked root that is shown again is a root again, and everything in it is
 /// laid out anew (what a parked screen misses: see the module's notes).
 pub fn unpark_shown_ui_roots(
     mut commands: Commands,
     parked: Query<Entity, With<ParkedUiRoot>>,
-    children: Query<&Children>,
+    mut children: Query<&mut Children>,
     mut nodes: Query<(&mut Node, Option<&mut TextLayout>)>,
 ) {
     for root in &parked {
         if nodes.get(root).is_ok_and(|(node, _)| node.display == Display::None) {
             continue;
         }
-        commands.entity(root).remove_parent().remove::<ParkedUiRoot>();
-        for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
+        commands.entity(root).remove::<ChildOf>().remove::<ParkedUiRoot>();
+        let mut next = vec![root];
+        while let Some(entity) = next.pop() {
+            if let Ok(mut hung) = children.get_mut(entity) {
+                hung.set_changed();
+                next.extend(hung.iter());
+            }
             let Ok((mut node, text)) = nodes.get_mut(entity) else { continue };
             node.set_changed();
             if let Some(mut text) = text {
@@ -161,7 +194,7 @@ mod tests {
     }
 
     fn ui_roots(app: &mut App) -> Vec<Entity> {
-        let mut q = app.world_mut().query_filtered::<Entity, (With<Node>, Without<Parent>)>();
+        let mut q = app.world_mut().query_filtered::<Entity, (With<Node>, Without<ChildOf>)>();
         let mut roots: Vec<Entity> = q.iter(app.world()).collect();
         roots.sort();
         roots
@@ -172,7 +205,7 @@ mod tests {
         let (mut app, lot) = app();
         app.update();
         assert!(app.world().get::<Node>(lot.top).is_none(), "the top is no UI node");
-        assert_eq!(app.world().get::<Parent>(lot.node).map(|p| p.get()), Some(lot.top));
+        assert_eq!(app.world().get::<ChildOf>(lot.node).map(|p| p.parent()), Some(lot.top));
         assert!(app.world().get::<Node>(lot.node).is_some(), "a parked root's parent is a UI node");
         assert!(app.world().get::<ComputedNode>(lot.node).is_none(), "outside the layout's child bookkeeping");
         assert!(ui_roots(&mut app).is_empty(), "no UI pass starts at the parking lot");
@@ -185,14 +218,14 @@ mod tests {
         let lobby = screen(&mut app, Display::None, 40);
         app.update();
         assert_eq!(ui_roots(&mut app), vec![hud], "only the shown screen is walked");
-        assert_eq!(app.world().get::<Parent>(lobby).map(|p| p.get()), Some(lot.node));
+        assert_eq!(app.world().get::<ChildOf>(lobby).map(|p| p.parent()), Some(lot.node));
         assert!(app.world().get::<ParkedUiRoot>(lobby).is_some());
         assert_eq!(app.world().get::<Children>(lobby).map(|c| c.len()), Some(40), "the screen keeps its children");
 
         // Shown: a root again in the same frame, before layout runs.
         app.world_mut().get_mut::<Node>(lobby).unwrap().display = Display::Flex;
         app.update();
-        assert!(app.world().get::<Parent>(lobby).is_none());
+        assert!(app.world().get::<ChildOf>(lobby).is_none());
         assert!(app.world().get::<ParkedUiRoot>(lobby).is_none());
         let mut expected = vec![hud, lobby];
         expected.sort();
@@ -253,7 +286,7 @@ mod tests {
         let sheet = screen(&mut app, Display::None, 2);
         app.world_mut().entity_mut(sheet).insert(NeverParkUi);
         app.update();
-        assert!(app.world().get::<Parent>(sheet).is_none());
+        assert!(app.world().get::<ChildOf>(sheet).is_none());
         assert!(app.world().get::<ParkedUiRoot>(sheet).is_none());
     }
 
@@ -263,7 +296,7 @@ mod tests {
         let sheet = screen(&mut app, Display::None, 5);
         app.update();
         assert_eq!(app.world().get::<Children>(lot.node).map(|c| c.len()), Some(1));
-        app.world_mut().entity_mut(sheet).despawn_recursive();
+        app.world_mut().entity_mut(sheet).despawn();
         app.update();
         assert!(app.world().get::<Children>(lot.node).is_none_or(|c| c.is_empty()));
     }

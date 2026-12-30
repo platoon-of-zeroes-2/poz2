@@ -4,6 +4,7 @@ use super::*;
 use crate::party_and_ladder::tests::SIZES;
 use crate::player_cards::{CardBody, CardButton, PlayerCardView, PlayerCardsPlugin};
 use crate::site_ladder::{poll_site, tests::site};
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, spawn_screen, ui_app, with};
 
 const LONG: &str = "Oberstleutnant Wolfgang Longname";
@@ -160,7 +161,7 @@ fn the_sheet_fits_every_window() {
             let pane = with::<ProfilePane>(&mut app)[0];
             for _ in 0..60 {
                 let window = Entity::PLACEHOLDER;
-                app.world_mut().send_event(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: -1.0, window });
+                app.world_mut().write_message(MouseWheel { phase: bevy::input::touch::TouchPhase::Moved, unit: MouseScrollUnit::Line, x: 0.0, y: -1.0, window });
                 app.update();
             }
             settle(&mut app);

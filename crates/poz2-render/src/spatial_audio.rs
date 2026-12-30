@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
-use bevy::audio::{AddAudioSource, AudioSinkPlayback, Decodable, PlaybackMode, Source, Volume};
+use bevy::audio::{
+    AddAudioSource, AudioSinkPlayback, ChannelCount, Decodable, PlaybackMode, Sample, SampleRate, Source, Volume,
+};
 use bevy::prelude::*;
 
 use crate::GameOptions;
@@ -28,7 +30,7 @@ impl Plugin for SpatialAudioPlugin {
                 PostUpdate,
                 (hold_voice_budget, muffle_distant_sounds, follow_the_camera, level_flat_sounds)
                     .chain()
-                    .before(bevy::transform::TransformSystem::TransformPropagate),
+                    .before(bevy::transform::TransformSystems::Propagate),
             );
     }
 }
@@ -154,25 +156,25 @@ pub(crate) struct MuffledDecoder<S> {
     channel: usize,
 }
 
-impl<S: Source<Item = i16>> MuffledDecoder<S> {
+impl<S: Source> MuffledDecoder<S> {
     fn new(inner: S, corner_hz: f32) -> Self {
-        let rate = inner.sample_rate().max(1) as f32;
-        let poles = vec![[0.0; 2]; usize::from(inner.channels().max(1))];
+        let rate = inner.sample_rate().get() as f32;
+        let poles = vec![[0.0; 2]; usize::from(inner.channels().get())];
         Self { step: 1.0 - (-TAU * corner_hz / rate).exp(), inner, poles, channel: 0 }
     }
 }
 
-impl<S: Source<Item = i16>> Iterator for MuffledDecoder<S> {
-    type Item = i16;
+impl<S: Source> Iterator for MuffledDecoder<S> {
+    type Item = Sample;
 
-    fn next(&mut self) -> Option<i16> {
-        let mut v = f32::from(self.inner.next()?);
+    fn next(&mut self) -> Option<Sample> {
+        let mut v = self.inner.next()?;
         for pole in &mut self.poles[self.channel] {
             *pole += self.step * (v - *pole);
             v = *pole;
         }
         self.channel = (self.channel + 1) % self.poles.len();
-        Some(v as i16)
+        Some(v)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -180,16 +182,16 @@ impl<S: Source<Item = i16>> Iterator for MuffledDecoder<S> {
     }
 }
 
-impl<S: Source<Item = i16>> Source for MuffledDecoder<S> {
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+impl<S: Source> Source for MuffledDecoder<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
 
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> ChannelCount {
         self.inner.channels()
     }
 
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> SampleRate {
         self.inner.sample_rate()
     }
 
@@ -199,7 +201,6 @@ impl<S: Source<Item = i16>> Source for MuffledDecoder<S> {
 }
 
 impl Decodable for MuffledSource {
-    type DecoderItem = i16;
     type Decoder = MuffledDecoder<<AudioSource as Decodable>::Decoder>;
 
     fn decoder(&self) -> Self::Decoder {
@@ -219,7 +220,7 @@ fn muffle_distant_sounds(
     mut made: ResMut<MuffledClips>,
     fresh: Query<(Entity, &SpatialEmitter, &AudioPlayer), Added<SpatialEmitter>>,
 ) {
-    let (Ok(camera), Some(clips)) = (cameras.get_single(), clips) else {
+    let (Ok(camera), Some(clips)) = (cameras.single(), clips) else {
         return;
     };
     let ear = CameraEar::from_camera(camera);
@@ -236,7 +237,7 @@ fn muffle_distant_sounds(
             .or_insert_with(|| muffled.add(MuffledSource { clip: clip.clone(), corner_hz: MUFFLE_RUNGS[rung].1 }))
             .clone();
         // The hull may be gone by the time this applies: a dropped voice is no error.
-        if let Some(mut voice) = commands.get_entity(entity) {
+        if let Ok(mut voice) = commands.get_entity(entity) {
             voice.remove::<AudioPlayer>().insert(AudioPlayer(handle));
         }
     }
@@ -257,11 +258,11 @@ fn follow_the_camera(
         &mut SpatialEmitter,
         &mut Transform,
         &mut PlaybackSettings,
-        Option<&SpatialAudioSink>,
+        Option<&mut SpatialAudioSink>,
     )>,
 ) {
-    let ear = cameras.get_single().ok().map(CameraEar::from_camera);
-    let master_level = master.as_ref().map_or(1.0, |m| m.volume.get());
+    let ear = cameras.single().ok().map(CameraEar::from_camera);
+    let master_level = master.as_ref().map_or(1.0, |m| m.volume.to_linear());
     let mix_moved = headroom.is_changed()
         || master.is_some_and(|m| m.is_changed())
         || options.as_ref().is_some_and(|o| o.is_changed());
@@ -280,10 +281,10 @@ fn follow_the_camera(
         let level = emitter.gain * spatial_compensation(emitter.pan) * headroom.0 * sfx;
         match sink {
             // Bevy applies the master volume as a sound starts, and only then.
-            Some(sink) if moved || mix_moved => sink.set_volume(level * master_level),
+            Some(mut sink) if moved || mix_moved => sink.set_volume(Volume::Linear(level * master_level)),
             Some(_) => {}
             None if matches!(settings.mode, PlaybackMode::Remove) => {}
-            None => settings.volume = Volume::new(level),
+            None => settings.volume = Volume::Linear(level),
         }
     }
 }
@@ -335,25 +336,25 @@ mod tests {
     }
 
     impl Iterator for Tone {
-        type Item = i16;
-        fn next(&mut self) -> Option<i16> {
+        type Item = Sample;
+        fn next(&mut self) -> Option<Sample> {
             let (frame, left) = (self.i / 2, self.i.is_multiple_of(2));
             self.i += 1;
             (frame < 9_600).then(|| {
-                if left { ((TAU * self.hz * frame as f32 / 48_000.0).sin() * 20_000.0) as i16 } else { 0 }
+                if left { (TAU * self.hz * frame as f32 / 48_000.0).sin() * 0.6 } else { 0.0 }
             })
         }
     }
 
     impl Source for Tone {
-        fn current_frame_len(&self) -> Option<usize> {
+        fn current_span_len(&self) -> Option<usize> {
             None
         }
-        fn channels(&self) -> u16 {
-            2
+        fn channels(&self) -> ChannelCount {
+            ChannelCount::new(2).unwrap()
         }
-        fn sample_rate(&self) -> u32 {
-            48_000
+        fn sample_rate(&self) -> SampleRate {
+            SampleRate::new(48_000).unwrap()
         }
         fn total_duration(&self) -> Option<std::time::Duration> {
             None
@@ -363,10 +364,10 @@ mod tests {
     #[test]
     fn the_low_pass_keeps_the_boom_cuts_the_crack_and_keeps_channels_apart() {
         let peak = |hz: f32| {
-            let out: Vec<i16> = MuffledDecoder::new(Tone { hz, i: 0 }, 1400.0).collect();
+            let out: Vec<Sample> = MuffledDecoder::new(Tone { hz, i: 0 }, 1400.0).collect();
             assert_eq!(out.len(), 19_200);
-            assert!(out.iter().skip(1).step_by(2).all(|&v| v == 0), "right stays silent");
-            f32::from(out[4_800..].iter().copied().max().unwrap()) / 20_000.0
+            assert!(out.iter().skip(1).step_by(2).all(|&v| v == 0.0), "right stays silent");
+            out[4_800..].iter().copied().fold(0.0, f32::max) / 0.6
         };
         assert!(peak(80.0) > 0.95, "boom {}", peak(80.0));
         assert!(peak(8_000.0) < 0.08, "crack {}", peak(8_000.0));
@@ -416,7 +417,7 @@ mod tests {
         let fixed = sound(&mut app, 0.5, None);
         let turn = |app: &mut App, yaw: f32| {
             let mut q = app.world_mut().query::<&mut RtsCamera>();
-            q.single_mut(app.world_mut()).yaw = yaw;
+            q.single_mut(app.world_mut()).unwrap().yaw = yaw;
             app.update();
             let w = app.world();
             assert_eq!(w.get::<SpatialEmitter>(fixed).unwrap().pan, 0.0);
@@ -438,7 +439,7 @@ mod tests {
         let level = |app: &mut App, options: GameOptions| {
             app.insert_resource(options);
             app.update();
-            app.world().get::<PlaybackSettings>(blast).unwrap().volume.get()
+            app.world().get::<PlaybackSettings>(blast).unwrap().volume.to_linear()
         };
         let full = level(&mut app, GameOptions::default());
         let half = level(&mut app, GameOptions { sfx_volume: 0.5, ..default() });
@@ -463,7 +464,7 @@ mod tests {
         assert!(w.get::<AudioPlayer<MuffledSource>>(far).is_some());
         assert_eq!(w.query::<&SpatialEmitter>().iter(w).count(), voice_budget(GraphicsQuality::Low));
         assert!(w.resource::<MixHeadroom>().0 < 1.0);
-        let level = w.get::<PlaybackSettings>(near).unwrap().volume.get();
+        let level = w.get::<PlaybackSettings>(near).unwrap().volume.to_linear();
         assert!(level < 0.9 && level > 0.3, "{level}");
     }
 }

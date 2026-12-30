@@ -5,6 +5,7 @@ use poz2_net::{SeatStatus, SessionLobby, SessionPhase, SessionSeat, TeamSize};
 use super::*;
 use crate::main_menu::MainMenu;
 use crate::observer_hud::tests::press as tap;
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, lobby_app, overlap, rect_of, with};
 
 /// Ann in seat 0 against Bob, or against a computer.

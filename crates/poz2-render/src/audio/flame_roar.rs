@@ -309,7 +309,7 @@ pub(crate) fn voice_flames(
         r.retry -= dt;
         !matches!(shooter, Some(None)) && r.until > world.tick
     });
-    let ear = cam_q.get_single().map_or_else(|_| CameraEar::at(Vec3::ZERO), CameraEar::from_camera);
+    let ear = cam_q.single().map_or_else(|_| CameraEar::at(Vec3::ZERO), CameraEar::from_camera);
     let range = WeaponFamily::Flame.range();
     let mut heard: Vec<(u32, Spot)> = flames
         .roars

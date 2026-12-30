@@ -23,6 +23,7 @@ use crate::lobby::{
 };
 use crate::party_and_ladder::{ago, clock};
 use crate::postgame::clip_chars;
+use crate::ui_button::Interaction;
 use crate::ui_chrome::{Chrome, NoChrome, Plate};
 
 const PANE_W: f32 = 430.0;
@@ -170,7 +171,7 @@ pub(crate) enum TakeoverText {
     AiLevel,
 }
 
-pub(crate) fn spawn_replay_details(parent: &mut ChildBuilder) {
+pub(crate) fn spawn_replay_details(parent: &mut ChildSpawnerCommands) {
     parent
         .spawn((
             ReplayDetails,
@@ -183,7 +184,7 @@ pub(crate) fn spawn_replay_details(parent: &mut ChildBuilder) {
             },
             Chrome::Plate(Plate::SteelPanel),
             BackgroundColor(FIELD_BG),
-            BorderColor(STEEL_EDGE),
+            BorderColor::all(STEEL_EDGE),
         ))
         .with_children(|pane| {
             pane.spawn((DetailsBody, Node { width: Val::Percent(100.0), flex_grow: 1.0, ..column(8.0) }));
@@ -194,7 +195,7 @@ fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), ..default() }
 }
 
-fn spawn_head(body: &mut ChildBuilder, entry: &SavedReplayEntry, thumb: Handle<Image>) {
+fn spawn_head(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry, thumb: Handle<Image>) {
     body.spawn(Node { align_items: AlignItems::FlexStart, ..row(12.0) }).with_children(|head| {
         head.spawn((
             Node {
@@ -234,9 +235,8 @@ fn spawn_head(body: &mut ChildBuilder, entry: &SavedReplayEntry, thumb: Handle<I
     let (badge, tint) = build_badge(&entry.build, &poz2_version::wire_version());
     body.spawn(row(7.0)).with_children(|line| {
         line.spawn((
-            Node { width: Val::Px(9.0), height: Val::Px(9.0), flex_shrink: 0.0, ..default() },
+            Node { width: Val::Px(9.0), height: Val::Px(9.0), flex_shrink: 0.0, border_radius: BorderRadius::MAX, ..default() },
             BackgroundColor(tint),
-            BorderRadius::MAX,
             NoChrome,
         ));
         text(line, &badge, 13.0, tint, None, BuildBadge);
@@ -248,7 +248,7 @@ fn spawn_head(body: &mut ChildBuilder, entry: &SavedReplayEntry, thumb: Handle<I
 pub(crate) struct BuildBadge;
 
 /// Both teams side by side; with `pick`, every seat a person can play in is a button that takes it.
-fn spawn_teams(body: &mut ChildBuilder, entry: &SavedReplayEntry, pick: bool) {
+fn spawn_teams(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry, pick: bool) {
     body.spawn(Node { align_items: AlignItems::FlexStart, ..row(10.0) }).with_children(|teams| {
         for team in [0, 1] {
             teams.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..column(4.0) }).with_children(|side| {
@@ -272,7 +272,7 @@ fn spawn_teams(body: &mut ChildBuilder, entry: &SavedReplayEntry, pick: bool) {
     });
 }
 
-fn spawn_card(body: &mut ChildBuilder, entry: &SavedReplayEntry) {
+fn spawn_card(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry) {
     text(body, &entry.rules_line(), 13.0, PAPER, None, ());
     spawn_teams(body, entry, false);
     body.spawn(Node { flex_grow: 1.0, ..default() });
@@ -289,7 +289,7 @@ fn spawn_card(body: &mut ChildBuilder, entry: &SavedReplayEntry) {
     });
 }
 
-fn spawn_takeover(body: &mut ChildBuilder, entry: &SavedReplayEntry) {
+fn spawn_takeover(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry) {
     text(body, "TAKE OVER AT", 13.0, BRASS, None, ());
     text(body, "", 20.0, PAPER, None, TakeoverText::Moment);
     body.spawn((
@@ -305,7 +305,7 @@ fn spawn_takeover(body: &mut ChildBuilder, entry: &SavedReplayEntry) {
         },
         Chrome::Plate(Plate::Well),
         BackgroundColor(FIELD_BG),
-        BorderColor(STEEL_EDGE),
+        BorderColor::all(STEEL_EDGE),
         FocusPolicy::Block,
     ))
     .with_children(|track| {
@@ -347,7 +347,7 @@ pub(crate) fn press_takeover_buttons(
     }
     let Some(entry) = selected_replay(&lobby).cloned() else { return };
     let last = latest(&entry);
-    if let Some(at) = tracks.iter().find(|(i, _)| **i == Interaction::Pressed).and_then(|(_, at)| at.normalized)
+    if let Some(at) = tracks.iter().find(|(i, _)| **i == Interaction::Pressed).and_then(|(_, at)| crate::engine_helpers::cursor_share(at))
         && let Some(plan) = &lobby.takeover
         && at.x.is_finite()
     {
@@ -416,7 +416,7 @@ pub(crate) fn show_replay_details(
             *thumb = (entry.map_path.clone(), picture.unwrap_or_default());
         }
         for body in &bodies {
-            commands.entity(body).despawn_descendants().with_children(|body| {
+            commands.entity(body).despawn_children().with_children(|body| {
                 spawn_head(body, entry, thumb.1.clone());
                 if choosing { spawn_takeover(body, entry) } else { spawn_card(body, entry) }
             });
@@ -433,7 +433,7 @@ pub(crate) fn show_replay_details(
         };
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     for (part, mut label, mut tint) in &mut texts {
         match part {

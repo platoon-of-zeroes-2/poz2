@@ -11,8 +11,8 @@
 //! ([`press_rail_again`]).
 
 use bevy::ecs::system::SystemParam;
-use bevy::input::InputSystem;
-use bevy::ui::{FocusPolicy, UiStack, UiSystem};
+use bevy::input::InputSystems;
+use bevy::ui::{FocusPolicy, UiStack, UiSystems};
 use bevy::window::PrimaryWindow;
 
 use super::leave_prompt::{LeaveVia, ask_before_leaving, leave_risk};
@@ -435,7 +435,7 @@ type RailLine = (
 );
 type UiBox = (
     &'static ComputedNode,
-    &'static GlobalTransform,
+    &'static UiGlobalTransform,
     &'static InheritedVisibility,
     Option<&'static FocusPolicy>,
     Option<&'static BackgroundColor>,
@@ -464,7 +464,7 @@ pub(crate) fn press_rail_again(
     for entity in stack.uinodes.iter().rev() {
         let Ok((node, place, visible, policy, fill)) = boxes.get(*entity) else { continue };
         let size = node.size();
-        let covers = Rect::from_center_size(place.translation().truncate(), size).contains(at);
+        let covers = Rect::from_center_size(place.translation, size).contains(at);
         if !visible.get() || size.min_element() <= 0.0 || !covers {
             continue;
         }
@@ -500,10 +500,10 @@ impl Plugin for EscapeStackPlugin {
                     .before(crate::chat_ping::shield_chat_keys)
                     .before(crate::replay_studio::read_studio_keys)
                     .before(crate::sandbox_ui::type_search),
-                press_rail_again.after(UiSystem::Focus),
+                press_rail_again.after(UiSystems::Focus),
             )
                 .chain()
-                .after(InputSystem),
+                .after(InputSystems),
         );
     }
 }

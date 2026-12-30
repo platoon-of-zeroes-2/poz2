@@ -12,7 +12,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use crate::ice_surface::SurfaceHeight;
 use crate::minimap::PlaneOnMap;
 use bevy::prelude::*;
-use bevy::transform::TransformSystem;
+use bevy::transform::TransformSystems;
 use poz2_art::{RgmBone, RgmSubmesh};
 use poz2_sim::commanders::anti_aircraft::AA_RANGE_M;
 use poz2_sim::{ShotEvent, SimWorld};
@@ -32,7 +32,7 @@ impl Plugin for StructureFlakPlugin {
             lay_flak
                 .after(structure_looks::keep_up)
                 .after(gunners::GunsLaid)
-                .before(TransformSystem::TransformPropagate),
+                .before(TransformSystems::Propagate),
         );
     }
 }
@@ -313,7 +313,7 @@ pub(crate) fn lay_flak(
     sim: Res<SimResource>,
     interp: Option<Res<SimPoseInterpolation>>,
     planes: Planes,
-    mut guns: Query<(&mut FlakTurret, &mut Transform, &Parent)>,
+    mut guns: Query<(&mut FlakTurret, &mut Transform, &ChildOf)>,
     structures: Query<(&GlobalTransform, &Dressed)>,
     mut barrels: Query<&mut Transform, Without<FlakTurret>>,
     mut muzzles: ResMut<gunners::Muzzles>,
@@ -325,7 +325,7 @@ pub(crate) fn lay_flak(
     muzzles.bypass_change_detection().cannons.clear();
     for (mut gun, mut ring, parent) in &mut guns {
         let gun = &mut *gun;
-        let Ok((place, dressed)) = structures.get(parent.get()) else { continue };
+        let Ok((place, dressed)) = structures.get(parent.parent()) else { continue };
         let Some((from, team)) = dressed.stands_at(Known::of(&sim)) else { continue };
         // What a gun does in the fog nobody sees.
         let news = news && !dressed.stands_for.is_ghost(Known::of(&sim));
@@ -536,7 +536,7 @@ mod tests {
         /// Where the ring of the gun and its barrel's mouth are drawn.
         fn gun(app: &mut App) -> (Vec3, Vec3) {
             let world = app.world_mut();
-            let (gun, at) = world.query::<(&FlakTurret, &GlobalTransform)>().single(world);
+            let (gun, at) = world.query::<(&FlakTurret, &GlobalTransform)>().single(world).unwrap();
             let (c, barrel, at) = (gun.carriage, gun.barrel, at.translation());
             let mouth = world.get::<GlobalTransform>(barrel).unwrap().transform_point(c.muzzle - c.trunnions);
             (at, mouth)

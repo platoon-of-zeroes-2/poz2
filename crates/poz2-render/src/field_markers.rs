@@ -155,7 +155,7 @@ fn spawn_sign(commands: &mut Commands, slot: usize) {
             Visibility::Hidden,
             NoChrome,
             bevy::ui::FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             ZIndex(4),
         ))
         .with_children(|sign| {
@@ -169,29 +169,29 @@ fn spawn_sign(commands: &mut Commands, slot: usize) {
                 },
                 ImageNode::default(),
                 BackgroundColor(Color::srgba(0.03, 0.03, 0.03, 0.72)),
-                BorderColor(Color::NONE),
+                BorderColor::all(Color::NONE),
                 NoChrome,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             sign.spawn((
                 Node { width: Val::Px(48.0), height: Val::Px(4.0), ..default() },
                 BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.75)),
                 NoChrome,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ))
             .with_child((
                 MarkFill(slot),
                 Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() },
                 BackgroundColor(TRAP_AMBER),
                 NoChrome,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             sign.spawn((
                 MarkCaption(slot),
                 Text::new(""),
-                TextFont { font_size: 9.0, ..default() },
+                TextFont { font_size: FontSize::Px(9.0), ..default() },
                 TextColor(Color::WHITE),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
@@ -208,7 +208,7 @@ pub(crate) fn sync_field_markers(
     cameras: Query<(&Camera, &GlobalTransform), With<RtsCamera>>,
     mut signs: Query<(&MarkSign, &mut Node, &mut Visibility), (Without<MarkFill>, Without<MarkIcon>)>,
     mut faces: Query<(&MarkIcon, &mut ImageNode, &mut BorderColor)>,
-    mut fills: Query<(&MarkFill, &mut Node, &Parent)>,
+    mut fills: Query<(&MarkFill, &mut Node, &ChildOf)>,
     mut tracks: Query<&mut Visibility, Without<MarkSign>>,
     mut captions: Query<(&MarkCaption, &mut Text, &mut TextColor)>,
 ) {
@@ -223,7 +223,7 @@ pub(crate) fn sync_field_markers(
     for slot in signs.iter().count()..marks.len() {
         spawn_sign(&mut commands, slot);
     }
-    let cam = cameras.get_single().ok();
+    let cam = cameras.single().ok();
     let scale = ui_scale_factor(ui_scale.as_deref());
     for (sign, mut node, mut vis) in &mut signs {
         let at = marks.get(sign.0).and_then(|m| {
@@ -245,11 +245,11 @@ pub(crate) fn sync_field_markers(
         if let Some(h) = icons.as_deref().and_then(|i| i.get(m.icon())) {
             set_neq!(image.image, h);
         }
-        border.set_if_neq(BorderColor(m.color()));
+        border.set_if_neq(BorderColor::all(m.color()));
     }
     for (fill, mut node, track) in &mut fills {
         let Some(m) = marks.get(fill.0) else { continue };
-        if let Ok(mut vis) = tracks.get_mut(track.get()) {
+        if let Ok(mut vis) = tracks.get_mut(track.parent()) {
             vis.set_if_neq(if m.progress().is_some() { Visibility::Inherited } else { Visibility::Hidden });
         }
         set_neq!(node.width, Val::Percent(m.progress().unwrap_or(0.0) * 100.0));

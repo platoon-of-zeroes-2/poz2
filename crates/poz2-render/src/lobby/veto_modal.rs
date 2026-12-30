@@ -21,6 +21,7 @@ use super::widgets::{button, row, text};
 use super::{BRASS, GO_EDGE, LobbyState, MUTED, PAPER, ROW_BG, STEEL_EDGE, decode_minimap_bytes, lobby_minimap_path, set_display};
 use crate::menu_themes::cover;
 use crate::ui_chrome::{NoChrome, ui_texture};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_theme::{CRIMSON, DarkGround, Face, OUTLINE, Skin, ThemeRoot, ThemedButton, sheet};
 
 /// What the vetoes can and cannot do.
@@ -89,7 +90,7 @@ impl VetoThumbCache {
     }
 }
 
-pub(super) fn spawn_veto_modal(root: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_veto_modal(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         M78Layer::MapVetoes,
         ThemeRoot,
@@ -121,7 +122,7 @@ pub(super) fn spawn_veto_modal(root: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_head(head: &mut ChildBuilder<'_>) {
+fn spawn_head(head: &mut ChildSpawnerCommands<'_>) {
     text(head, "MAP VETOES", 30.0, PAPER, None, ());
     head.spawn(Node { width: Val::Px(18.0), ..default() });
     for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
@@ -134,7 +135,7 @@ fn spawn_head(head: &mut ChildBuilder<'_>) {
     button(head, (M78Button::AmCloseVetoes, ThemedButton::Chip), "DONE", (), Val::Px(92.0), 34.0, 18.0, ROW_BG, BRASS);
 }
 
-fn spawn_grid(window: &mut ChildBuilder<'_>) {
+fn spawn_grid(window: &mut ChildSpawnerCommands<'_>) {
     window
         .spawn(Node { width: Val::Percent(100.0), min_height: Val::Px(0.0), flex_shrink: 1.0, column_gap: Val::Px(8.0), ..default() })
         .with_children(|area| {
@@ -155,7 +156,7 @@ fn spawn_grid(window: &mut ChildBuilder<'_>) {
                 }
             });
             let node = Node { position_type: PositionType::Absolute, right: Val::Px(-11.0), width: Val::Px(3.0), display: Display::None, ..default() };
-            area.spawn((VetoScrollThumb, Skin::Hairline, node, BackgroundColor(Color::NONE), PickingBehavior::IGNORE));
+            area.spawn((VetoScrollThumb, Skin::Hairline, node, BackgroundColor(Color::NONE), Pickable::IGNORE));
         });
 }
 
@@ -167,7 +168,7 @@ fn inside() -> Node {
 }
 
 /// One map: its picture, its name on a smoked strip, and what strikes it out.
-fn spawn_tile(grid: &mut ChildBuilder<'_>, i: u8) {
+fn spawn_tile(grid: &mut ChildSpawnerCommands<'_>, i: u8) {
     let share = 100.0 / COLUMNS as f32;
     let node = Node {
         // The gaps between the columns are taken off the tiles; a little less, so a row never
@@ -181,8 +182,8 @@ fn spawn_tile(grid: &mut ChildBuilder<'_>, i: u8) {
         overflow: Overflow::clip(),
         ..default()
     };
-    let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
-    let unseen = || (FocusPolicy::Pass, PickingBehavior::IGNORE);
+    let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
+    let unseen = || (FocusPolicy::Pass, Pickable::IGNORE);
     grid.spawn((Button, M78Button::AmVeto(i), ThemedButton::Tile, DarkGround, node, flat)).with_children(|tile| {
         tile.spawn((inside(), BackgroundColor(SLATE), unseen()));
         let picture = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
@@ -216,7 +217,7 @@ fn spawn_tile(grid: &mut ChildBuilder<'_>, i: u8) {
 }
 
 /// A struck map in small.
-pub(super) fn spawn_mini_veto(entry: &mut ChildBuilder<'_>, which: MiniVeto) {
+pub(super) fn spawn_mini_veto(entry: &mut ChildSpawnerCommands<'_>, which: MiniVeto) {
     let node = Node {
         width: Val::Px(MINI.x),
         height: Val::Px(MINI.y),
@@ -225,8 +226,8 @@ pub(super) fn spawn_mini_veto(entry: &mut ChildBuilder<'_>, which: MiniVeto) {
         display: Display::None,
         ..default()
     };
-    let unseen = || (FocusPolicy::Pass, PickingBehavior::IGNORE);
-    let flat = (NoChrome, BackgroundColor(SLATE), BorderColor(OUTLINE));
+    let unseen = || (FocusPolicy::Pass, Pickable::IGNORE);
+    let flat = (NoChrome, BackgroundColor(SLATE), BorderColor::all(OUTLINE));
     entry.spawn((which, node, flat, unseen())).with_children(|map| {
         let picture = || ImageNode { image_mode: NodeImageMode::Stretch, color: Color::NONE, ..default() };
         map.spawn((MiniPicture(which.0), picture(), whole(), unseen()));
@@ -386,7 +387,7 @@ pub(crate) fn dress_veto_modal(
     lobby: Option<Res<LobbyState>>,
     cache: Res<VetoThumbCache>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut wheel: Option<ResMut<Events<MouseWheel>>>,
+    mut wheel: Option<ResMut<Messages<MouseWheel>>>,
     mut thumbs: Query<(&VetoThumb, &mut ImageNode, &mut Node, &ComputedNode), (Without<VetoMark>, Without<VetoCross>)>,
     mut marks: Query<(&VetoMark, &mut Node), (Without<VetoThumb>, Without<VetoScrollThumb>)>,
     mut crosses: Query<&mut ImageNode, With<VetoCross>>,
@@ -445,9 +446,9 @@ pub(crate) fn dress_veto_modal(
     for (VetoMark(i), mut node) in &mut marks {
         set_display(&mut node, is_struck(*i));
     }
-    let Ok((computed, mut scroll, inside)) = grids.get_single_mut() else { return };
+    let Ok((computed, mut scroll, inside)) = grids.single_mut() else { return };
     let k = computed.inverse_scale_factor();
-    let maps = tiles.iter_many(inside).filter(|node| node.display != Display::None).count();
+    let maps = tiles.iter_many(inside).flatten().filter(|node| node.display != Display::None).count();
     let rows = maps.div_ceil(COLUMNS) as f32;
     let (whole, seen) = ((rows * (TILE_H + GAP) - GAP).max(0.0), computed.size().y * k);
     let most = (whole - seen).max(0.0);
@@ -457,11 +458,11 @@ pub(crate) fn dress_veto_modal(
             + (press(KeyCode::PageDown) - press(KeyCode::PageUp)) * (seen - TILE_H * 0.5).max(TILE_H)
     });
     // Another size starts at its top.
-    let from = if *looked_at == Some(online.veto_tab) { scroll.offset_y } else { 0.0 };
+    let from = if *looked_at == Some(online.veto_tab) { scroll.y } else { 0.0 };
     *looked_at = Some(online.veto_tab);
     let to = if seen > 0.0 { (from - turned + step).clamp(0.0, most) } else { from };
-    if scroll.offset_y != to {
-        scroll.offset_y = to;
+    if scroll.y != to {
+        scroll.y = to;
     }
     for mut bar in &mut bars {
         set_display(&mut bar, most > 1.0);

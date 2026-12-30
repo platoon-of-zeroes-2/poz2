@@ -18,6 +18,7 @@ use poz2_sim::{PlayerId, RadioBeacon, SimCommand, SimWorld};
 
 use crate::SimResource;
 use crate::audio::GameSfx;
+use crate::ui_button::{Button, Interaction};
 use crate::input::PlayerControlState;
 
 /// A left click within this of a beacon's centre (m) selects it.
@@ -282,7 +283,7 @@ fn spawn_beacon_card(commands: &mut Commands) {
                 ..default()
             },
             BackgroundColor(CARD_BG),
-            BorderColor(CARD_GOLD),
+            BorderColor::all(CARD_GOLD),
             GlobalZIndex(5),
             BeaconCardRoot,
             crate::MapScopedEntity,
@@ -291,9 +292,9 @@ fn spawn_beacon_card(commands: &mut Commands) {
             for (tag, size) in [(BeaconCardText::Title, 15.0), (BeaconCardText::Status, 12.0)] {
                 card.spawn((
                     Text::new(""),
-                    TextFont { font_size: size, ..default() },
+                    TextFont { font_size: FontSize::Px(size), ..default() },
                     TextColor(CARD_GOLD),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     tag,
                 ));
             }
@@ -306,15 +307,15 @@ fn spawn_beacon_card(commands: &mut Commands) {
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)),
-                BorderColor(CARD_GOLD),
-                PickingBehavior::IGNORE,
+                BorderColor::all(CARD_GOLD),
+                Pickable::IGNORE,
                 BeaconScuttleBarFrame,
             ))
             .with_children(|bar| {
                 bar.spawn((
                     Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
                     BackgroundColor(CARD_RED),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     BeaconScuttleBarFill,
                 ));
             });
@@ -329,7 +330,7 @@ fn spawn_beacon_card(commands: &mut Commands) {
                         ..default()
                     },
                     BackgroundColor(CARD_BG),
-                    BorderColor(CARD_GOLD),
+                    BorderColor::all(CARD_GOLD),
                     button,
                 ))
                 .with_children(|b| {
@@ -338,9 +339,9 @@ fn spawn_beacon_card(commands: &mut Commands) {
                             BeaconCardButton::Scuttle => SCUTTLE_BEACON_LABEL,
                             BeaconCardButton::CancelScuttle => CANCEL_SCUTTLE_LABEL,
                         }),
-                        TextFont { font_size: 13.0, ..default() },
+                        TextFont { font_size: FontSize::Px(13.0), ..default() },
                         TextColor(CARD_GOLD),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 });
             }
@@ -353,7 +354,7 @@ pub fn handle_beacon_card(
     mut commands: Commands,
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     mut last_refusal: Local<Option<u64>>,
     mut roots: Query<&mut Node, (With<BeaconCardRoot>, Without<BeaconCardButton>, Without<BeaconScuttleBarFrame>, Without<BeaconScuttleBarFill>)>,
     mut buttons: Query<(Ref<Interaction>, &BeaconCardButton, &mut Node), (Without<BeaconCardRoot>, Without<BeaconScuttleBarFrame>, Without<BeaconScuttleBarFill>)>,
@@ -423,7 +424,7 @@ pub fn handle_beacon_card(
     }
     crate::input::claim_ui_pointer(&mut ctrl, hovered);
     if let Some(cmd) = send {
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
         ctrl.human_playing_team0 = true;
         sim.issue_player_commands(&[cmd]);
     }

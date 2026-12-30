@@ -9,6 +9,7 @@
 use bevy::prelude::*;
 
 use crate::audio::GameSfx;
+use crate::ui_button::{Button, Interaction};
 use crate::player_cards::PlayerNameLink;
 
 /// The lowest [`GlobalZIndex`] of a menu or window.
@@ -23,10 +24,10 @@ type Pressable = Or<(With<Button>, With<PlayerNameLink>)>;
 
 pub(crate) fn click_buttons(
     pressed: Query<(Entity, &Interaction), (Changed<Interaction>, Pressable)>,
-    parents: Query<&Parent>,
+    parents: Query<&ChildOf>,
     layers: Query<&GlobalZIndex>,
     marked: Query<(), With<ClicksLikeAWindow>>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
 ) {
     let on_a_window = |button: Entity| {
         let way_up = || std::iter::once(button).chain(parents.iter_ancestors(button));
@@ -34,24 +35,25 @@ pub(crate) fn click_buttons(
         layer.is_some_and(|z| z.0 >= WINDOW_Z) || way_up().any(|e| marked.contains(e))
     };
     if pressed.iter().any(|(button, i)| *i == Interaction::Pressed && on_a_window(button)) {
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::ui_button::{Button, Interaction};
     use super::*;
 
     fn clicks(app: &mut App) -> usize {
         app.update();
-        app.world_mut().resource_mut::<Events<GameSfx>>().drain().filter(|e| matches!(e, GameSfx::UiClick)).count()
+        app.world_mut().resource_mut::<Messages<GameSfx>>().drain().filter(|e| matches!(e, GameSfx::UiClick)).count()
     }
 
     #[test]
     fn every_button_of_a_window_clicks_once_a_press() {
         let mut app = App::new();
-        app.add_event::<GameSfx>().add_systems(Update, click_buttons);
-        let mut under = |z: Option<i32>, what: &mut dyn FnMut(&mut ChildBuilder) -> Entity| {
+        app.add_message::<GameSfx>().add_systems(Update, click_buttons);
+        let mut under = |z: Option<i32>, what: &mut dyn FnMut(&mut ChildSpawnerCommands) -> Entity| {
             let mut found = Entity::PLACEHOLDER;
             let mut root = app.world_mut().spawn(Node::default());
             if let Some(z) = z {
@@ -90,11 +92,11 @@ mod tests {
     fn the_windows_are_above_the_hud() {
         assert!(crate::player_cards::CARD_Z >= WINDOW_Z);
         let mut app = crate::ui_chrome_tests::lobby_app(1920.0, 1080.0);
-        app.add_event::<GameSfx>().add_systems(PostUpdate, click_buttons);
+        app.add_message::<GameSfx>().add_systems(PostUpdate, click_buttons);
         let start = crate::ui_chrome_tests::with::<crate::lobby::LobbyButton>(&mut app)[0];
-        app.world_mut().resource_mut::<Events<GameSfx>>().clear();
+        app.world_mut().resource_mut::<Messages<GameSfx>>().clear();
         app.world_mut().entity_mut(start).insert(Interaction::Pressed);
         app.world_mut().run_schedule(PostUpdate);
-        assert_eq!(app.world().resource::<Events<GameSfx>>().len(), 1);
+        assert_eq!(app.world().resource::<Messages<GameSfx>>().len(), 1);
     }
 }

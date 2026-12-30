@@ -293,7 +293,7 @@ impl Shared<'_> {
             let bounds = PropBounds { min, max, walled, shell: Some(HouseShell::new(art.tris.clone())), ..full };
             let on_deck = crate::stands_on_deck(b, &bounds);
             r.decks += usize::from(on_deck);
-            let m = bounds.transform.compute_matrix();
+            let m = bounds.transform.to_matrix();
             let tris: Vec<[Vec3; 3]> = art.tris.iter().map(|t| t.map(|p| m.transform_point3(p))).collect();
             let mut open = b.clone();
             open.breached_faces = 0b1111;

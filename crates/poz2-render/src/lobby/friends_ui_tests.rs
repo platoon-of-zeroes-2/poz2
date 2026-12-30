@@ -8,6 +8,7 @@ use poz2_net::{MatchmakerConfig, MatchmakerServer, PartyMember, PartyView, Playe
 use super::*;
 use crate::lobby::online::{M78Button, apply_mm_message, apply_online_button, poll_automatch};
 use crate::party_and_ladder::tests::{SIZES, check_layout, settle};
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{plate_of, rect_of, ui_app, with};
 
 pub(crate) const LONG: &str = "Oberstleutnant Wolfgang Longname";

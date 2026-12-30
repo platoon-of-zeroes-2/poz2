@@ -62,11 +62,10 @@ impl HudStylePlugin {
 
 impl Plugin for HudStylePlugin {
     fn build(&self, app: &mut App) {
-        let font = self.bold.clone().and_then(|bytes| Font::try_from_bytes(bytes).ok());
-        if let Some(font) = font
+        if let Some(bytes) = self.bold.clone()
             && let Some(mut fonts) = app.world_mut().get_resource_mut::<Assets<Font>>()
         {
-            let handle = fonts.add(font);
+            let handle = fonts.add(Font::from_bytes(bytes));
             app.insert_resource(BoldUiFont(handle));
         }
         app.add_systems(Update, (bevel_hud_panels, embolden_hud_titles));
@@ -113,7 +112,7 @@ pub fn bevel_hud_panels(
                     bevel_node(edge),
                     BackgroundColor(bevel_color(edge)),
                     FocusPolicy::Pass,
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ));
             }
         });
@@ -124,7 +123,7 @@ pub fn bevel_hud_panels(
 pub fn embolden_hud_titles(bold: Option<Res<BoldUiFont>>, mut title_q: Query<&mut TextFont, Added<HudTitle>>) {
     let Some(bold) = bold else { return };
     for mut font in &mut title_q {
-        font.font = bold.0.clone();
+        font.font = bold.0.clone().into();
     }
 }
 
@@ -159,7 +158,7 @@ mod tests {
             assert_eq!(lit, matches!(edge, BevelEdge::Top | BevelEdge::Left), "{edge:?}");
         }
         // No bold font: the title keeps the regular one and still draws.
-        assert_eq!(app.world().get::<TextFont>(title).unwrap().font, Handle::default());
+        assert_eq!(app.world().get::<TextFont>(title).unwrap().font, FontSource::default());
     }
 
     /// The live install ships the bold cut with every glyph the HUD uses.
@@ -172,7 +171,8 @@ mod tests {
         let title = app.world_mut().spawn((Text::new("T"), HudTitle)).id();
         app.update();
         let font = app.world().get::<TextFont>(title).unwrap().font.clone();
-        assert_ne!(font, Handle::default());
+        assert_ne!(font, FontSource::default());
+        let FontSource::Handle(font) = font else { panic!("{font:?}") };
         assert!(app.world().resource::<Assets<Font>>().get(&font).is_some());
     }
 }

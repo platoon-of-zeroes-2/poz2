@@ -272,9 +272,9 @@ const MUNITIONS_ICON: &str = "ResourceDisplay_Resource_Munitions_56x56";
 
 /// What stands on a badge over a weapon rack: the weapon's white silhouette, its price and the
 /// munitions symbol. An install without the pictures reads the weapon's short name instead.
-pub(crate) fn spawn_rack_sign(badge: &mut ChildBuilder, icons: Option<&UiIconBank>, silhouette: &str, munitions: f32) {
-    let quiet = || (bevy::ui::FocusPolicy::Pass, PickingBehavior::IGNORE);
-    let text = |s: String, size: f32, color| (Text::new(s), TextFont { font_size: size, ..default() }, TextColor(color));
+pub(crate) fn spawn_rack_sign(badge: &mut ChildSpawnerCommands, icons: Option<&UiIconBank>, silhouette: &str, munitions: f32) {
+    let quiet = || (bevy::ui::FocusPolicy::Pass, Pickable::IGNORE);
+    let text = |s: String, size: f32, color| (Text::new(s), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color));
     let picture = |w: f32, h: f32| Node { width: Val::Px(w), height: Val::Px(h), flex_shrink: 0.0, ..default() };
     match icons.and_then(|bank| crate::banner_weapon_icon(bank, silhouette)) {
         // The silhouettes are 48 x 16 pictures: drawn one to one they stay sharp.
@@ -302,13 +302,13 @@ pub(crate) fn rack_badge_box() -> impl Bundle {
             border: UiRect::all(Val::Px(1.0)),
             column_gap: Val::Px(4.0),
             align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(Val::Px(2.0)),
             ..default()
         },
         BackgroundColor(Color::srgba(0.06, 0.07, 0.09, 0.84)),
-        BorderColor(MUNITIONS_GOLD.with_alpha(0.55)),
-        BorderRadius::all(Val::Px(2.0)),
+        BorderColor::all(MUNITIONS_GOLD.with_alpha(0.55)),
         bevy::ui::FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     )
 }
 
@@ -353,12 +353,12 @@ pub(crate) fn sync_usf_rack_badges(
     let mut drawn = false;
     for (entity, column, mut node, mut vis) in &mut columns {
         let Some(rack) = rack.as_ref().filter(|r| r.guns == column.guns && !drawn) else {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
             continue;
         };
         drawn = true;
         let head = Vec3::new(rack.x, sim.world.surface_at(rack.x, rack.z) + BADGE_LIFT_M, rack.z);
-        let foot = cameras.get_single().ok().and_then(|(camera, tf)| camera.world_to_viewport(tf, head).ok());
+        let foot = cameras.single().ok().and_then(|(camera, tf)| camera.world_to_viewport(tf, head).ok());
         let Some(foot) = foot else {
             vis.set_if_neq(Visibility::Hidden);
             continue;
@@ -387,7 +387,7 @@ pub(crate) fn sync_usf_rack_badges(
 }
 
 fn spawn_badges(commands: &mut Commands, icons: Option<&UiIconBank>, guns: Vec<RackGun>) {
-    let quiet = || (bevy::ui::FocusPolicy::Pass, PickingBehavior::IGNORE);
+    let quiet = || (bevy::ui::FocusPolicy::Pass, Pickable::IGNORE);
     let column = Node {
         position_type: PositionType::Absolute,
         left: Val::Px(-400.0),

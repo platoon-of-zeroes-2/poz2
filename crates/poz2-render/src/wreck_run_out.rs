@@ -76,7 +76,7 @@ pub(crate) fn remember_hulls(
         note(hull.squad_id, at.compute_transform(), Quat::IDENTITY);
     }
     for (turret, own, at) in &turrets {
-        let hull = at.compute_matrix() * own.compute_matrix().inverse();
+        let hull = at.to_matrix() * own.to_matrix().inverse();
         note(turret.squad_id, Transform::from_matrix(hull), own.rotation);
     }
     last.0.retain(|_, h| h.gone_secs < KEEP_SECS);

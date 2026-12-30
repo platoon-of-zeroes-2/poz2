@@ -6,7 +6,8 @@ use crate::gui::CommanderPreviewText;
 use crate::lobby::loadout_drag::tests::{WINDOWS, click_at, mouse, picker, place, point, settle, state};
 use crate::lobby::online::{M78Button, OnlineState, handle_online_buttons};
 use crate::lobby::session_room::{SessionRoom, publish_session_loadout};
-use crate::ui_chrome_tests::{cut_texts, describe, flat_boxes, overlap, rect_of, with};
+use crate::ui_button::Interaction;
+use crate::ui_chrome_tests::{cut_texts, describe, flat_boxes, overlap, rect_of, text_size, with};
 
 fn screen(app: &App, w: f32, h: f32) -> Rect {
     Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / app.world().resource::<UiScale>().0)
@@ -29,7 +30,7 @@ fn frame_of(app: &mut App) -> (Entity, Entity) {
 fn text_box(app: &mut App, role: LobbyTextRole) -> (Rect, Vec2, String) {
     let found = with::<LobbyTextRole>(app).into_iter().find(|e| *app.world().get::<LobbyTextRole>(*e).unwrap() == role);
     let e = found.unwrap();
-    let laid = app.world().get::<bevy::text::TextLayoutInfo>(e).unwrap().size;
+    let laid = text_size(app.world().get::<bevy::text::TextLayoutInfo>(e).unwrap());
     (rect_of(app.world(), e).unwrap(), laid, app.world().get::<Text>(e).unwrap().0.clone())
 }
 
@@ -68,7 +69,7 @@ fn the_window_has_even_margins_and_covers_the_menu() {
                 .filter(|e| {
                     let mut up = Some(*e);
                     while let Some(at) = up.filter(|at| *at != frame) {
-                        up = app.world().get::<Parent>(at).map(|p| p.get());
+                        up = app.world().get::<ChildOf>(at).map(|p| p.parent());
                     }
                     up.is_some()
                 })
@@ -119,7 +120,7 @@ fn a_slot_holds_every_name_in_full() {
                     let art = with::<LoadoutArt>(&mut app).into_iter().find(|e| {
                         matches!(app.world().get::<LoadoutArt>(*e), Some(LoadoutArt::Slot(n)) if *n == which)
                     });
-                    let bezel = rect_of(app.world(), app.world().get::<Parent>(art.unwrap()).unwrap().get()).unwrap();
+                    let bezel = rect_of(app.world(), app.world().get::<ChildOf>(art.unwrap()).unwrap().parent()).unwrap();
                     assert!(within(tile, bezel) && !overlap(bezel, rect), "{what}: picture {bezel:?}");
                 }
             }
@@ -134,7 +135,7 @@ fn rail_is_up(app: &mut App) -> bool {
 
 fn offset(app: &mut App) -> f32 {
     let list = with::<LoadoutPickerScroll>(app)[0];
-    app.world().get::<ScrollPosition>(list).unwrap().offset_y
+    app.world().get::<ScrollPosition>(list).unwrap().y
 }
 
 fn list_rect(app: &mut App) -> Rect {
@@ -181,7 +182,7 @@ fn the_rail_is_there_only_when_cards_are_left_over() {
 }
 
 fn wheel(app: &mut App, lines: f32) {
-    app.world_mut().send_event(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: lines, window: Entity::PLACEHOLDER });
+    app.world_mut().write_message(MouseWheel { phase: bevy::input::touch::TouchPhase::Moved, unit: MouseScrollUnit::Line, x: 0.0, y: lines, window: Entity::PLACEHOLDER });
 }
 
 /// The list glides after the wheel, stops at its last card and at its first, and starts at the top

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::observer_hud::tests::press as tap;
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{lobby_app, rect_of, ui_app, with};
 
 /// Every resource a window lives in, on the bare main menu.
@@ -42,13 +43,13 @@ fn escape(app: &mut App) {
     tap(app, &[KeyCode::Escape]);
 }
 
-fn res<T: Resource>(app: &mut App) -> Mut<'_, T> {
+fn res<T: Resource<Mutability = bevy::ecs::component::Mutable>>(app: &mut App) -> Mut<'_, T> {
     app.world_mut().resource_mut::<T>()
 }
 
 fn top(app: &mut App) -> Option<EscapeLayer> {
     let mut state = bevy::ecs::system::SystemState::<Windows>::new(app.world_mut());
-    state.get_mut(app.world_mut()).top()
+    state.get_mut(app.world_mut()).unwrap().top()
 }
 
 /// Open the window of `layer`.
@@ -149,7 +150,7 @@ fn the_war_room_is_left_last() {
         assert_eq!(top(&mut app), want);
         assert!(res::<MainMenu>(&mut app).shown && res::<LobbyState>(&mut app).open);
     }
-    assert_eq!(app.world().resource::<Events<AppExit>>().len(), 0, "the menu's last Escape does not quit");
+    assert_eq!(app.world().resource::<Messages<AppExit>>().len(), 0, "the menu's last Escape does not quit");
 }
 
 /// The maps to veto are put away before the War Room, and nothing leaves them open behind it.
@@ -183,7 +184,7 @@ fn the_maps_to_veto_close_before_the_war_room() {
 
 fn go_home_now(app: &mut App) {
     let mut state = bevy::ecs::system::SystemState::<Windows>::new(app.world_mut());
-    state.get_mut(app.world_mut()).home();
+    state.get_mut(app.world_mut()).unwrap().home();
 }
 
 /// The lobby goes back to the main menu, as its button does, and what is hosted stays up.
@@ -243,7 +244,7 @@ fn in_a_match_the_pause_menu_gets_what_is_left() {
 fn put_pointer(app: &mut App, at: Option<Vec2>) {
     let scale = app.world().resource::<UiScale>().0;
     let mut windows = app.world_mut().query_filtered::<&mut Window, With<PrimaryWindow>>();
-    windows.single_mut(app.world_mut()).set_cursor_position(at.map(|at| at * scale));
+    windows.single_mut(app.world_mut()).unwrap().set_cursor_position(at.map(|at| at * scale));
 }
 
 /// The whole menu over the lobby with its sheets, laid out.
@@ -252,7 +253,7 @@ fn laid_out(w: f32, h: f32) -> App {
     app.init_resource::<crate::lobby::rejoin::RejoinState>()
         .insert_resource(crate::menu_themes::MenuThemes::new(5))
         .insert_resource(GameOptions::default())
-        .add_event::<AppExit>()
+        .add_message::<AppExit>()
         .add_systems(Startup, crate::main_menu::spawn_main_menu)
         .add_systems(
             Update,
@@ -281,7 +282,7 @@ fn click_at(app: &mut App, at: Vec2) {
     put_pointer(app, Some(at));
     app.update();
     for state in [bevy::input::ButtonState::Pressed, bevy::input::ButtonState::Released] {
-        app.world_mut().send_event(bevy::input::mouse::MouseButtonInput {
+        app.world_mut().write_message(bevy::input::mouse::MouseButtonInput {
             button: MouseButton::Left,
             state,
             window: Entity::PLACEHOLDER,
@@ -366,7 +367,7 @@ fn the_rail_does_not_close_options_over_unsaved_changes() {
     let mut app = laid_out(1920.0, 1080.0);
     app.init_resource::<PlayerControlState>()
         .init_resource::<crate::accessibility::AccessibilitySettings>()
-        .add_event::<crate::audio::GameSfx>()
+        .add_message::<crate::audio::GameSfx>()
         .add_systems(Update, crate::gui::handle_options_modal.after(handle_lobby_ui_and_network));
     crate::ui_chrome_tests::spawn_screen(&mut app, |commands, _| {
         crate::gui::spawn_options_modal(commands, &GameOptions::default());

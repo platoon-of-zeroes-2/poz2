@@ -1,3 +1,4 @@
+use crate::ui_button::Interaction;
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -375,8 +376,8 @@ pub fn update_rts_camera(
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut motion_ev: EventReader<MouseMotion>,
-    mut wheel_ev: EventReader<MouseWheel>,
+    mut motion_ev: MessageReader<MouseMotion>,
+    mut wheel_ev: MessageReader<MouseWheel>,
     ctrl: Option<Res<crate::input::PlayerControlState>>,
     chat: Option<Res<crate::chat_ping::ChatState>>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
@@ -388,7 +389,7 @@ pub fn update_rts_camera(
     pause: Option<Res<crate::gui::PauseMenuState>>,
     reset_button: Query<&Interaction, (Changed<Interaction>, With<crate::hud_layout::CameraResetButton>)>,
 ) {
-    let Ok((mut cam, mut transform)) = query.get_single_mut() else {
+    let Ok((mut cam, mut transform)) = query.single_mut() else {
         return;
     };
 
@@ -505,7 +506,7 @@ pub fn update_rts_camera(
     let mut pan = forward * pan_forward + right * pan_right;
 
     // Retail screen-edge scrolling.
-    if let Ok(win) = windows.get_single() {
+    if let Ok(win) = windows.single() {
         let (edge_right, edge_forward) = edge_pan(win, ctrl.as_deref(), &mouse_buttons);
         pan += right * edge_right + forward * edge_forward;
     }

@@ -5,6 +5,7 @@ use super::commander_card::*;
 use super::loading_screen::*;
 use super::team_sides::*;
 use super::*;
+use crate::ui_button::{Button, Interaction};
 use crate::gui::{
     CommanderCardHost, CommanderPreviewIcon, CommanderPreviewPortrait, CommanderPreviewText, commander_preview_of,
 };
@@ -403,7 +404,7 @@ fn bug298_the_strip_is_cropped_not_squeezed() {
     let mut state = lobby(2);
     launch_local_or_host(&mut state);
     let mut bank = UiIconBank::default();
-    bank.handles.insert("COH2StylesMisc_Loading_Bullet_Strip_860x56".into(), Handle::weak_from_u128(298));
+    bank.handles.insert("COH2StylesMisc_Loading_Bullet_Strip_860x56".into(), crate::handle_from_u128(298));
     let mut app = App::new();
     run(&mut app, |c| spawn_loading_overlay(c, &state, &bank));
     app.insert_resource(state).add_systems(Update, sync_loading_screen);
@@ -411,7 +412,7 @@ fn bug298_the_strip_is_cropped_not_squeezed() {
         app.world_mut().resource_mut::<LobbyState>().loading_progress = Some(("x".into(), progress));
         app.update();
         let world = app.world_mut();
-        let (node, image) = world.query_filtered::<(&Node, &ImageNode), With<LoadingBulletStrip>>().single(world);
+        let (node, image) = world.query_filtered::<(&Node, &ImageNode), With<LoadingBulletStrip>>().single(world).unwrap();
         let Val::Percent(pct) = node.width else { panic!("{:?}", node.width) };
         let crop = image.rect.unwrap().width();
         assert!((pct / 100.0 * 860.0 - crop).abs() < 0.01, "{pct}% shows {crop} px");
@@ -428,7 +429,7 @@ fn card_app(state: LobbyState) -> App {
     let mut app = App::new();
     let mut bank = UiIconBank::default();
     for (i, icon) in crate::gui::preload_icon_symbols().into_iter().enumerate() {
-        bank.handles.insert(icon.to_string(), Handle::weak_from_u128(1 + i as u128));
+        bank.handles.insert(icon.to_string(), crate::handle_from_u128(1 + i as u128));
     }
     run(&mut app, spawn_lobby_commander_card);
     app.insert_resource(state).insert_resource(bank).add_systems(Update, sync_lobby_commander_card);
@@ -437,7 +438,7 @@ fn card_app(state: LobbyState) -> App {
 
 fn card_shown(app: &mut App) -> bool {
     let world = app.world_mut();
-    world.query_filtered::<&Node, With<LobbyCommanderCard>>().single(world).display == Display::Flex
+    world.query_filtered::<&Node, With<LobbyCommanderCard>>().single(world).unwrap().display == Display::Flex
 }
 
 fn card_text(app: &mut App, role: CommanderPreviewText) -> String {
@@ -473,7 +474,7 @@ fn bug294_hovering_any_lobby_commander_shows_its_five_abilities() {
             assert_eq!(card_text(&mut app, CommanderPreviewText::Title), commander_preview_of(None, row).name);
             let bank = app.world().resource::<UiIconBank>().handles.clone();
             let world = app.world_mut();
-            let portrait = world.query_filtered::<&ImageNode, With<CommanderPreviewPortrait>>().single(world);
+            let portrait = world.query_filtered::<&ImageNode, With<CommanderPreviewPortrait>>().single(world).unwrap();
             assert_eq!(portrait.image, bank[row.portrait_icon]);
             let pictures: Vec<(usize, Handle<Image>)> =
                 world.query::<(&CommanderPreviewIcon, &ImageNode)>().iter(world).map(|(i, n)| (i.0, n.image.clone())).collect();
@@ -512,9 +513,9 @@ fn bug294_nothing_covers_the_lobby_card() {
     let state = lobby(2);
     run(&mut app, |c| spawn_lobby_overlay(c, &state, &UiIconBank::default()));
     let world = app.world_mut();
-    let card = world.query_filtered::<Entity, With<LobbyCommanderCard>>().single(world);
+    let card = world.query_filtered::<Entity, With<LobbyCommanderCard>>().single(world).unwrap();
     let z = world.get::<GlobalZIndex>(card).unwrap().0;
-    let loading = world.query_filtered::<Entity, With<MapLoadingOverlay>>().single(world);
+    let loading = world.query_filtered::<Entity, With<MapLoadingOverlay>>().single(world).unwrap();
     for (e, other) in world.query::<(Entity, &GlobalZIndex)>().iter(world) {
         // The loading screen and the draft sheet never show together with the picker.
         assert!(e == card || other.0 < z || other.0 == 240, "a sheet at z {} covers the card", other.0);

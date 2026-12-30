@@ -27,6 +27,7 @@ use crate::gui::OptionsModalState;
 use crate::keybinds::KeybindConfig;
 use crate::player_cards::PlayerCardRegistry;
 use crate::player_loadouts_tab::LoadoutsTab;
+use crate::ui_button::Interaction;
 use crate::ui_chrome::NoChrome;
 
 /// Over the Options window (236), under the bar that counts a start down (238).
@@ -75,18 +76,17 @@ pub(crate) fn spawn_search_bar(mut commands: Commands) {
             },
             NoChrome,
             BackgroundColor(GUNMETAL_DEEP),
-            BorderColor(MILITARY_BRASS),
+            BorderColor::all(MILITARY_BRASS),
             FocusPolicy::Block,
             GlobalZIndex(BAR_Z),
         ))
         .with_children(|bar| {
             bar.spawn((
                 SearchPulse,
-                Node { width: Val::Px(12.0), height: Val::Px(12.0), flex_shrink: 0.0, ..default() },
+                Node { width: Val::Px(12.0), height: Val::Px(12.0), flex_shrink: 0.0, border_radius: BorderRadius::MAX, ..default() },
                 NoChrome,
-                BorderRadius::MAX,
                 BackgroundColor(GO_EDGE),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
             bar.spawn(Node {
                 flex_grow: 1.0,
@@ -149,7 +149,7 @@ pub(crate) fn sync_search_bar(
         set_display(&mut node, shown);
         let (fill, border) = button_hover_style(ROW_BG, if shown { BRASS } else { STEEL_EDGE }, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
 }
 

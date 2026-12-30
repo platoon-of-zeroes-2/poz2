@@ -13,11 +13,11 @@
 use std::collections::{BTreeSet, HashMap};
 
 use bevy::prelude::*;
-use bevy::render::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
-use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::render::render_asset::RenderAssetUsages;
-use bevy::render::view::NoFrustumCulling;
-use bevy::transform::TransformSystem;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::transform::TransformSystems;
 use poz2_art::{RgaChannel, RgmBone, RgmModel, RgmSubmesh, RgoAnimator, RgoDefaultStrips, RgoRest, normalize_clip_name};
 use poz2_vfs::Vfs;
 
@@ -33,7 +33,7 @@ impl Plugin for ConstructionPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            go_on.after(structure_looks::keep_up).before(TransformSystem::TransformPropagate),
+            go_on.after(structure_looks::keep_up).before(TransformSystems::Propagate),
         );
     }
 }
@@ -695,7 +695,7 @@ mod tests {
         let clock = its.clock.min(plan.course.stages[stage].secs());
         let pose = plan.course.pose(stage, clock, done);
         for (joint, bone) in its.joints.iter().zip(&plan.joints) {
-            let at = world.get::<Transform>(*joint).unwrap().compute_matrix();
+            let at = world.get::<Transform>(*joint).unwrap().to_matrix();
             let off = (at.w_axis - pose[*bone].w_axis).length();
             assert!(off < 0.02, "{:?} at {done}: bone {bone} is {off} m from its place", its.art);
         }
@@ -737,7 +737,7 @@ mod tests {
                 for (i, post) in POSTS.into_iter().enumerate() {
                     let [(look, at, meshes, sites)] = &drawn(app, post)[..] else { panic!("one {post:?}") };
                     assert!(look.fit == Fit::Rising && *meshes == 0 && sites.len() == 1, "{post:?}: {look:?}, {meshes} meshes");
-                    assert!(at.compute_matrix().abs_diff_eq(lay[i].compute_matrix(), 1e-4), "{post:?}: it stays, and nothing stretches it");
+                    assert!(at.to_matrix().abs_diff_eq(lay[i].to_matrix(), 1e-4), "{post:?}: it stays, and nothing stretches it");
                     stages[i].insert(checked(app, sites[0], done).0);
                 }
             });
@@ -765,7 +765,7 @@ mod tests {
         for (i, post) in POSTS.into_iter().enumerate() {
             let [(look, at, meshes, sites)] = &drawn(&mut app, post)[..] else { panic!("one {post:?}") };
             assert!(*look == Look::default() && *meshes > 0 && sites.is_empty(), "{post:?}: {look:?}, {meshes} meshes");
-            assert!(at.compute_matrix().abs_diff_eq(lay[i].compute_matrix(), 1e-3), "{post:?} stands where its kit lay");
+            assert!(at.to_matrix().abs_diff_eq(lay[i].to_matrix(), 1e-3), "{post:?} stands where its kit lay");
         }
         let world = app.world_mut();
         assert_eq!(world.query::<&Site>().iter(world).count(), 0);
@@ -871,7 +871,7 @@ mod tests {
             let parts: Vec<_> = world.resource::<UnitRenderLibrary>().parts_in(art, look).into_iter().cloned().collect();
             let root = seated::tests::stand(world, &parts, &map, [x, z], 0.6);
             let seen = scene.shoot();
-            scene.app.world_mut().entity_mut(root).despawn_recursive();
+            scene.app.world_mut().entity_mut(root).despawn();
             seen
         };
         let site = |scene: &mut Scene, art: UnitArtKind, module: u32, done: f32| {
@@ -885,7 +885,7 @@ mod tests {
             });
             world.flush();
             let seen = scene.shoot();
-            scene.app.world_mut().entity_mut(root).despawn_recursive();
+            scene.app.world_mut().entity_mut(root).despawn();
             seen
         };
         for (art, module) in POSTS.into_iter().zip(modules) {

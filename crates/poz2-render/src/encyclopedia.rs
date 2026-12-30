@@ -56,6 +56,7 @@ use crate::keybinds::KeybindConfig;
 use crate::lobby::online::OnlineState;
 use crate::lobby::{BRASS, LobbyBackdrop, LobbyState, STEEL_BG, button_hover_style, set_display};
 use crate::main_menu::MainMenu;
+use crate::ui_button::Interaction;
 use crate::ui_theme::{DarkGround, Skin, ThemeRoot, Veil};
 
 use catalog::{Catalog, EntryId};
@@ -707,10 +708,10 @@ fn spawn_book(mut commands: Commands) {
         ))
         .with_children(|screen| {
             // Dark until a wallpaper is there. The menu behind has one too, and its lines on it.
-            screen.spawn((BookRoom, DarkGround, whole(), BackgroundColor(STEEL_BG), PickingBehavior::IGNORE)).with_children(|room| {
+            screen.spawn((BookRoom, DarkGround, whole(), BackgroundColor(STEEL_BG), Pickable::IGNORE)).with_children(|room| {
                 let wall = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
-                room.spawn((LobbyBackdrop, wall, whole(), FocusPolicy::Pass, PickingBehavior::IGNORE));
-                room.spawn((Skin::Scrim, whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, PickingBehavior::IGNORE));
+                room.spawn((LobbyBackdrop, wall, whole(), FocusPolicy::Pass, Pickable::IGNORE));
+                room.spawn((Skin::Scrim, whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, Pickable::IGNORE));
                 Veil::Left.spawn(room, Val::Px(BOOK_VEILS.0));
                 Veil::Top.spawn(room, Val::Px(BOOK_VEILS.1));
             });
@@ -721,7 +722,7 @@ fn spawn_book(mut commands: Commands) {
                     FocusPolicy::Block,
                     Node { overflow: Overflow::clip(), ..column(0.0) },
                     BackgroundColor(Color::NONE),
-                    BorderColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
                 ))
                 .with_children(|body| {
                     let node = Node {
@@ -740,22 +741,22 @@ fn spawn_book(mut commands: Commands) {
 /// Whether the pointer is on the part of a node that is on screen, whatever lies on top of it:
 /// only the topmost button knows of the pointer by its `Interaction`. All in physical pixels, as
 /// the layout has them, so that neither the scale of the interface nor of the screen counts.
-fn pointer_on(pointer: Vec2, node: &ComputedNode, at: &GlobalTransform, clip: Option<&CalculatedClip>) -> bool {
-    let rect = Rect::from_center_size(at.translation().truncate(), node.size());
-    !node.is_empty() && clip.map_or(rect, |clip| rect.intersect(clip.clip)).contains(pointer)
+fn pointer_on(pointer: Vec2, node: &ComputedNode, at: &UiGlobalTransform, clip: Option<&CalculatedClip>) -> bool {
+    let rect = Rect::from_center_size(at.translation, node.size());
+    !node.is_empty() && clip.map_or(rect, |clip| rect.intersect(crate::engine_helpers::clip_box(clip))).contains(pointer)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn press_book_buttons(
     pressed: Query<(&Interaction, AnyOf<(&BookButton, &CardButton)>), Changed<Interaction>>,
-    mut wheel: EventReader<MouseWheel>,
+    mut wheel: MessageReader<MouseWheel>,
     lobby: Option<Res<LobbyState>>,
     online: Option<Res<OnlineState>>,
     menu: Option<Res<MainMenu>>,
     shelf: Res<Shelf>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
-    mut cards: Query<(&ComputedNode, &GlobalTransform, Option<&CalculatedClip>, &mut ScrollPosition), With<DetailCard>>,
+    mut cards: Query<(&ComputedNode, &UiGlobalTransform, Option<&CalculatedClip>, &mut ScrollPosition), With<DetailCard>>,
     mut book: ResMut<Encyclopedia>,
 ) {
     let turned: f32 = wheel.read().map(|e| e.y).sum();
@@ -784,11 +785,11 @@ fn press_book_buttons(
     if turned == 0.0 {
         return;
     }
-    let pointer = windows.get_single().ok().and_then(Window::physical_cursor_position);
+    let pointer = windows.single().ok().and_then(Window::physical_cursor_position);
     let over = pointer.and_then(|at| cards.iter_mut().find(|(node, place, clip, _)| pointer_on(at, node, place, *clip)));
     if let Some((_, _, _, mut card)) = over {
         // The layout stops it at the last line.
-        card.offset_y = (card.offset_y - turned.signum() * CARD_NOTCH).max(0.0);
+        card.y = (card.y - turned.signum() * CARD_NOTCH).max(0.0);
     } else {
         let count = catalog.list(&book.view).len();
         book.scroll_by(-(turned.signum() as i32) * 3, count);
@@ -830,7 +831,7 @@ impl KeysElsewhere<'_> {
 }
 
 fn type_search(
-    mut typed: EventReader<KeyboardInput>,
+    mut typed: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
     elsewhere: KeysElsewhere,
     mut book: ResMut<Encyclopedia>,
@@ -866,7 +867,7 @@ fn paint_search(
             _ => (FIELD_REST.0, BRASS),
         };
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     // It stands still under the letter just typed, and goes on blinking when the hand rests.
     let lit = ours && (time.elapsed_secs() - since.2).rem_euclid(1.0) < 0.6;
@@ -902,7 +903,7 @@ fn show_book(
     mut buttons: Query<(Option<&Look>, &Interaction, &mut BackgroundColor, &mut BorderColor), (Or<(With<BookButton>, With<CardButton>)>, Without<SearchField>)>,
     mut shown: Local<Option<Encyclopedia>>,
 ) {
-    if let Ok(window) = windows.get_single() {
+    if let Ok(window) = windows.single() {
         let height = window.height() / scale.as_ref().map_or(1.0, |scale| scale.0).max(0.01);
         let rows = ((height - ROSTER_REST) / page::LIST_LINE).max(0.0) as usize;
         let room = Some(rows.clamp(FEWEST_ROWS, LIST_ROWS));
@@ -963,7 +964,7 @@ fn show_book(
         let Look(fill, border) = look.copied().unwrap_or(pieces::PLAIN);
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     let Some(catalog) = shelf.0.as_ref().filter(|_| book.open) else {
         *shown = None;
@@ -972,7 +973,7 @@ fn show_book(
     if shown.as_ref().is_some_and(|last| last.same_page(book)) {
         return;
     }
-    let Ok(slate) = slates.get_single() else { return };
+    let Ok(slate) = slates.single() else { return };
     // A click on the calculator leaves the card where it was scrolled to.
     let list = catalog.list(&book.view);
     let entry = book.shown(&list);
@@ -981,12 +982,12 @@ fn show_book(
             && last.shown(&catalog.list(&last.view)) == entry
             && last.pinned.map(|p| p.0) == book.pinned.map(|p| p.0)
     });
-    let offset = cards.iter().next().map_or(0.0, |s| s.offset_y);
+    let offset = cards.iter().next().map_or(0.0, |s| s.y);
     let images = images.as_deref_mut().map(std::cell::RefCell::new);
     let page = page::Page { book, catalog, icons: icons.as_deref(), list: &list, entry, images };
     commands
         .entity(slate)
-        .despawn_descendants()
+        .despawn_children()
         .with_children(|p| page.spawn(p, if same { offset } else { 0.0 }));
     *shown = Some(book.clone());
 }

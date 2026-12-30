@@ -331,7 +331,7 @@ fn cover_mark(tier: CoverTier) -> Option<(&'static str, f32)> {
 }
 
 /// Lay the (hidden) mark over the cover shield `parent`.
-pub(crate) fn spawn_cover_mark(parent: &mut ChildBuilder, squad_id: poz2_sim::SquadId) {
+pub(crate) fn spawn_cover_mark(parent: &mut ChildSpawnerCommands, squad_id: poz2_sim::SquadId) {
     parent
         .spawn((
             CoverMark { squad_id },
@@ -346,18 +346,18 @@ pub(crate) fn spawn_cover_mark(parent: &mut ChildBuilder, squad_id: poz2_sim::Sq
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 display: Display::None,
+                border_radius: BorderRadius::ZERO,
                 ..default()
             },
             BackgroundColor(Color::srgba(0.03, 0.04, 0.05, 0.92)),
-            BorderColor(Color::WHITE),
-            BorderRadius::ZERO,
-            PickingBehavior::IGNORE,
+            BorderColor::all(Color::WHITE),
+            Pickable::IGNORE,
         ))
         .with_child((
             Text::new(""),
-            TextFont { font_size: 10.0, ..default() },
+            TextFont { font_size: FontSize::Px(10.0), ..default() },
             TextColor(Color::WHITE),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
 }
 
@@ -365,10 +365,10 @@ pub(crate) fn spawn_cover_mark(parent: &mut ChildBuilder, squad_id: poz2_sim::Sq
 fn sync_cover_marks(
     settings: Res<AccessibilitySettings>,
     sim: Res<SimResource>,
-    mut marks: Query<(&CoverMark, &mut Node, &mut BorderColor, &mut BorderRadius, &Children)>,
+    mut marks: Query<(&CoverMark, &mut Node, &mut BorderColor, &Children)>,
     mut letters: Query<(&mut Text, &mut TextColor)>,
 ) {
-    for (mark, mut node, mut edge, mut radius, children) in &mut marks {
+    for (mark, mut node, mut edge, children) in &mut marks {
         let shown = sim
             .world
             .squads
@@ -381,8 +381,11 @@ fn sync_cover_marks(
             node.display = display;
         }
         let Some(((letter, corner), tint)) = shown else { continue };
-        edge.set_if_neq(BorderColor(tint));
-        radius.set_if_neq(BorderRadius::all(Val::Px(corner)));
+        edge.set_if_neq(BorderColor::all(tint));
+        let radius = BorderRadius::all(Val::Px(corner));
+        if node.border_radius != radius {
+            node.border_radius = radius;
+        }
         for &child in children {
             let Ok((mut text, mut text_color)) = letters.get_mut(child) else { continue };
             if text.0 != letter {
@@ -484,7 +487,7 @@ fn repaint_cover_discs(
         let Some(want) = materials.get(&disc.0).and_then(|m| recolored_disc(m.base_color, settings.palette)) else {
             continue;
         };
-        if let Some(material) = materials.get_mut(&disc.0) {
+        if let Some(mut material) = materials.get_mut(&disc.0) {
             material.base_color = want;
         }
     }

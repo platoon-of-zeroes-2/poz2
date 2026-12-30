@@ -14,8 +14,9 @@ use std::f32::consts::FRAC_PI_4;
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use bevy::render::primitives::Aabb;
-use bevy::transform::TransformSystem;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
+use bevy::transform::TransformSystems;
 use poz2_art::{MeshPartKind, RgaArchive, RgaChannel, RgaClip, RgmModel, RgmPaletteBone, normalize_clip_name};
 use poz2_sim::ShotEvent;
 use poz2_vfs::Vfs;
@@ -40,7 +41,7 @@ impl Plugin for GunnersPlugin {
                 .chain()
                 .in_set(GunsLaid)
                 .after(structure_looks::keep_up)
-                .before(TransformSystem::TransformPropagate),
+                .before(TransformSystems::Propagate),
         );
     }
 }
@@ -396,7 +397,7 @@ fn man_posts(
         let gun = dressed.machine_gun(Known::of(&sim));
         match (gun, manned) {
             (None, Some(&Manned(gunner))) => {
-                commands.entity(gunner).despawn_recursive();
+                commands.entity(gunner).despawn();
                 commands.entity(root).remove::<Manned>();
             }
             (Some((fires_from, team)), None) => {
@@ -408,13 +409,14 @@ fn man_posts(
                 let pintle = Transform::from_translation(dressed.offset) * pintle;
                 let gunner = commands.spawn((pintle, Visibility::Inherited)).id();
                 let Some(rigged) = anim::stand_on_joints(&mut commands, gunner, post.crew, &lib, None) else {
-                    commands.entity(gunner).despawn_recursive();
+                    commands.entity(gunner).despawn();
                     continue;
                 };
                 // The root of the rig is where the gun hangs.
                 commands.entity(rigged.joints[0]).insert(Transform::IDENTITY);
                 for &part in &rigged.parts {
-                    commands.entity(part).insert(Aabb { center: Vec3::ZERO.into(), half_extents: Vec3::splat(ROOM_M).into() });
+                    let room = Aabb { center: Vec3::ZERO.into(), half_extents: Vec3::splat(ROOM_M).into() };
+                    commands.entity(part).insert((room, NoAutoAabb));
                 }
                 commands.entity(gunner).insert(Gunner {
                     crew: post.crew,
@@ -444,7 +446,7 @@ fn lay_guns(
     sim: Res<SimResource>,
     interp: Option<Res<SimPoseInterpolation>>,
     lib: Option<Res<UnitRenderLibrary>>,
-    mut gunners: Query<(&mut Gunner, &mut Transform, &Parent), Without<SkeletonJoint>>,
+    mut gunners: Query<(&mut Gunner, &mut Transform, &ChildOf), Without<SkeletonJoint>>,
     structures: Query<(&GlobalTransform, Option<&Dressed>)>,
     seen: Query<&ViewVisibility>,
     mut joints: Query<&mut Transform, With<SkeletonJoint>>,
@@ -464,7 +466,7 @@ fn lay_guns(
         if let Some((_, ago)) = &mut gunner.target {
             *ago += secs;
         }
-        let Ok((stands, dressed)) = structures.get(structure.get()) else { continue };
+        let Ok((stands, dressed)) = structures.get(structure.parent()) else { continue };
         // What a gun does in the fog nobody sees.
         let in_sight = dressed.is_none_or(|d| !d.stands_for.is_ghost(Known::of(&sim)));
         if news && in_sight && let Some(shot) = world.last_shots.iter().find(|s| fired(gunner.fires_from, gunner.team, s)) {

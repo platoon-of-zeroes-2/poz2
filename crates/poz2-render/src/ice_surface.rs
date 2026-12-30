@@ -9,8 +9,9 @@ use std::f32::consts::TAU;
 use bevy::asset::RenderAssetUsages;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_resource::{AsBindGroup, Extent3d, Face, ShaderRef, TextureDimension, TextureFormat};
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, Face, TextureDimension, TextureFormat};
+use bevy::shader::ShaderRef;
 use poz2_sim::{IceCellState, SimWorld};
 
 use crate::props::{MipMode, attach_mip_chain, normal_image_rg8, repeating_sampler};
@@ -305,8 +306,8 @@ pub(crate) fn ice_snow_material(images: &mut Assets<Image>) -> StandardMaterial 
 // The sheet's own shader
 // ---------------------------------------------------------------------------------------
 
-const ICE_SHEET_SHADER: Handle<Shader> = Handle::weak_from_u128(0x960A_11D0_0525_4C3E_9B7F_61D2_A4E8_3301);
-const ICE_SHEET_WGSL: &str = include_str!("ice_sheet.wgsl");
+const ICE_SHEET_SHADER: Handle<Shader> = crate::handle_from_u128(0x960A_11D0_0525_4C3E_9B7F_61D2_A4E8_3301);
+const ICE_SHEET_WESL: &str = include_str!("ice_sheet.wesl");
 
 /// The three layers the ice tile is laid in: metres to the tile, and how far it is turned
 /// (radians). One tile laid square every 8 m drew its own grid over a wide river.
@@ -347,7 +348,7 @@ pub(crate) struct IceSheetPlugin;
 impl Plugin for IceSheetPlugin {
     fn build(&self, app: &mut App) {
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-        shaders.insert(ICE_SHEET_SHADER.id(), Shader::from_wgsl(ICE_SHEET_WGSL, "ice_sheet.wgsl"));
+        crate::engine_helpers::add_shader(&mut shaders, &ICE_SHEET_SHADER, ICE_SHEET_WESL, "ice_sheet.wesl");
         app.add_plugins(MaterialPlugin::<IceSheetMaterial>::default()).add_systems(Update, clear_the_ice);
     }
 }
@@ -670,7 +671,7 @@ pub(crate) fn ice_fracture_material() -> StandardMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::render::mesh::VertexAttributeValues;
+    use bevy::mesh::VertexAttributeValues;
     use poz2_sim::SquadRole;
 
     /// Pixels of the tile, as (red, green, blue) shares.
@@ -845,7 +846,7 @@ mod tests {
     fn the_ice_shader_compiles_for_dx12_and_vulkan() {
         use naga::back::{hlsl, spv};
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let src = crate::terrain::m43_tests::preprocess(&format!("{BEVY_STUBS}\n{ICE_SHEET_WGSL}"), &["VERTEX_COLORS"]);
+        let src = crate::terrain::m43_tests::compose(&format!("{ICE_SHEET_WESL}\n{BEVY_STUBS}"), &["VERTEX_COLORS"]);
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         let info = Validator::new(ValidationFlags::all(), Capabilities::default())
             .validate(&module)
@@ -853,7 +854,7 @@ mod tests {
         for model in [hlsl::ShaderModel::V5_1, hlsl::ShaderModel::V6_0] {
             let options = hlsl::Options { shader_model: model, ..Default::default() };
             let mut out = String::new();
-            let reflection = hlsl::Writer::new(&mut out, &options).write(&module, &info, None).expect("HLSL");
+            let reflection = hlsl::Writer::new(&mut out, &options, &hlsl::PipelineOptions::default()).write(&module, &info, None).expect("HLSL");
             assert_eq!(reflection.entry_point_names.len(), 1);
         }
         spv::write_vec(&module, &info, &spv::Options::default(), None).expect("SPIR-V");
@@ -880,7 +881,7 @@ mod tests {
             return;
         };
         let world = stage.app.world_mut();
-        world.insert_resource(AmbientLight { color: Color::WHITE, brightness: 2_500.0 });
+        world.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 2_500.0, ..default() });
         let mut layout = pond(24);
         (layout.origin_x, layout.origin_z) = (-24.0, -24.0);
         let hole = layout.cell_at(1.0, 1.0).unwrap();
@@ -928,7 +929,7 @@ mod tests {
         assert!(at(1.0, 1.0) < mean * 0.85, "open water {} in ice of {mean}", at(1.0, 1.0));
     }
 
-    /// The bevy_pbr 0.15 items `ice_sheet.wgsl` imports.
+    /// The bevy_pbr items `ice_sheet.wesl` imports.
     const BEVY_STUBS: &str = r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -959,12 +960,12 @@ struct View {
     mip_bias: f32,
 }
 @group(0) @binding(0) var<uniform> view: View;
-@group(2) @binding(1) var base_color_texture: texture_2d<f32>;
-@group(2) @binding(2) var base_color_sampler: sampler;
-@group(2) @binding(5) var metallic_roughness_texture: texture_2d<f32>;
-@group(2) @binding(6) var metallic_roughness_sampler: sampler;
-@group(2) @binding(9) var normal_map_texture: texture_2d<f32>;
-@group(2) @binding(10) var normal_map_sampler: sampler;
+@group(3) @binding(1) var base_color_texture: texture_2d<f32>;
+@group(3) @binding(2) var base_color_sampler: sampler;
+@group(3) @binding(5) var metallic_roughness_texture: texture_2d<f32>;
+@group(3) @binding(6) var metallic_roughness_sampler: sampler;
+@group(3) @binding(9) var normal_map_texture: texture_2d<f32>;
+@group(3) @binding(10) var normal_map_sampler: sampler;
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
     var p: PbrInput;
     p.world_position = in.world_position;
@@ -1097,7 +1098,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
     /// The lowest any man of the squad is drawn at.
     fn lowest_man(stage: &mut crate::soldier_film_tests::Stage) -> f32 {
         let world = &mut stage.world;
-        let root = world.query::<(&crate::SquadVisual, &Transform)>().single(world).1.translation.y;
+        let root = world.query::<(&crate::SquadVisual, &Transform)>().single(world).unwrap().1.translation.y;
         world
             .query::<(&crate::SquadMemberVisual, &Transform)>()
             .iter(world)

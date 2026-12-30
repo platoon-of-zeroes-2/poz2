@@ -3,6 +3,7 @@
 use super::*;
 use crate::lobby::{LobbyButton, NetMode, handle_lobby_ui_and_network};
 use crate::ui_chrome_tests::{lobby_app, shown, with};
+use crate::ui_button::Interaction;
 use crate::{SimResource, VfsResource};
 
 /// A game folder without a single archive: every map in it is missing.
@@ -52,17 +53,17 @@ fn launch(
 }
 
 fn look(world: &mut World) {
-    let screen = world.query_filtered::<(Entity, &Node), With<MapLoadingOverlay>>().single(world);
+    let screen = world.query_filtered::<(Entity, &Node), With<MapLoadingOverlay>>().single(world).unwrap();
     let up = screen.1.display != Display::None;
     let top = screen.0;
     let mut texts = world.query::<(Entity, &Text)>();
     let words: Vec<String> = texts
         .iter(world)
-        .filter(|(e, _)| world.get::<Parent>(*e).is_some())
+        .filter(|(e, _)| world.get::<ChildOf>(*e).is_some())
         .filter(|(e, _)| {
             let mut at = *e;
-            while let Some(p) = world.get::<Parent>(at) {
-                at = p.get();
+            while let Some(p) = world.get::<ChildOf>(at) {
+                at = p.parent();
             }
             at == top && shown(world, *e)
         })

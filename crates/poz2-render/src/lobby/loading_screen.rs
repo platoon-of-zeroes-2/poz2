@@ -257,7 +257,7 @@ pub(super) fn loading_lines(state: &LobbyState, slot: &LobbySlot) -> (String, St
 }
 
 /// A retail sprite stretched over its parent, or nothing when the install lacks it.
-fn spawn_skin(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, symbol: &str) -> bool {
+fn spawn_skin(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, symbol: &str) -> bool {
     let Some(image) = icons.get(symbol) else { return false };
     // The seat plate, the tip note and the bullet trough are framed pictures in boxes of
     // another aspect: their frames stay in proportion.
@@ -332,7 +332,7 @@ pub(super) fn spawn_loading_overlay(commands: &mut Commands, state: &LobbyState,
 
 /// The chat box, left of the footer. On a canvas too narrow for both it covers the end of the
 /// tip.
-fn spawn_chat_box(root: &mut ChildBuilder<'_>) {
+fn spawn_chat_box(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LoadingChatPart::Box,
         Node {
@@ -351,14 +351,14 @@ fn spawn_chat_box(root: &mut ChildBuilder<'_>) {
         },
         NoChrome,
         BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.62)),
-        BorderColor(STEEL_EDGE.with_alpha(0.45)),
-        PickingBehavior::IGNORE,
+        BorderColor::all(STEEL_EDGE.with_alpha(0.45)),
+        Pickable::IGNORE,
     ))
     .with_children(|chat| {
         let line = |part, size: f32, color| {
             // A word longer than the box breaks inside it.
-            let wrap = TextLayout::new_with_linebreak(bevy::text::LineBreak::WordOrCharacter);
-            (part, Text::new(""), TextFont { font_size: size, ..default() }, TextColor(color), wrap, PickingBehavior::IGNORE)
+            let wrap = TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter);
+            (part, Text::new(""), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color), wrap, Pickable::IGNORE)
         };
         chat.spawn(Node {
             height: Val::Px(CHAT_LOG_H),
@@ -376,7 +376,7 @@ fn spawn_chat_box(root: &mut ChildBuilder<'_>) {
 }
 
 /// The paper banner with the map's name over its rules.
-fn spawn_title(page: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_title(page: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     page.spawn((
         Node {
             width: Val::Px(632.0),
@@ -395,7 +395,7 @@ fn spawn_title(page: &mut ChildBuilder<'_>, icons: &UiIconBank) {
     });
 }
 
-fn spawn_team(body: &mut ChildBuilder<'_>, team: u8, icons: &UiIconBank) {
+fn spawn_team(body: &mut ChildSpawnerCommands<'_>, team: u8, icons: &UiIconBank) {
     body.spawn(Node {
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
@@ -418,13 +418,13 @@ fn spawn_team(body: &mut ChildBuilder<'_>, team: u8, icons: &UiIconBank) {
             },
             Chrome::Plate(Plate::Banner),
             BackgroundColor(TeamSide::Mixed.color()),
-            BorderColor(MILITARY_BRASS),
+            BorderColor::all(MILITARY_BRASS),
         ))
         .with_children(|bar| {
             bar.spawn((
                 LoadingTeamTitle(team),
                 Text::new(""),
-                TextFont { font_size: 17.0, ..default() },
+                TextFont { font_size: FontSize::Px(17.0), ..default() },
                 TextColor(PAPER),
                 HudTitle,
             ));
@@ -435,10 +435,10 @@ fn spawn_team(body: &mut ChildBuilder<'_>, team: u8, icons: &UiIconBank) {
     });
 }
 
-fn spawn_seat(col: &mut ChildBuilder<'_>, seat: LoadingSeat, icons: &UiIconBank) {
+fn spawn_seat(col: &mut ChildSpawnerCommands<'_>, seat: LoadingSeat, icons: &UiIconBank) {
     let skinned = icons.get(SEAT_PLATE).is_some();
     let line = |part, size: f32, color| {
-        (seat, part, Text::new(""), TextFont { font_size: size, ..default() }, TextColor(color))
+        (seat, part, Text::new(""), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color))
     };
     col.spawn((
         seat,
@@ -498,7 +498,7 @@ fn spawn_seat(col: &mut ChildBuilder<'_>, seat: LoadingSeat, icons: &UiIconBank)
     });
 }
 
-fn spawn_map(body: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_map(body: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     body.spawn(Node {
         flex_shrink: 0.0,
         align_items: AlignItems::Center,
@@ -529,14 +529,14 @@ fn spawn_map(body: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                     ..default()
                 },
                 BackgroundColor(PANEL_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ))
             .with_children(|rules| {
                 rules.spawn((
                     Text::new(""),
-                    TextFont { font_size: 13.0, ..default() },
+                    TextFont { font_size: FontSize::Px(13.0), ..default() },
                     TextColor(PAPER),
-                    TextLayout::new_with_justify(JustifyText::Center),
+                    TextLayout::justify(Justify::Center),
                     M41LobbyText::RulesSummary,
                 ));
             });
@@ -545,7 +545,7 @@ fn spawn_map(body: &mut ChildBuilder<'_>, icons: &UiIconBank) {
 }
 
 /// The tip on its paper strip over the cartridge bar.
-fn spawn_footer(page: &mut ChildBuilder<'_>, icons: &UiIconBank) {
+fn spawn_footer(page: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     page.spawn(Node {
         width: Val::Percent(100.0),
         max_width: Val::Px(BULLET_TROUGH_W),
@@ -567,7 +567,7 @@ fn spawn_footer(page: &mut ChildBuilder<'_>, icons: &UiIconBank) {
             ))
             .with_children(|tip| {
                 spawn_skin(tip, icons, TIP_FRAME);
-                tip.spawn((LoadingTip, Text::new(TIPS[0]), TextFont { font_size: 16.0, ..default() }, TextColor(INK)));
+                tip.spawn((LoadingTip, Text::new(TIPS[0]), TextFont { font_size: FontSize::Px(16.0), ..default() }, TextColor(INK)));
             });
         footer
             .spawn((
@@ -606,7 +606,7 @@ fn spawn_footer(page: &mut ChildBuilder<'_>, icons: &UiIconBank) {
 }
 
 /// Without the install's art: the same belt from plain brass rectangles.
-fn spawn_drawn_rounds(trough: &mut ChildBuilder<'_>) {
+fn spawn_drawn_rounds(trough: &mut ChildSpawnerCommands<'_>) {
     for index in 0..BULLET_ROUNDS as u8 {
         trough.spawn((
             BrassCartridge { index },
@@ -615,11 +615,11 @@ fn spawn_drawn_rounds(trough: &mut ChildBuilder<'_>) {
                 height: Val::Px(34.0),
                 margin: UiRect::right(Val::Px(2.0)),
                 border: UiRect::top(Val::Px(9.0)),
+                border_radius: BorderRadius::top(Val::Px(3.0)),
                 ..default()
             },
-            BorderRadius::top(Val::Px(3.0)),
             BackgroundColor(CARTRIDGE_OFF),
-            BorderColor(Color::srgb(0.45, 0.32, 0.14)),
+            BorderColor::all(Color::srgb(0.45, 0.32, 0.14)),
         ));
     }
 }

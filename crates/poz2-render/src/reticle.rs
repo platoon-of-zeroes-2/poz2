@@ -22,10 +22,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::TAU;
 
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::render::view::NoFrustumCulling;
+use bevy::camera::visibility::NoFrustumCulling;
 
 use crate::air_aim::{self, Border, DASH_GAP_M, DASH_M, DASH_WIDTH_M};
 
@@ -669,8 +669,8 @@ pub(crate) fn setup_reticle_assets(
                 Visibility::Hidden,
                 // The mesh moves with the cursor; its first bounds would cull it.
                 NoFrustumCulling,
-                bevy::pbr::NotShadowCaster,
-                bevy::pbr::NotShadowReceiver,
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
             ))
             .id();
         slots.insert(sprite, (entity, mesh));
@@ -721,7 +721,7 @@ pub(crate) fn flush_reticle_canvas(
             vis.set_if_neq(if batch.is_some() { Visibility::Visible } else { Visibility::Hidden });
         }
         if let Some(batch) = batch {
-            meshes.insert(mesh.id(), batch_mesh(batch));
+            crate::engine_helpers::put(&mut meshes, mesh, batch_mesh(batch));
         }
     }
 }

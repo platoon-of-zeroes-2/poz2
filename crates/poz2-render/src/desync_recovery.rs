@@ -29,6 +29,7 @@ use crate::lobby::rejoin::RejoinState;
 use crate::lobby::widgets::{button, text};
 use crate::lobby::{LobbyState, NetMode, ReplayPlaybackState};
 use crate::ui_chrome::{Chrome, Plate};
+use crate::ui_button::Interaction;
 use crate::{CorpseTracker, PauseMenuState, SimPoseInterpolation, SimResource, net_status};
 
 /// Over the Esc menu (215) and the Options window (236): nothing else matters until it is gone.
@@ -521,7 +522,7 @@ pub(crate) fn clear_the_old_world(
     }
     sync.world_replaced = false;
     for entity in &stale {
-        commands.entity(entity).despawn_recursive();
+        commands.entity(entity).despawn();
     }
     corpses.prev_squads.clear();
     corpses.spawned_corpses.clear();
@@ -590,7 +591,7 @@ pub(crate) fn spawn_sync_window(mut commands: Commands) {
                 },
                 Chrome::Plate(Plate::Dialog),
                 BackgroundColor(Color::srgba(0.07, 0.05, 0.05, 0.98)),
-                BorderColor(ALARM),
+                BorderColor::all(ALARM),
             ))
             .with_children(|panel| {
                 text(panel, "", 30.0, ALARM, None, SyncLine::Title);

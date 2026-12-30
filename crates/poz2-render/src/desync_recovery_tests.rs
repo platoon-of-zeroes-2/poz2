@@ -5,6 +5,7 @@ use poz2_net::{LobbySlot, MatchLobbyConfig, ServerMsg, SlotController};
 
 use super::*;
 use crate::SIM_DT;
+use crate::ui_button::Interaction;
 use crate::chat_ping::ChatState;
 
 fn until<T>(what: &str, mut poll: impl FnMut() -> Option<T>) -> T {

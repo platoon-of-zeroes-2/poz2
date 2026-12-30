@@ -1,14 +1,15 @@
 //! Options → Display Mode at run time: the window's mode, the monitor it takes, and the
 //! pointer held inside a full screen so its edges scroll the map.
 //!
-//! `bevy_winit` 0.15 ends the program when exclusive fullscreen names a monitor it cannot find,
-//! or one that lists no video mode. So an exclusive mode is only ever asked for on a monitor
-//! that is there now and has modes; without one the game goes borderless, which is safe with no
-//! monitor at all.
+//! An exclusive mode is only ever asked for on a monitor that is there now and has modes, and
+//! it is the best of them, whatever the desktop is set to; without one the game goes borderless,
+//! which is safe with no monitor at all. (Bevy up to 0.15 ended the program over a monitor it
+//! could not find.)
 
 use bevy::prelude::*;
 use bevy::window::{
-    CursorGrabMode, Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, WindowMode, WindowPosition,
+    CursorGrabMode, CursorOptions, Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection,
+    WindowMode, WindowPosition,
 };
 
 use crate::gui::PauseMenuState;
@@ -21,8 +22,14 @@ struct Screen {
     primary: bool,
     /// The middle of the window is on it.
     under_window: bool,
-    /// It lists video modes to switch to.
-    has_modes: bool,
+    /// The best of the video modes it lists to switch to, if any.
+    best: Option<VideoMode>,
+}
+
+/// The widest, then the highest, then the fastest of `modes`: the first of several alike.
+fn best_mode(modes: &[VideoMode]) -> Option<VideoMode> {
+    let rank = |m: &VideoMode| (m.physical_size.x, m.physical_size.y, m.refresh_rate_millihertz);
+    modes.iter().copied().rev().max_by_key(rank)
 }
 
 /// The window mode for `choice`: exclusive on the window's own monitor, then the primary, then
@@ -33,10 +40,10 @@ fn window_mode(choice: DisplayMode, screens: &[Screen]) -> WindowMode {
         DisplayMode::BorderlessFullscreen => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
         DisplayMode::Fullscreen => screens
             .iter()
-            .filter(|s| s.has_modes)
-            .max_by_key(|s| (s.under_window, s.primary, std::cmp::Reverse(s.entity)))
-            .map_or(WindowMode::BorderlessFullscreen(MonitorSelection::Current), |s| {
-                WindowMode::Fullscreen(MonitorSelection::Entity(s.entity))
+            .filter_map(|s| Some((s, s.best?)))
+            .max_by_key(|(s, _)| (s.under_window, s.primary, std::cmp::Reverse(s.entity)))
+            .map_or(WindowMode::BorderlessFullscreen(MonitorSelection::Current), |(s, best)| {
+                WindowMode::Fullscreen(MonitorSelection::Entity(s.entity), VideoModeSelection::Specific(best))
             }),
     }
 }
@@ -68,7 +75,7 @@ pub(crate) fn apply_display_mode(
     monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
     mut applied: Local<Option<DisplayMode>>,
 ) {
-    let (Some(options), Ok(mut window)) = (options, windows.get_single_mut()) else { return };
+    let (Some(options), Ok(mut window)) = (options, windows.single_mut()) else { return };
     let choice = options.display_mode;
     if *applied == Some(choice) {
         return;
@@ -80,7 +87,7 @@ pub(crate) fn apply_display_mode(
             entity,
             primary,
             under_window: holds(window.position, size, m.physical_position, m.physical_size()),
-            has_modes: !m.video_modes.is_empty(),
+            best: best_mode(&m.video_modes),
         })
         .collect();
     let Some(change) = mode_change(*applied, choice, &screens) else { return };
@@ -118,11 +125,11 @@ pub(crate) fn hold_cursor_in_fullscreen(
     lobby: Option<Res<LobbyState>>,
     pause: Option<Res<PauseMenuState>>,
     all: Query<(), With<Window>>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut settling: Local<(Option<(WindowMode, UVec2)>, u32)>,
     mut fenced: Local<bool>,
 ) {
-    let Ok(mut window) = windows.get_single_mut() else { return };
+    let Ok((window, mut options)) = windows.single_mut() else { return };
     let now = (window.mode, window.resolution.physical_size());
     let (seen, frames) = &mut *settling;
     if seen.replace(now) == Some(now) {
@@ -143,8 +150,8 @@ pub(crate) fn hold_cursor_in_fullscreen(
         *fenced = fence;
         grab = CursorGrabMode::None;
     }
-    if window.cursor_options.grab_mode != grab {
-        window.cursor_options.grab_mode = grab;
+    if options.grab_mode != grab {
+        options.grab_mode = grab;
     }
 }
 
@@ -198,14 +205,17 @@ fn clip_pointer(_: bool) {}
 mod tests {
     use super::*;
     use crate::hud_scale::{HudScale, sync_responsive_ui_scale, ui_scale_for};
-    use bevy::window::{VideoMode, WindowResolution};
+    use bevy::window::WindowResolution;
+
+    const FULL_HD: VideoMode =
+        VideoMode { physical_size: UVec2::new(1920, 1080), bit_depth: 32, refresh_rate_millihertz: 60_000 };
 
     fn screen(n: u32, primary: bool, under_window: bool, has_modes: bool) -> Screen {
-        Screen { entity: Entity::from_raw(n), primary, under_window, has_modes }
+        Screen { entity: Entity::from_raw_u32(n).unwrap(), primary, under_window, best: has_modes.then_some(FULL_HD) }
     }
 
     fn exclusive(n: u32) -> WindowMode {
-        WindowMode::Fullscreen(MonitorSelection::Entity(Entity::from_raw(n)))
+        WindowMode::Fullscreen(MonitorSelection::Entity(Entity::from_raw_u32(n).unwrap()), VideoModeSelection::Specific(FULL_HD))
     }
 
     const BORDERLESS: WindowMode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
@@ -218,11 +228,24 @@ mod tests {
         let away = Screen { under_window: false, ..right };
         assert_eq!(full(&[away, left]), exclusive(1), "or the primary");
         assert_eq!(full(&[away]), exclusive(2), "or whatever there is");
-        assert_eq!(full(&[left, Screen { has_modes: false, ..right }]), exclusive(1), "never one without a video mode");
-        assert_eq!(full(&[Screen { has_modes: false, ..right }]), BORDERLESS);
+        assert_eq!(full(&[left, Screen { best: None, ..right }]), exclusive(1), "never one without a video mode");
+        assert_eq!(full(&[Screen { best: None, ..right }]), BORDERLESS);
         assert_eq!(full(&[]), BORDERLESS, "no monitor: nothing that could panic");
         assert_eq!(window_mode(DisplayMode::Windowed, &[left]), WindowMode::Windowed);
         assert_eq!(window_mode(DisplayMode::BorderlessFullscreen, &[]), BORDERLESS);
+    }
+
+    #[test]
+    fn exclusive_fullscreen_is_the_largest_and_fastest_picture_of_the_monitor() {
+        let mode = |x, y, refresh_rate_millihertz, bit_depth| VideoMode {
+            physical_size: UVec2::new(x, y),
+            bit_depth,
+            refresh_rate_millihertz,
+        };
+        let best = mode(2560, 1440, 144_000, 32);
+        let modes = [FULL_HD, mode(2560, 1440, 60_000, 32), best, mode(2560, 1440, 144_000, 24), mode(1920, 1440, 240_000, 32)];
+        assert_eq!(best_mode(&modes), Some(best));
+        assert_eq!(best_mode(&[]), None);
     }
 
     #[test]
@@ -289,7 +312,7 @@ mod tests {
             physical_position: IVec2::new(x, 0),
             refresh_rate_millihertz: None,
             scale_factor: 1.0,
-            video_modes: vec![VideoMode { physical_size: size, bit_depth: 32, refresh_rate_millihertz: 60_000 }],
+            video_modes: vec![VideoMode { physical_size: size, ..FULL_HD }],
         };
         let (small, large) = (UVec2::new(1920, 1080), UVec2::new(3840, 2160));
         app.world_mut().spawn((monitor(0, small), PrimaryMonitor));
@@ -298,7 +321,7 @@ mod tests {
             .world_mut()
             .spawn((
                 Window {
-                    resolution: WindowResolution::new(1440.0, 900.0),
+                    resolution: WindowResolution::new(1440, 900),
                     position: WindowPosition::At(IVec2::new(2500, 300)),
                     ..default()
                 },
@@ -308,7 +331,7 @@ mod tests {
         app.update();
         let state = |app: &App| {
             let w = app.world().get::<Window>(window).unwrap();
-            (w.mode, w.cursor_options.grab_mode, app.world().resource::<UiScale>().0)
+            (w.mode, app.world().get::<CursorOptions>(window).unwrap().grab_mode, app.world().resource::<UiScale>().0)
         };
         let scale = |w: f32, h: f32| ui_scale_for(Vec2::new(w, h), HudScale::Auto, true);
         assert_eq!(state(&app), (WindowMode::Windowed, CursorGrabMode::None, scale(1440.0, 900.0)));
@@ -317,7 +340,10 @@ mod tests {
         app.world_mut().resource_mut::<GameOptions>().display_mode = DisplayMode::Fullscreen;
         app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(3840.0, 2160.0);
         app.update();
-        let want = WindowMode::Fullscreen(MonitorSelection::Entity(second));
+        let want = WindowMode::Fullscreen(
+            MonitorSelection::Entity(second),
+            VideoModeSelection::Specific(VideoMode { physical_size: large, ..FULL_HD }),
+        );
         assert_eq!(state(&app), (want, CursorGrabMode::None, scale(3840.0, 2160.0)), "not while the screen switches");
         for _ in 0..SETTLE_FRAMES {
             app.update();

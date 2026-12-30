@@ -18,13 +18,14 @@
 
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::ui::UiSystem;
+use bevy::ui::UiSystems;
 use bevy::ui::widget::NodeImageMode;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::accessibility::Health;
+use crate::engine_helpers::font_px;
 use crate::lobby::online::{BAD, GOOD, OFF_BG, STOP_BG, VETO_BG};
 use crate::typography::{BodyText, PaperText};
 use crate::lobby::loadout_cards::BADGE_INK;
@@ -33,6 +34,7 @@ use crate::lobby::{
     BRASS, BRASS_DIM, BUTTON_TEXT, CRIMSON_BAR, DIM, EQUIPPED_BG, FIELD_BG, GO, GO_EDGE, GOLD, GameOptions, INK, LOBBY_LABEL_MIN_FONT,
     LOCKED_BG, LOCKED_TEXT, LobbyLabelFit, MAP_BED, MUTED, ONLINE, PANEL_BG, PAPER, ROW_BG, ROW_ON, STEEL_EDGE, VERSION_RED_EDGE, fit_label_font,
 };
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::{Arrow, Chrome, ChromePaint, HIDDEN, NoChrome, Plate, Side, adopt_flat_boxes};
 
 const PARCHMENT: &[u8] = include_bytes!("../assets/ui_kit/parchment.jpg");
@@ -656,9 +658,9 @@ pub(crate) struct Inked {
 }
 
 /// A sheet of the theme with `body` in it.
-pub(crate) fn sheet(parent: &mut ChildBuilder<'_>, skin: Skin, node: Node, extra: impl Bundle, body: impl FnOnce(&mut ChildBuilder<'_>)) {
+pub(crate) fn sheet(parent: &mut ChildSpawnerCommands<'_>, skin: Skin, node: Node, extra: impl Bundle, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     let node = Node { border: UiRect::all(Val::Px(1.0)), ..node };
-    parent.spawn((skin, node, BackgroundColor(Color::NONE), BorderColor(Color::NONE), extra)).with_children(|sheet| {
+    parent.spawn((skin, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), extra)).with_children(|sheet| {
         let whole = Node {
             position_type: PositionType::Absolute,
             // Laid out from inside the border but measured by the outer edge: both lines come off here.
@@ -670,7 +672,7 @@ pub(crate) fn sheet(parent: &mut ChildBuilder<'_>, skin: Skin, node: Node, extra
             ..default()
         };
         let picture = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
-        sheet.spawn((Paper, picture, whole, bevy::ui::FocusPolicy::Pass, PickingBehavior::IGNORE));
+        sheet.spawn((Paper, picture, whole, bevy::ui::FocusPolicy::Pass, Pickable::IGNORE));
         body(sheet);
     });
 }
@@ -694,7 +696,7 @@ impl Veil {
     }
 
     /// Lay it along its edge of the parent, `reach` far in.
-    pub(crate) fn spawn(self, parent: &mut ChildBuilder<'_>, reach: Val) {
+    pub(crate) fn spawn(self, parent: &mut ChildSpawnerCommands<'_>, reach: Val) {
         let zero = Val::Px(0.0);
         let full = Val::Percent(100.0);
         let node = Node { position_type: PositionType::Absolute, ..default() };
@@ -705,7 +707,7 @@ impl Veil {
             Veil::Bottom => Node { left: zero, bottom: zero, width: full, height: reach, ..node },
         };
         let picture = ImageNode { image_mode: NodeImageMode::Stretch, color: Color::NONE, ..default() };
-        parent.spawn((self, picture, node, bevy::ui::FocusPolicy::Pass, PickingBehavior::IGNORE));
+        parent.spawn((self, picture, node, bevy::ui::FocusPolicy::Pass, Pickable::IGNORE));
     }
 
     /// How dark it is `at` its way in, `0..=1`.
@@ -784,7 +786,7 @@ impl FromWorld for UiKit {
 impl UiKit {
     fn lit(&self, light: Light, color: Color) -> ImageNode {
         let rim = NodeImageMode::Sliced(TextureSlicer {
-            border: BorderRect::square(PLATE_RIM),
+            border: BorderRect::all(PLATE_RIM),
             max_corner_scale: 1.0,
             ..default()
         });
@@ -815,8 +817,8 @@ impl FromWorld for UiFonts {
     fn from_world(world: &mut World) -> Self {
         let mut fonts = world.get_resource_mut::<Assets<Font>>();
         let mut face = |bytes: &[u8]| {
-            let font = Font::try_from_bytes(crate::ui_font::menu_face(bytes)).ok();
-            font.and_then(|font| Some(fonts.as_mut()?.add(font))).unwrap_or_default()
+            let font = Font::from_bytes(crate::ui_font::menu_face(bytes));
+            fonts.as_mut().map(|fonts| fonts.add(font)).unwrap_or_default()
         };
         Self { display: face(DISPLAY_FACE), strong: face(STRONG_FACE), body: face(BODY_FACE), paper: face(PAPER_FACE) }
     }
@@ -869,7 +871,7 @@ fn wear_faces(
     buttons: Query<(), With<Button>>,
 ) {
     for (entity, mut font, face, fit, on_card, plain) in &mut texts {
-        if font.font != Handle::default() || on_card {
+        if font.font != FontSource::default() || on_card {
             continue;
         }
         let ground = grounds.of(entity);
@@ -877,7 +879,7 @@ fn wear_faces(
         let ours = || ground.is_some() || grounds.parents.iter_ancestors(entity).any(|above| display_type.contains(above));
         let face = match face {
             Some(face) => *face,
-            None if !plain && (font.font_size >= DISPLAY_PX || on_button()) && ours() => Face::Display,
+            None if !plain && (font_px(&font) >= DISPLAY_PX || on_button()) && ours() => Face::Display,
             None => Face::Body,
         };
         // Running text of the steel screens stays as it is.
@@ -885,7 +887,7 @@ fn wear_faces(
         commands.entity(entity).insert(Worn(face, ground));
         let want = fonts.of(face, ground, *theme, retail.is_some());
         if want != Handle::default() {
-            font.font = want;
+            font.font = want.into();
             if let Some(fit) = fit.filter(|_| face != Face::Body) {
                 commands.entity(entity).insert(DisplayFit(fit.base)).remove::<LobbyLabelFit>();
             }
@@ -899,7 +901,7 @@ fn change_faces(fonts: Res<UiFonts>, theme: Res<UiTheme>, retail: Option<Res<cra
         return;
     }
     for (worn, mut font) in &mut texts {
-        let want = fonts.of(worn.0, worn.1, *theme, retail.is_some());
+        let want = FontSource::from(fonts.of(worn.0, worn.1, *theme, retail.is_some()));
         if font.font != want {
             font.font = want;
         }
@@ -914,18 +916,18 @@ struct DisplayFit(f32);
 const CONDENSED: f32 = 0.74;
 
 fn fit_captions(
-    mut captions: Query<(Entity, &DisplayFit, &Text, &mut TextFont, &Parent)>,
+    mut captions: Query<(Entity, &DisplayFit, &Text, &mut TextFont, &ChildOf)>,
     buttons: Query<(&ComputedNode, &Children), With<Button>>,
     beside: Query<&ComputedNode, (With<OnlyIn>, With<Text>)>,
 ) {
     for (caption, fit, text, mut font, parent) in &mut captions {
-        let Ok((node, all)) = buttons.get(parent.get()) else { continue };
+        let Ok((node, all)) = buttons.get(parent.parent()) else { continue };
         // The arrow at the end of a choice.
-        let taken: f32 = all.iter().filter(|e| **e != caption).filter_map(|e| beside.get(*e).ok()).map(|n| n.size().x).sum();
+        let taken: f32 = all.iter().filter(|e| *e != caption).filter_map(|e| beside.get(e).ok()).map(|n| n.size().x).sum();
         let inset = node.content_inset();
-        let room = (node.size().x - inset.left - inset.right - taken) * node.inverse_scale_factor();
+        let room = (node.size().x - inset.min_inset.x - inset.max_inset.x - taken) * node.inverse_scale_factor();
         if room > 1.0 {
-            let size = fit_label_font(&text.0, fit.0, room / CONDENSED, LOBBY_LABEL_MIN_FONT);
+            let size = FontSize::Px(fit_label_font(&text.0, fit.0, room / CONDENSED, LOBBY_LABEL_MIN_FONT));
             if font.font_size != size {
                 font.font_size = size;
             }
@@ -963,7 +965,7 @@ fn keep_lines_whole(scale: Option<Res<UiScale>>, mut lines: Query<(&mut Node, Op
 pub(crate) struct OwnLines;
 
 /// A thin line across.
-pub(crate) fn hairline(parent: &mut ChildBuilder<'_>) {
+pub(crate) fn hairline(parent: &mut ChildSpawnerCommands<'_>) {
     let node = Node { width: Val::Percent(100.0), height: Val::Px(1.0), flex_shrink: 0.0, ..default() };
     parent.spawn((Skin::Hairline, node, BackgroundColor(Color::NONE)));
 }
@@ -977,7 +979,7 @@ fn follow_options(options: Option<Res<GameOptions>>, mut theme: ResMut<UiTheme>)
 /// Where in the themed screens a node stands.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Grounds<'w, 's> {
-    parents: Query<'w, 's, &'static Parent>,
+    parents: Query<'w, 's, &'static ChildOf>,
     roots: Query<'w, 's, (), With<ThemeRoot>>,
     dark: Query<'w, 's, (), With<DarkGround>>,
     paper: Query<'w, 's, (), With<PaperGround>>,
@@ -1070,7 +1072,7 @@ fn paint_sheets(
         change_plate(&mut commands, entity, skin.plate().filter(|_| palette.riveted_plates), worn);
         let (want, line) = skin.paint(&palette);
         fill.set_if_neq(BackgroundColor(want));
-        edge.set_if_neq(BorderColor(line));
+        edge.set_if_neq(BorderColor::all(line));
     }
     // An arrow is drawn in light brass, which paper swallows.
     for (entity, mut image) in &mut arrows {
@@ -1133,9 +1135,9 @@ fn paint_steel(
         fill.set_if_neq(BackgroundColor(want));
         painted.fill.wrote = Some(want);
         if let Some(mut edge) = edge {
-            let line = painted.edge.read(edge.0);
+            let line = painted.edge.read(edge.top);
             let want = if riveted { line } else { Color::NONE };
-            edge.set_if_neq(BorderColor(want));
+            edge.set_if_neq(BorderColor::all(want));
             painted.edge.wrote = Some(want);
         }
     }
@@ -1166,7 +1168,7 @@ fn paint_buttons_and_inks(
     inks.clear();
     for (entity, look, mut painted, pointer, mut fill, mut edge, worn, parts) in &mut buttons {
         let palette = theme.palette(painted.ground);
-        let (body, line) = (painted.fill.read(fill.0), painted.edge.read(edge.0));
+        let (body, line) = (painted.fill.read(fill.0), painted.edge.read(edge.top));
         let plate = look.plate().filter(|_| palette.riveted_plates);
         let plated = plate.is_some();
         change_plate(&mut commands, entity, plate, worn);
@@ -1182,7 +1184,7 @@ fn paint_buttons_and_inks(
             paint
         };
         fill.set_if_neq(BackgroundColor(paint.fill));
-        edge.set_if_neq(BorderColor(paint.edge));
+        edge.set_if_neq(BorderColor::all(paint.edge));
         (painted.fill.wrote, painted.edge.wrote) = (Some(paint.fill), Some(paint.edge));
         if painted.light != paint.light {
             painted.light = paint.light;
@@ -1226,7 +1228,7 @@ impl Plugin for UiFacesPlugin {
                 .chain()
                 .in_set(SetInType)
                 .before(crate::typography::assign_retail_faces)
-                .before(UiSystem::Prepare),
+                .before(UiSystems::Prepare),
         );
     }
 }
@@ -1245,7 +1247,7 @@ impl Plugin for UiThemePlugin {
                 .after(SetInType)
                 .before(adopt_flat_boxes)
                 .before(crate::typography::assign_retail_faces)
-                .before(UiSystem::Prepare),
+                .before(UiSystems::Prepare),
         );
     }
 }

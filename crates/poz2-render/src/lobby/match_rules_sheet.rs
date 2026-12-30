@@ -23,7 +23,7 @@ pub fn advanced_rules() -> impl Iterator<Item = MatchRuleField> {
     MatchRuleField::ALL.into_iter().filter(|field| !STANDARD_RULES.contains(field))
 }
 
-pub(super) fn spawn_rules_sheet(root: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_rules_sheet(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyOverlayLayer::RulesSheet,
         Node {
@@ -54,7 +54,7 @@ pub(super) fn spawn_rules_sheet(root: &mut ChildBuilder<'_>) {
                 },
                 Chrome::Plate(Plate::RivetedFrame),
                 BackgroundColor(PANEL_BG),
-                BorderColor(STEEL_EDGE),
+                BorderColor::all(STEEL_EDGE),
             ))
             .with_children(|sheet| {
                 label(sheet, "MATCH RULES", 24.0, MILITARY_BRASS);
@@ -92,7 +92,7 @@ pub(super) fn spawn_rules_sheet(root: &mut ChildBuilder<'_>) {
     });
 }
 
-fn section(columns: &mut ChildBuilder<'_>, heading: &str, body: impl FnOnce(&mut ChildBuilder<'_>)) {
+fn section(columns: &mut ChildSpawnerCommands<'_>, heading: &str, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     columns
         .spawn(Node {
             flex_grow: 1.0,
@@ -108,7 +108,7 @@ fn section(columns: &mut ChildBuilder<'_>, heading: &str, body: impl FnOnce(&mut
         });
 }
 
-fn rule(rules: &mut ChildBuilder<'_>, name: &str, button: M41LobbyButton, value: M41LobbyText) {
+fn rule(rules: &mut ChildSpawnerCommands<'_>, name: &str, button: M41LobbyButton, value: M41LobbyText) {
     spawn_rule_row(rules, name, |row| {
         spawn_m41_button(row, button, Some(value), "", Val::Px(RULE_VALUE_W), RULE_VALUE_H, RULE_VALUE_FONT);
     });

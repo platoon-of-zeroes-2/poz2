@@ -10,7 +10,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
@@ -274,7 +274,7 @@ pub(crate) fn throw_clods(
             Mesh3d(shapes[i % LUMPS].clone()),
             MeshMaterial3d(material.clone()),
             Transform::from_translation(from).with_rotation(turned).with_scale(Vec3::splat(size)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * out, up, a.sin() * out),
                 age: 0.0,
@@ -507,7 +507,7 @@ pub(crate) fn emit_engine_wear(
         return;
     }
     let quality = crate::battle_fx::quality_of(options.as_deref());
-    let focus = cameras.get_single().ok().map(|c| c.focus);
+    let focus = cameras.single().ok().map(|c| c.focus);
     let visible = visible_squad_ids(&sim, fog.as_deref(), &interp);
     for (id, clock) in &mut clocks.engines {
         let Some(sq) = world.squads.get(id).filter(|_| visible.contains(id)) else {

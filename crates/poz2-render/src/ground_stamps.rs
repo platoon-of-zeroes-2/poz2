@@ -16,12 +16,12 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::pbr::NotShadowCaster;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::render::primitives::Aabb;
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::camera::primitives::Aabb;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use bevy::transform::TransformSystem;
+use bevy::transform::TransformSystems;
 use poz2_art::stamp::{self, STAMP_YAW, Stamp};
 use poz2_sim::{BaseModuleKind, BuildingKind, Faction, PlacedBuilding, SimWorld};
 use poz2_vfs::Vfs;
@@ -42,7 +42,7 @@ impl Plugin for GroundStampsPlugin {
             PostUpdate,
             (lay_stamps, spread_sheets, sink_sheets, paint_patches, fade_in)
                 .chain()
-                .before(TransformSystem::TransformPropagate),
+                .before(TransformSystems::Propagate),
         );
     }
 }
@@ -422,8 +422,8 @@ fn lay_stamps(
     if grounds.terrain != Some(ground) {
         // Another map. Its sheets went with it.
         for sheet in grounds.sites.drain(..).filter_map(|s| s.sheets).flatten() {
-            if let Some(sheet) = commands.get_entity(sheet) {
-                sheet.despawn_recursive();
+            if let Ok(mut sheet) = commands.get_entity(sheet) {
+                sheet.despawn();
             }
         }
         for worn in grounds.patches.drain(..).filter_map(|p| p.worn) {
@@ -485,7 +485,7 @@ fn lay_stamps(
         let stays = site.finished || there.iter().any(|s| s.of == site.of);
         if !stays {
             for sheet in site.sheets.iter().flatten() {
-                commands.entity(*sheet).despawn_recursive();
+                commands.entity(*sheet).despawn();
             }
         }
         stays
@@ -574,7 +574,7 @@ fn fade_in(
     for (entity, material, mut since) in &mut sheets {
         since.0 += time.delta_secs();
         let shown = (since.0 / FADE_IN_S).min(1.0);
-        if let Some(material) = materials.get_mut(&material.0) {
+        if let Some(mut material) = materials.get_mut(&material.0) {
             material.base_color.set_alpha(shown);
         }
         if shown >= 1.0 {
@@ -589,7 +589,7 @@ fn sink_sheets(
     sim: Option<Res<SimResource>>,
     surface: Option<Res<MapSurface>>,
     terrain: Query<&Mesh3d, With<TerrainSurface>>,
-    mut changes: EventReader<AssetEvent<Mesh>>,
+    mut changes: MessageReader<AssetEvent<Mesh>>,
     mut sheets: Query<(Entity, &Mesh3d, &mut Spread)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -607,7 +607,7 @@ fn sink_sheets(
         }
         spread.look = look;
         if let Some(now) = spread.mesh(terrain, map, surface.as_deref()) {
-            meshes.insert(&mesh.0, now);
+            crate::engine_helpers::put(&mut meshes, &mesh.0, now);
             // Its bounds are worked out again.
             commands.entity(entity).remove::<Aabb>();
         }
@@ -851,7 +851,7 @@ mod tests {
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<Assets<StandardMaterial>>();
         world.init_resource::<Assets<Image>>();
-        world.init_resource::<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
         upload(&mut world, vfs, kinds).0
     }
 
@@ -920,7 +920,7 @@ mod tests {
             let painted = paint_yard(&vfs, &shelf, &order, 2.0).expect("it can be read");
             assert!(painted.pieces.len() >= 8 && painted.sheets.len() == 1, "{name}: {} pieces", painted.pieces.len());
             let (canvas, reach, _, colours, bumps) = &painted.sheets[0];
-            let texels = colours.data[..(canvas.texels.element_product() * 4) as usize].as_chunks::<4>().0;
+            let texels = crate::engine_helpers::pixels(colours)[..(canvas.texels.element_product() * 4) as usize].as_chunks::<4>().0;
             let hidden = texels.iter().map(|t| f32::from(t[3]) / 255.0).sum::<f32>() / canvas.per_m.powi(2);
             assert!(hidden > 15.0 && bumps.is_some(), "{name} hides {hidden:.0} m² of the ground");
             assert!(reach.size().max_element() < 24.0, "{name} reaches {:?}", reach.size());
@@ -941,7 +941,7 @@ mod tests {
             if at.cmplt(Vec2::ZERO).any() || at.cmpge(canvas.texels.as_vec2()).any() {
                 return 0.0;
             }
-            f32::from(image.data[(at.y as usize * canvas.texels.x as usize + at.x as usize) * 4 + 3]) / 255.0
+            f32::from(crate::engine_helpers::pixels(&image)[(at.y as usize * canvas.texels.x as usize + at.x as usize) * 4 + 3]) / 255.0
         }
     }
 
@@ -1171,7 +1171,7 @@ mod tests {
         settle(&mut app);
         let ground = {
             let world = app.world_mut();
-            world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).0.clone()
+            world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).unwrap().0.clone()
         };
         let on_the_ground = |app: &mut App| {
             let world = app.world_mut();
@@ -1229,9 +1229,9 @@ mod tests {
         let sheet_of = |stamp: &str| sites.iter().find(|s| s.order.stamp == stamp).unwrap().sheets.as_ref().unwrap()[0];
         let [hit, other] = ["aefbasestamp", "british_base"].map(sheet_of).map(|e| laid.iter().find(|s| s.0 == e).unwrap());
         let at = hit.1.at + Vec2::new(3.0, -2.0);
-        app.world_mut().resource_mut::<Events<AssetEvent<Mesh>>>().clear();
+        app.world_mut().resource_mut::<Messages<AssetEvent<Mesh>>>().clear();
         let crater = terrain::CraterDig { x: at.x, z: at.y, radius: 3.0, depth: 0.8, scorch: 1.0, heavy: false };
-        assert!(terrain::dig_terrain_craters(app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&ground).unwrap(), &[crater]) > 9);
+        assert!(terrain::dig_terrain_craters(&mut app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&ground).unwrap(), &[crater]) > 9);
         // The renderer is told of it a frame later, and so are the sheets.
         app.update();
         app.update();
@@ -1244,8 +1244,8 @@ mod tests {
         });
         let (_, shade) = middle.unwrap();
         assert!(shade[3] < 0.4, "the paint in the crater is burnt off: {shade:?}");
-        let events = app.world().resource::<Events<AssetEvent<Mesh>>>();
-        let redone = |id: AssetId<Mesh>| events.iter_current_update_events().any(|e| e.is_modified(id)) || {
+        let events = app.world().resource::<Messages<AssetEvent<Mesh>>>();
+        let redone = |id: AssetId<Mesh>| events.iter_current_update_messages().any(|e| e.is_modified(id)) || {
             let mut reader = events.get_cursor();
             reader.read(events).any(|e| e.is_modified(id))
         };
@@ -1308,7 +1308,7 @@ mod tests {
 
         // Another map: nothing of the old one is left.
         let world = app.world_mut();
-        let old = world.query_filtered::<Entity, With<TerrainSurface>>().single(world);
+        let old = world.query_filtered::<Entity, With<TerrainSurface>>().single(world).unwrap();
         let mesh = world.get::<Mesh3d>(old).unwrap().clone();
         world.despawn(old);
         world.spawn((mesh, TerrainSurface));
@@ -1364,7 +1364,7 @@ mod tests {
         let (colours, bumps) = picture(Canvas::over(reach, 40.0), &pieces, &Shelf::new(vfs.clone()), Finish::Sheet);
         let lies = Spread { canvas: Canvas::over(reach, 40.0), reach, pose: order.pose, look: 0 };
         let world = stage.app.world_mut();
-        let ground = world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).0.clone();
+        let ground = world.query_filtered::<&Mesh3d, With<TerrainSurface>>().single(world).unwrap().0.clone();
         let mesh = lies.mesh(world.resource::<Assets<Mesh>>().get(&ground).unwrap(), None, None).unwrap();
         let mut turned = mesh.clone();
         let Some(VertexAttributeValues::Float32x4(tangents)) = turned.attribute_mut(Mesh::ATTRIBUTE_TANGENT) else { panic!() };
@@ -1380,8 +1380,8 @@ mod tests {
         let low_sun = |stage: &mut Stage, low: bool| {
             let far = Vec2::from(stamp::turned([0.0, 1.0], order.pose.yaw));
             let world = stage.app.world_mut();
-            world.resource_mut::<AmbientLight>().brightness = if low { 0.0 } else { 300.0 };
-            let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world);
+            world.resource_mut::<GlobalAmbientLight>().brightness = if low { 0.0 } else { 300.0 };
+            let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world).unwrap();
             let from = if low { Vec3::new(far.x, 0.35, far.y) } else { Vec3::new(140.0, 210.0, 105.0) };
             world.entity_mut(sun).insert(Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y));
         };
@@ -1457,9 +1457,9 @@ mod tests {
         assert_eq!(there.len(), 4, "{there:?}");
         // A bank is lit by its own slope. Light from everywhere leaves the colours alone.
         let world = stage.app.world_mut();
-        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world);
+        let sun = world.query_filtered::<Entity, With<DirectionalLight>>().single(world).unwrap();
         world.despawn(sun);
-        world.resource_mut::<AmbientLight>().brightness = 5_000.0;
+        world.resource_mut::<GlobalAmbientLight>().brightness = 5_000.0;
         assert!(!draw_overlays(world, &map, &vfs).is_empty(), "the map has roads or decals of its own");
         begin(world, &vfs, lib, sim, 24.0);
         let eye = stage.look(Transform::IDENTITY, VIEW_M, VIEW_M);
@@ -1477,7 +1477,7 @@ mod tests {
             let root = stand(stage.app.world_mut(), &parts[&art], &map, [x, z], pose.yaw);
             let with = stage.shoot();
             let place = *stage.app.world().get::<GlobalTransform>(root).unwrap();
-            stage.app.world_mut().entity_mut(root).despawn_recursive();
+            stage.app.world_mut().entity_mut(root).despawn();
             let pixel = |p: Vec3| {
                 let at = |d: f32| ((d / VIEW_M + 0.5) * PX as f32) as i32;
                 let (px, py) = (at(p.x - x), at(p.z - z));

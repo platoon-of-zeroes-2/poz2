@@ -85,7 +85,7 @@ pub(crate) fn blood_materials(
 /// map to have it after every road, stamp and border, however far off he fell. The fog sheet
 /// comes after all of them and darkens blood with the ground. Blood used to be sorted by where it
 /// lay: nearer to the camera than the middle of the map it was painted over the fog, bright red.
-const BLOOD_DEPTH_BIAS: f32 = 1024.0;
+pub(crate) const BLOOD_DEPTH_BIAS: f32 = 1024.0;
 /// The burnt ground under a man an explosion killed comes just before his blood.
 const SCORCH_DEPTH_BIAS: f32 = BLOOD_DEPTH_BIAS - 8.0;
 
@@ -291,7 +291,7 @@ mod tests {
         };
         let camera = stage.look(Transform::from_xyz(0.0, 0.0, 5.0), 1.0, 1.0);
         let world = stage.app.world_mut();
-        world.get_mut::<Camera>(camera).unwrap().hdr = true;
+        world.entity_mut(camera).insert(bevy::camera::Hdr);
         let grade = crate::sky_ibl::SkyIblConfig { snow_depth: 0.4, ..crate::sky_ibl::SkyIblConfig::langres_default() }.color_grading();
         world.entity_mut(camera).insert((crate::sky_ibl::TONE_CURVE, grade));
         let card = world.resource_mut::<Assets<Mesh>>().add(Rectangle::new(1.0, 1.0));
@@ -436,7 +436,7 @@ mod tests {
         let id = w.spawn_squad(0, poz2_sim::SquadRole::LineInfantry).unwrap();
         let mut film = crate::soldier_film_tests::Stage::new(w, id);
         let mut shared = SharedAssets::default();
-        shared.mat_blood = std::array::from_fn(|step| Handle::weak_from_u128(0x46_00 + step as u128));
+        shared.mat_blood = std::array::from_fn(|step| crate::handle_from_u128(0x46_00 + step as u128));
         film.world.insert_resource(shared);
         film.roll(0.2, 30.0);
         film.kill(0);
@@ -444,8 +444,8 @@ mod tests {
         let world = &mut film.world;
         let mut dead = world.query::<(Entity, &BattlefieldCorpse, &Transform, &Children)>();
         let (root, lay_at, men) = {
-            let (root, _, at, men) = dead.single(world);
-            (root, *at, men.iter().copied().collect::<Vec<_>>())
+            let (root, _, at, men) = dead.single(world).unwrap();
+            (root, *at, men.iter().collect::<Vec<_>>())
         };
         let (blood, body) = (men[0], *men.last().unwrap());
         assert!(world.get::<BloodPool>(blood).is_some() && world.get::<BloodPool>(body).is_none());
@@ -470,7 +470,7 @@ mod tests {
         }
         assert!(world.get_entity(root).is_err() && world.get_entity(blood).is_err(), "nothing is left for good");
         assert!(body_gone.is_some_and(|t| t < 800), "{body_gone:?}");
-        let every: Vec<_> = (0..BLOOD_STEPS).map(|step| Handle::weak_from_u128(0x46_00 + step as u128)).collect();
+        let every: Vec<_> = (0..BLOOD_STEPS).map(|step| crate::handle_from_u128(0x46_00 + step as u128)).collect();
         assert_eq!(worn, every, "every colour in turn");
     }
 

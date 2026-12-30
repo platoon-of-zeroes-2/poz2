@@ -226,7 +226,7 @@ fn spawn_crush_burst(
             Mesh3d(shared.puff_mesh.clone()),
             MeshMaterial3d(shared.mat_shell_dust.clone()),
             Transform::from_translation(at + Vec3::Y * 0.4).with_scale(Vec3::splat(0.7)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             BillboardParticle::new(k as f32 * 0.29 + a, 0.6),
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * 1.3 + dir.x * 0.8, 0.8 + (k % 3) as f32 * 0.2, a.sin() * 1.3 + dir.y * 0.8),

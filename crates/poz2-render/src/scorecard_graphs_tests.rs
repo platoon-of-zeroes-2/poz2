@@ -114,8 +114,8 @@ fn the_mouse_counts_only_over_the_open_chart() {
     let mut world = World::new();
     world.init_resource::<GraphHover>();
     let over = RelativeCursorPosition {
-        normalized_visible_node_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-        normalized: Some(Vec2::new(0.25, 0.5)),
+        cursor_over: true,
+        normalized: Some(Vec2::new(0.25, 0.5) - 0.5),
     };
     let chart = world.spawn((GraphHoverArea, over)).id();
     let at = |world: &mut World, stats_open, active_tab| {
@@ -126,7 +126,8 @@ fn the_mouse_counts_only_over_the_open_chart() {
     assert_eq!(at(&mut world, true, crate::postgame::GRAPHS_TAB), Some(0.25));
     assert_eq!(at(&mut world, true, 0), None, "another tab");
     assert_eq!(at(&mut world, false, crate::postgame::GRAPHS_TAB), None, "closed");
-    world.get_mut::<RelativeCursorPosition>(chart).unwrap().normalized = Some(Vec2::new(0.25, 1.4));
+    let below = RelativeCursorPosition { cursor_over: false, normalized: Some(Vec2::new(0.25, 1.4) - 0.5) };
+    world.entity_mut(chart).insert(below);
     assert_eq!(at(&mut world, true, crate::postgame::GRAPHS_TAB), None, "below it");
 }
 
@@ -231,7 +232,7 @@ mod tab {
                         assert!(!overlap(*ra, *rb), "{what}: {a:?} {ra:?} over {b:?} {rb:?}");
                     }
                 }
-                let area = app.world_mut().query_filtered::<Entity, With<GraphHoverArea>>().single(app.world());
+                let area = app.world_mut().query_filtered::<Entity, With<GraphHoverArea>>().single(app.world()).unwrap();
                 let area = rect_of(app.world(), area).expect("the chart");
                 assert!(area.width() > 600.0 && area.height() > 180.0, "{what}: {area:?}");
                 let handle = app.world().resource::<PostgameState>().graph_image.clone().unwrap();

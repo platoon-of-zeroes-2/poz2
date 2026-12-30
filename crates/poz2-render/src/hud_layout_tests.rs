@@ -10,6 +10,7 @@ use crate::gui::{
 use crate::hud_scale::{HudScale, MinimapSize, sync_minimap_size, ui_scale_for};
 use crate::minimap::MinimapInteractive;
 use crate::qol::{UnitBarPosition, place_unit_bar};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, spawn_screen, ui_app, with};
 
 const SCREENS: [(f32, f32); 4] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
@@ -47,13 +48,13 @@ fn hud(w: f32, h: f32, options: GameOptions) -> App {
         (
             sync_minimap_size,
             sync_hud_faction_rebuild,
-            apply_deferred,
+            ApplyDeferred,
             place_compact,
             crate::minimap_bezel::place_bezel_buttons,
             update_resource_and_portrait_hud,
             sync_command_card_context,
             sync_top_right_roster,
-            apply_deferred,
+            ApplyDeferred,
             (place_unit_bar, sync_group_badges, sort_roster_cards, fit_roster_lines, crate::command_tooltip::place_hover_tooltip),
         )
             .chain(),
@@ -121,8 +122,8 @@ fn extent(world: &World, root: Entity) -> Option<Rect> {
 
 fn under(world: &World, mut entity: Entity, root: Entity) -> bool {
     while entity != root {
-        let Some(parent) = world.get::<Parent>(entity) else { return false };
-        entity = parent.get();
+        let Some(parent) = world.get::<ChildOf>(entity) else { return false };
+        entity = parent.parent();
     }
     true
 }
@@ -133,7 +134,7 @@ fn blocks(app: &mut App, layout: HudLayout) -> Vec<(&'static str, Vec<Rect>)> {
     let map = with::<MinimapInteractive>(app)
         .into_iter()
         .filter_map(|e| {
-            let whole = app.world().get::<Parent>(e)?.get();
+            let whole = app.world().get::<ChildOf>(e)?.parent();
             rect_of(app.world(), if layout == HudLayout::Classic { e } else { whole })
         })
         .collect::<Vec<_>>();
@@ -176,8 +177,8 @@ fn the_fob_tab_lights_up_with_a_forward_assembly() {
         app.world_mut().resource_mut::<SimResource>().world.players[0].faction = Faction::British;
         settle(&mut app);
         let tab = fob(&mut app).expect("the tab");
-        let strip = app.world().get::<Parent>(tab).unwrap().get();
-        assert_eq!(app.world().get::<Children>(strip).unwrap().iter().position(|e| *e == tab), Some(3), "{layout:?}");
+        let strip = app.world().get::<ChildOf>(tab).unwrap().parent();
+        assert_eq!(app.world().get::<Children>(strip).unwrap().iter().position(|e| e == tab), Some(3), "{layout:?}");
         let (rect, room) = (rect_of(app.world(), tab).unwrap(), rect_of(app.world(), strip).unwrap());
         assert!(room.contains(rect.min) && rect.max.x <= room.max.x + 0.5, "{layout:?}: {rect:?} in {room:?}");
         // Its hotkey, drawn in the colour of the tab's state.
@@ -254,8 +255,8 @@ fn the_chat_and_the_bottom_unit_bar_stand_clear_of_the_minimap() {
     use crate::chat_ping::{ChatHistoryRoot, ChatInputRoot, ChatState};
     for (w, h) in SCREENS.into_iter().chain(ODD_SCREENS) {
         let mut app = hud(w, h, GameOptions::default());
-        app.add_event::<crate::audio::GameSfx>()
-            .add_event::<bevy::input::keyboard::KeyboardInput>()
+        app.add_message::<crate::audio::GameSfx>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .add_systems(Update, crate::chat_ping::handle_chat_and_pings);
@@ -436,10 +437,10 @@ fn nothing_lies_over_a_button_of_the_compact_hud() {
             let card = part(&mut app, HudPart::CommandCard)[0];
             let world = app.world_mut();
             let blocking: Vec<(Entity, Rect, u32)> = world
-                .query::<(Entity, &FocusPolicy, &ComputedNode)>()
+                .query::<(Entity, &FocusPolicy, &bevy::ui::ComputedStackIndex)>()
                 .iter(world)
                 .filter(|(_, policy, _)| **policy == FocusPolicy::Block)
-                .map(|(e, _, node)| (e, node.stack_index()))
+                .map(|(e, _, rank)| (e, rank.0))
                 .collect::<Vec<_>>()
                 .into_iter()
                 .filter_map(|(e, z)| Some((e, rect_of(world, e)?, z)))
@@ -627,7 +628,7 @@ fn a_group_number_keeps_clear_of_the_other_marks_of_a_card() {
                 }
             }
             for frame in with::<RosterSelectFrame>(&mut app) {
-                let card = app.world().get::<Parent>(frame).unwrap().get();
+                let card = app.world().get::<ChildOf>(frame).unwrap().parent();
                 let wash = app.world().get::<ZIndex>(frame).unwrap().0;
                 for child in app.world().get::<Children>(card).unwrap() {
                     if app.world().get::<GroupBadge>(*child).is_some() {
@@ -737,8 +738,8 @@ fn the_cam_button_levels_the_camera_and_leaves_it_where_it_is() {
     app.add_plugins(MinimalPlugins)
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
-        .add_event::<MouseMotion>()
-        .add_event::<MouseWheel>()
+        .add_message::<MouseMotion>()
+        .add_message::<MouseWheel>()
         .add_systems(Update, crate::camera::update_rts_camera);
     let turned = crate::camera::RtsCamera {
         focus: Vec3::new(12.0, 0.0, -7.0),
@@ -752,7 +753,7 @@ fn the_cam_button_levels_the_camera_and_leaves_it_where_it_is() {
     app.world_mut().spawn((turned, Transform::default()));
     let button = app.world_mut().spawn((CameraResetButton, Interaction::None)).id();
     let view = |app: &mut App| {
-        let cam = app.world_mut().query::<&crate::camera::RtsCamera>().single(app.world());
+        let cam = app.world_mut().query::<&crate::camera::RtsCamera>().single(app.world()).unwrap();
         (cam.focus.x, cam.focus.z, cam.yaw, cam.pitch, cam.distance)
     };
     app.update();
@@ -772,7 +773,7 @@ fn the_team_status_panel_keeps_its_text_off_the_frame() {
         for (w, h) in SCREENS {
             let mut app = hud(w, h, options(layout, HudScale::Auto, MinimapSize::ExtraLarge));
             // Its portraits make the panel taller; on a low window it begins further up.
-            app.add_event::<crate::audio::GameSfx>()
+            app.add_message::<crate::audio::GameSfx>()
                 .add_systems(Update, (sync_m41_hud, paint_team_commanders, place_team_column).chain());
             let mut ctrl = app.world_mut().resource_mut::<PlayerControlState>();
             (ctrl.team_overlay.pinned, ctrl.team_overlay.visible) = (true, true);
@@ -881,7 +882,7 @@ fn a_plane_crosses_the_minimap_without_a_jerk() {
     };
     app.insert_resource(minimap).add_systems(
         PostUpdate,
-        fly_map_planes.after(bevy::ui::UiSystem::Layout).before(TransformSystem::TransformPropagate),
+        fly_map_planes.before(bevy::ui::UiSystems::Layout),
     );
     let east = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
     let plane = app
@@ -894,11 +895,11 @@ fn a_plane_crosses_the_minimap_without_a_jerk() {
         .find(|e| app.world().get::<PlaneSky>(*e) == Some(&PlaneSky::Bezel))
         .expect("the bezel's picture");
     let icon = with::<PlaneIcon>(&mut app)[0];
-    assert_eq!(app.world().get::<Parent>(icon).map(|p| p.get()), Some(bezel), "none on the closed map");
+    assert_eq!(app.world().get::<ChildOf>(icon).map(|p| p.parent()), Some(bezel), "none on the closed map");
     let place = |app: &App| {
-        let at = app.world().get::<GlobalTransform>(icon).unwrap().translation();
+        let at = app.world().get::<UiGlobalTransform>(icon).unwrap().translation;
         let shown = *app.world().get::<Visibility>(icon).unwrap() != Visibility::Hidden;
-        (at.truncate(), shown)
+        (at, shown)
     };
     let mut path = vec![place(&app)];
     for step in 1..=5 {
@@ -913,7 +914,7 @@ fn a_plane_crosses_the_minimap_without_a_jerk() {
         assert!((step.x - steps[0].x).abs() < 0.01, "evenly: {steps:?}");
     }
     // Its nose, up in the icon, points to the right.
-    let nose = app.world().get::<Transform>(icon).unwrap().rotation * Vec3::NEG_Y;
+    let nose = app.world().get::<UiTransform>(icon).unwrap().rotation * Vec2::NEG_Y;
     assert!(nose.x > 0.999, "{nose}");
 
     // #148: it is as large as the player has the maps' icons, about the same place.

@@ -16,6 +16,7 @@ use crate::lobby::online::search_tests::still_connecting;
 use crate::lobby::search_bar::{make_room, spawn_search_bar, sync_search_bar};
 use crate::party_and_ladder::PartyAndLadderPlugin;
 use crate::party_and_ladder::tests::{check_layout, settle};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome_tests::{describe, lobby_app, overlap, rect_of, shown, ui_app, with};
 
 const SCREENS: [(f32, f32); 3] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)];
@@ -99,7 +100,7 @@ fn the<T: Component>(app: &mut App) -> Option<Rect> {
 }
 
 fn screen_of(app: &mut App) -> Rect {
-    let size = app.world_mut().query::<&Window>().single(app.world()).size();
+    let size = app.world_mut().query::<&Window>().single(app.world()).unwrap().size();
     Rect::from_corners(Vec2::ZERO, size / app.world().resource::<UiScale>().0)
 }
 
@@ -117,7 +118,8 @@ fn hit(app: &App, at: Vec2) -> Entity {
 
 fn typed(app: &mut App, text: &str) {
     for c in text.chars() {
-        app.world_mut().send_event(KeyboardInput {
+        app.world_mut().write_message(KeyboardInput {
+            text: None,
             key_code: KeyCode::KeyA,
             logical_key: Key::Character(c.to_string().into()),
             state: ButtonState::Pressed,
@@ -221,7 +223,7 @@ fn the_war_room_stays_open_under_the_drawer() {
         for e in boxes {
             let mut up = Some(e);
             while let Some(at) = up.filter(|at| app.world().get::<SocialDock>(*at).is_none()) {
-                up = app.world().get::<Parent>(at).map(|p| p.get());
+                up = app.world().get::<ChildOf>(at).map(|p| p.parent());
             }
             let Some(rect) = rect_of(app.world(), e).filter(|_| up.is_none()) else { continue };
             assert!(!overlap(rect, dock), "{w}x{h}: {} {rect:?} under the dock {dock:?}", describe(app.world(), e));

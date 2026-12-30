@@ -1,5 +1,5 @@
 use bevy::audio::GlobalVolume;
-use bevy::ecs::schedule::{ExecutorKind, ScheduleLabel};
+use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use std::path::PathBuf;
 
 use super::*;
@@ -15,6 +15,7 @@ use crate::keybinds::{
 };
 use crate::lobby::{OptionsRow, OptionsTab, TEST_OPTIONS_PATH, UserProfileStore, handle_lobby_ui_and_network};
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, lobby_app, overlap, rect_of, spawn_screen, with};
+use crate::ui_button::{Button, Interaction};
 use crate::unsaved_prompt::{UnsavedChoice, UnsavedIn, UnsavedPromptCard, UnsavedPromptRoot};
 
 const SIZES: [(f32, f32); 3] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)];
@@ -54,7 +55,7 @@ impl Player {
         // The files of a test are its thread's.
         for label in [Update.intern(), Last.intern()] {
             app.edit_schedule(label, |schedule| {
-                schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+                schedule.set_executor(SingleThreadedExecutor::new());
             });
         }
         app.insert_resource(GameOptions::load_or_default())
@@ -66,7 +67,7 @@ impl Player {
             .insert_resource(MenuThemes::new(7))
             .insert_resource(KeybindConfig::load_from(&dir.join("keybinds.json")))
             .insert_resource(crate::qol_tests::sim_resource(crate::qol_tests::world()))
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_plugins(crate::lobby::escape_stack::EscapeStackPlugin)
             .add_systems(
                 Update,
@@ -115,7 +116,7 @@ impl Player {
         self.app.world().resource::<R>()
     }
 
-    fn set<R: Resource>(&mut self) -> Mut<'_, R> {
+    fn set<R: Resource<Mutability = bevy::ecs::component::Mutable>>(&mut self) -> Mut<'_, R> {
         self.app.world_mut().resource_mut::<R>()
     }
 
@@ -216,7 +217,7 @@ fn changes_show_at_once_and_are_written_by_save_and_close() {
     assert_eq!(p.options_window(), (true, false));
     let live = p.get::<GameOptions>().clone();
     assert_ne!(live, before.options);
-    assert_eq!(p.get::<GlobalVolume>().volume.get(), live.master_volume, "the volume is heard at once");
+    assert_eq!(p.get::<GlobalVolume>().volume.to_linear(), live.master_volume, "the volume is heard at once");
     assert_ne!(p.get::<UiScale>().0, scale, "the scale is seen at once");
     assert!(!p.get::<LobbyState>().camera_face_battlefield());
     assert_eq!(p.files(), before, "nothing is written while the window is open");
@@ -240,7 +241,7 @@ fn changes_show_at_once_and_are_written_by_save_and_close() {
 fn discard_puts_back_what_the_window_changed_and_only_that() {
     let mut p = Player::new("discard", 1920.0, 1080.0);
     let before = p.files();
-    let (scale, volume) = (p.get::<UiScale>().0, p.get::<GlobalVolume>().volume.get());
+    let (scale, volume) = (p.get::<UiScale>().0, p.get::<GlobalVolume>().volume.to_linear());
     p.open_options();
     change_everything(&mut p);
     p.press(OptionsModalBtn::ResetDefaults);
@@ -278,7 +279,7 @@ fn discard_puts_back_what_the_window_changed_and_only_that() {
     assert_eq!(p.get::<AccessibilitySettings>().palette(), want.palette);
     assert_eq!(*p.get::<ChatModeration>(), want.chat);
     assert_eq!(p.get::<LobbyState>().camera_face_battlefield(), want.faces_battlefield);
-    assert_eq!((p.get::<UiScale>().0, p.get::<GlobalVolume>().volume.get()), (scale, volume), "live effects too");
+    assert_eq!((p.get::<UiScale>().0, p.get::<GlobalVolume>().volume.to_linear()), (scale, volume), "live effects too");
     assert_eq!(p.files(), want);
 }
 
@@ -457,7 +458,7 @@ fn quitting_with_a_window_open_keeps_the_edits() {
     p.open_options();
     p.press(OptionsModalBtn::Toggle(OptionsRow::XpKickers));
     p.press(OptionsModalBtn::ProfanityFilter);
-    p.app.world_mut().send_event(AppExit::Success);
+    p.app.world_mut().write_message(AppExit::Success);
     p.frame();
     let files = p.files();
     assert!(files.chat.profanity_filter);
@@ -467,7 +468,7 @@ fn quitting_with_a_window_open_keeps_the_edits() {
     let mut p = Player::new("quit-keys", 1920.0, 1080.0);
     p.open_hotkeys();
     p.preset(HotkeyPreset::WasdCamera);
-    p.app.world_mut().send_event(AppExit::Success);
+    p.app.world_mut().write_message(AppExit::Success);
     p.frame();
     assert_eq!(KeybindConfig::load_from(&p.dir.join("keybinds.json")).preset, HotkeyPreset::WasdCamera);
 }

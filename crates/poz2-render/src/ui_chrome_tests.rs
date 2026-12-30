@@ -111,7 +111,7 @@ fn m71_retail_faces_resolve_in_the_live_install() {
         let bytes = face.as_ref().unwrap_or_else(|| panic!("{name} is missing"));
         assert!(bytes.len() > 10_000, "{name}: {} bytes", bytes.len());
         assert!(crate::ui_font::font_covers(bytes, crate::ui_font::REQUIRED_UI_GLYPHS), "{name}");
-        assert!(Font::try_from_bytes(bytes.clone()).is_ok(), "{name} does not parse");
+        assert!(crate::ui_font::tests::bevy_takes(bytes), "{name} does not parse");
     }
     assert_ne!(retail.faces.body, retail.faces.title);
     assert_ne!(retail.faces.title, retail.faces.typewriter);
@@ -130,23 +130,27 @@ pub(crate) fn ui_app(w: f32, h: f32) -> App {
         AssetPlugin::default(),
         bevy::window::WindowPlugin {
             primary_window: Some(Window {
-                resolution: WindowResolution::new(w, h).with_scale_factor_override(1.0),
+                resolution: WindowResolution::new(w as u32, h as u32).with_scale_factor_override(1.0),
                 ..default()
             }),
             exit_condition: ExitCondition::DontExit,
             close_when_requested: false,
+            ..default()
         },
         TransformPlugin,
         InputPlugin,
-        bevy::render::camera::CameraPlugin,
+        crate::engine_helpers::tests::CameraPlugin,
         ImagePlugin::default(),
         bevy::text::TextPlugin,
-        bevy::ui::UiPlugin { enable_rendering: false, add_picking: false },
+        bevy::picking::DefaultPickingPlugins,
+        bevy::ui::UiPlugin,
+        crate::ui_scroll::UiScrollPlugin,
+            crate::ui_layout_fixes::UiLayoutFixesPlugin,
     ));
     app.init_asset::<TextureAtlasLayout>();
     let faces = retail.map(|r| r.faces.clone()).unwrap_or_default();
-    if let Some(font) = faces.body.clone().and_then(|bytes| Font::try_from_bytes(bytes).ok()) {
-        app.world_mut().resource_mut::<Assets<Font>>().insert(&Handle::<Font>::default(), font);
+    if let Some(font) = faces.body.clone().map(Font::from_bytes) {
+        crate::engine_helpers::put(&mut app.world_mut().resource_mut::<Assets<Font>>(), &Handle::default(), font);
     }
     app.add_plugins((
         crate::hud_panels::HudStylePlugin { bold: faces.title },
@@ -215,7 +219,7 @@ pub(crate) fn shown(world: &World, entity: Entity) -> bool {
         match world.get::<Visibility>(e) {
             Some(Visibility::Hidden) => return false,
             Some(Visibility::Visible) => return true,
-            _ => at = world.get::<Parent>(e).map(|p| p.get()),
+            _ => at = world.get::<ChildOf>(e).map(|p| p.parent()),
         }
     }
     true
@@ -225,8 +229,9 @@ pub(crate) fn rect_of(world: &World, entity: Entity) -> Option<Rect> {
     let node = world.get::<ComputedNode>(entity)?;
     let visible = shown(world, entity);
     let k = node.inverse_scale_factor();
-    let center = world.get::<GlobalTransform>(entity)?.translation().truncate() * k;
-    (visible && !node.is_empty()).then(|| Rect::from_center_size(center, node.size() * k))
+    // Edges that share a pixel of the screen share a number here.
+    let pixels = Rect::from_center_size(world.get::<UiGlobalTransform>(entity)?.translation, node.size());
+    (visible && !node.is_empty()).then(|| Rect { min: pixels.min * k, max: pixels.max * k })
 }
 
 /// Names an entity by the first text under it.
@@ -236,7 +241,7 @@ pub(crate) fn describe(world: &World, entity: Entity) -> String {
         if let Some(text) = world.get::<Text>(e).filter(|t| !t.0.is_empty()) {
             return format!("{entity} {:?}", text.0);
         }
-        stack.extend(world.get::<Children>(e).into_iter().flat_map(|c| c.iter().copied()));
+        stack.extend(world.get::<Children>(e).into_iter().flat_map(|c| c.iter()));
     }
     format!("{entity}")
 }
@@ -244,7 +249,7 @@ pub(crate) fn describe(world: &World, entity: Entity) -> String {
 /// Boxes still drawn as a flat fill with a thin border: no chrome, no opt-out.
 pub(crate) fn flat_boxes(app: &mut App) -> Vec<String> {
     let world = app.world_mut();
-    let mut query = world.query_filtered::<(Entity, &Node, &BorderRadius, &BackgroundColor), (
+    let mut query = world.query_filtered::<(Entity, &Node, &BackgroundColor), (
         Without<Chrome>,
         Without<NoChrome>,
         Without<ImageNode>,
@@ -252,11 +257,11 @@ pub(crate) fn flat_boxes(app: &mut App) -> Vec<String> {
     )>();
     let found: Vec<Entity> = query
         .iter(world)
-        .filter(|(_, node, radius, fill)| {
+        .filter(|(_, node, fill)| {
             let solid = |v: Val| matches!(v, Val::Px(px) if px > 0.0);
             let b = node.border;
             solid(b.left) && solid(b.right) && solid(b.top) && solid(b.bottom)
-                && **radius == BorderRadius::DEFAULT
+                && node.border_radius == BorderRadius::DEFAULT
                 && fill.0.alpha() > 0.0
         })
         .map(|(e, ..)| e)
@@ -270,6 +275,20 @@ pub(crate) fn flat_boxes(app: &mut App) -> Vec<String> {
         .collect()
 }
 
+/// The size of a laid-out text in logical pixels, as [`rect_of`] gives them. The space a line was
+/// broken at stands at its end and takes no room; Bevy counts it.
+pub(crate) fn text_size(layout: &TextLayoutInfo) -> Vec2 {
+    let mut lines = std::collections::BTreeMap::<u32, (f32, f32)>::new();
+    for glyph in &layout.glyphs {
+        let half = glyph.atlas_info.rect.width() / 2.0;
+        let (from, to) = lines.entry(glyph.line_index).or_insert((f32::MAX, f32::MIN));
+        *from = from.min(glyph.position.x - half);
+        *to = to.max(glyph.position.x + half);
+    }
+    let ink = lines.values().map(|(from, to)| to - from).fold(0.0, f32::max);
+    Vec2::new(ink.min(layout.size.x), layout.size.y) / layout.scale_factor
+}
+
 /// Captions that are squeezed to nothing or cut off sideways by the box that clips them.
 pub(crate) fn cut_texts(app: &mut App) -> Vec<String> {
     let world = app.world_mut();
@@ -277,7 +296,7 @@ pub(crate) fn cut_texts(app: &mut App) -> Vec<String> {
     let texts: Vec<(Entity, String, Vec2, Option<Rect>)> = query
         .iter(world)
         .filter(|(_, text, ..)| !text.0.trim().is_empty())
-        .map(|(e, text, layout, clip)| (e, text.0.clone(), layout.size, clip.map(|c| c.clip)))
+        .map(|(e, text, layout, clip)| (e, text.0.clone(), text_size(layout), clip.map(crate::engine_helpers::clip_box)))
         .collect();
     let mut out = Vec::new();
     for (entity, text, need, clip) in texts {
@@ -285,7 +304,7 @@ pub(crate) fn cut_texts(app: &mut App) -> Vec<String> {
         let Some(node) = world.get::<ComputedNode>(entity).filter(|_| !hidden) else { continue };
         let k = node.inverse_scale_factor();
         // `Display::None` somewhere above leaves a zero-size parent as well.
-        let parent = world.get::<Parent>(entity).map(|p| p.get());
+        let parent = world.get::<ChildOf>(entity).map(|p| p.parent());
         let parent_empty = parent.and_then(|p| world.get::<ComputedNode>(p)).is_none_or(|n| n.is_empty());
         if parent_empty || world.get::<Node>(entity).is_some_and(|n| n.display == Display::None) {
             continue;
@@ -344,7 +363,7 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
             assert!(app.world().get::<NoChrome>(e).is_some(), "{name}: roster column opts out of chrome");
             let image = app.world().get::<ImageNode>(e).expect("roster column grain");
             assert!(matches!(image.image_mode, NodeImageMode::Tiled { .. }), "{name}: grain tiles");
-            let frame = app.world().get::<Parent>(e).unwrap().get();
+            let frame = app.world().get::<ChildOf>(e).unwrap().parent();
             assert_eq!(plate_of(&app, frame), Some(Plate::RivetedFrame), "{name}: the column's frame");
         }
         let sidebar = with::<LobbySidebar>(&mut app);
@@ -362,7 +381,7 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
         let maps: Vec<_> = with::<LobbyMinimapImage>(&mut app)
             .into_iter()
             .filter(|e| rect_of(app.world(), *e).is_some())
-            .map(|e| app.world().get::<Parent>(e).expect("frame").get())
+            .map(|e| app.world().get::<ChildOf>(e).expect("frame").parent())
             .collect();
         expect(&mut app, maps, Plate::MapFrame, "map frame");
 
@@ -371,14 +390,14 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
         for art in with::<LoadoutArt>(&mut app) {
             let world = app.world();
             let Some(picture) = rect_of(world, art) else { continue };
-            let frame = world.get::<Parent>(art).expect("frame").get();
+            let frame = world.get::<ChildOf>(art).expect("frame").parent();
             assert_eq!(plate_of(&app, frame), Some(Plate::Bezel), "{name}: picture frame");
-            let tile = world.get::<Parent>(frame).expect("tile").get();
+            let tile = world.get::<ChildOf>(frame).expect("tile").parent();
             let framed = rect_of(world, frame).expect("laid out");
             let outer = rect_of(world, tile).expect("laid out");
             assert!(outer.contains(framed.min) && outer.contains(framed.max), "{name}: picture leaves its tile");
             tiles += 1;
-            for &band in world.get::<Children>(tile).expect("tile").iter().filter(|c| **c != frame) {
+            for band in world.get::<Children>(tile).expect("tile").iter().filter(|c| *c != frame) {
                 let Some(band) = rect_of(world, band) else { continue };
                 assert!(!overlap(framed, band), "{name}: caption {band:?} on picture {picture:?}");
                 named += 1;
@@ -526,9 +545,9 @@ impl Coverage {
         let mut query = world.query::<(
             Entity,
             &ComputedNode,
-            &GlobalTransform,
+            &UiGlobalTransform,
             Option<&BackgroundColor>,
-            Option<&BorderRadius>,
+            Option<&Node>,
             Option<&ImageNode>,
             Option<&CalculatedClip>,
         )>();
@@ -536,11 +555,11 @@ impl Coverage {
         let layers = query
             .iter(world)
             .filter(|(e, node, ..)| !node.is_empty() && shown(world, *e))
-            .map(|(_, node, at, fill, radius, art, clip)| {
-                let rect = Rect::from_center_size(at.translation().truncate(), node.size());
-                let clip = clip.map_or(Rect::new(0.0, 0.0, 1e6, 1e6), |c| c.clip);
+            .map(|(_, node, at, fill, style, art, clip)| {
+                let rect = Rect::from_center_size(at.translation, node.size());
+                let clip = clip.map_or(Rect::new(0.0, 0.0, 1e6, 1e6), crate::engine_helpers::clip_box);
                 // A rounded fill does not reach its corners, so it counts as nothing.
-                let square = radius.is_none_or(|r| *r == BorderRadius::default());
+                let square = style.is_none_or(|style| style.border_radius == BorderRadius::DEFAULT);
                 let fill = fill.filter(|_| square).map_or(0.0, |c| c.0.alpha());
                 let art = art
                     .filter(|a| matches!(a.image_mode, NodeImageMode::Auto | NodeImageMode::Stretch) && a.rect.is_none())
@@ -566,7 +585,7 @@ impl Coverage {
                 let (w, h) = (image.width(), image.height());
                 let (u, v) = ((uv.x * w as f32) as u32, (uv.y * h as f32) as u32);
                 let texel = ((v.min(h - 1) * w + u.min(w - 1)) * 4 + 3) as usize;
-                through *= 1.0 - f32::from(image.data[texel]) / 255.0 * alpha;
+                through *= 1.0 - f32::from(crate::engine_helpers::pixels(image)[texel]) / 255.0 * alpha;
             }
         }
         1.0 - through
@@ -586,6 +605,10 @@ fn m71_no_battlefield_shows_through_the_bottom_right() {
             crate::gui::spawn_coh2_bottom_and_commander_hud(commands, icons, Faction::Soviet);
         });
         let k = app.world().resource::<UiScale>().0;
+        let mut parts = app.world_mut().query::<(&crate::hud_layout::HudPart, &bevy::ui::ComputedStackIndex)>();
+        let mut layer = |part| parts.iter(app.world()).find(|(p, _)| **p == part).unwrap().1.0;
+        use crate::hud_layout::HudPart;
+        assert!(layer(HudPart::Deck) < layer(HudPart::CommandCard), "the card lies over the end of the bar");
         let cover = Coverage::of(&mut app);
         let px = |v: f32| (v * k).round() as u32;
         let mut holes = Vec::new();
@@ -665,7 +688,7 @@ fn m71_counters_and_locked_captions_have_contrast() {
     });
     let mut plates = Vec::new();
     for text in [with::<crate::VpAlliesText>(&mut app), with::<crate::VpAxisText>(&mut app)].concat() {
-        let plate = app.world().get::<Parent>(text).expect("plate").get();
+        let plate = app.world().get::<ChildOf>(text).expect("plate").parent();
         assert_eq!(app.world().get::<BackgroundColor>(plate).map(|b| b.0), Some(crate::VP_BACKING));
         plates.push(rect_of(app.world(), plate).expect("laid out"));
     }
@@ -724,7 +747,7 @@ fn m71_building_bar_is_wide_and_centred() {
         let kind = sim.buildings.iter().find(|b| b.id == id).expect("a base").kind;
         let y = sim.height_at(x, z) + crate::building_bar_lift_m(kind);
         let scale = world.resource::<UiScale>().0;
-        let (camera, at) = world.query_filtered::<(&Camera, &GlobalTransform), With<crate::RtsCamera>>().single(world);
+        let (camera, at) = world.query_filtered::<(&Camera, &GlobalTransform), With<crate::RtsCamera>>().single(world).unwrap();
         let roof = camera.world_to_viewport(at, Vec3::new(x, y, z)).expect("in view") / scale;
         assert!(rect.center().distance(roof) < 1.5, "{w}x{h}: bar {:?}, roof {roof:?}", rect.center());
         // Half its health, half its inside.
@@ -756,12 +779,12 @@ fn a_long_room_ticket_stays_inside_the_sidebar() {
             .expect("the code");
         assert_eq!(app.world().get::<Text>(code).expect("text").0, ticket);
         let line = rect_of(app.world(), code).expect("shown");
-        let field = app.world().get::<Parent>(code).expect("its field").get();
+        let field = app.world().get::<ChildOf>(code).expect("its field").parent();
         let field = rect_of(app.world(), field).expect("shown");
         assert!(field.contains(line.min) && field.contains(line.max), "{w}x{h}: {line:?} outside {field:?}");
         let k = 1.0 / app.world().resource::<UiScale>().0;
         assert!(field.min.x >= 0.0 && field.max.x <= w * k, "{w}x{h}: {field:?} off screen");
-        let need = app.world().get::<TextLayoutInfo>(code).expect("layout").size;
+        let need = text_size(app.world().get::<TextLayoutInfo>(code).expect("layout"));
         assert!(need.x <= line.width() + 1.5 && need.y <= line.height() + 1.5, "{w}x{h}: {need:?} in {line:?}");
         assert!(line.height() > 30.0, "{w}x{h}: it wraps");
     }

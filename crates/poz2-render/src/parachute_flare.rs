@@ -11,8 +11,8 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use poz2_sim::SimWorld;
 
 use crate::flame_streams::match_secs;
@@ -361,7 +361,7 @@ pub(crate) fn sync_parachute_flares(
     mut canvas: Option<ResMut<FxCanvas>>,
     mut vfx: ResMut<CombatVfxState>,
     mut flares: Query<(Entity, &mut ParachuteFlare, &mut Transform, &mut Visibility, Has<Children>), Without<FlarePart>>,
-    mut parts: Query<(&Parent, &FlarePart, &mut Transform), Without<ParachuteFlare>>,
+    mut parts: Query<(&ChildOf, &FlarePart, &mut Transform), Without<ParachuteFlare>>,
     mut watched: Local<Option<f64>>,
 ) {
     let world = &sim.world;
@@ -383,7 +383,7 @@ pub(crate) fn sync_parachute_flares(
         if let Some(i) = mine.filter(|_| flare.by_sim) {
             unseen.swap_remove(i);
         } else if (flare.by_sim && age < flare.life - 0.6) || age < -0.3 || age > flare.life + SPENT_SECS {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
         }
     }
     for b in unseen {
@@ -411,7 +411,7 @@ pub(crate) fn sync_parachute_flares(
                         Mesh3d(art.meshes[i].clone()),
                         MeshMaterial3d(art.materials[i].clone()),
                         Transform::default(),
-                        bevy::pbr::NotShadowCaster,
+                        bevy::light::NotShadowCaster,
                         part,
                     ));
                 }
@@ -460,7 +460,7 @@ pub(crate) fn sync_parachute_flares(
     }
     // The canopy fills with a jerk, breathes, and folds once the star is out.
     for (parent, part, mut place) in &mut parts {
-        let Ok((_, flare, ..)) = flares.get(parent.get()) else { continue };
+        let Ok((_, flare, ..)) = flares.get(parent.parent()) else { continue };
         if *part == FlarePart::Canister {
             continue;
         }

@@ -16,6 +16,7 @@ use crate::SimResource;
 use crate::hud_scale::{MinimapPlace, hud_canvas};
 use crate::input::PlayerControlState;
 use crate::player_names::NameSource;
+use crate::ui_button::Interaction;
 use crate::ui_chrome::NoChrome;
 
 /// Side of the portrait.
@@ -71,7 +72,7 @@ pub fn cp_label(ability: &CommanderPreviewAbility) -> String {
     format!("{} CP", ability.cp)
 }
 
-pub(super) fn spawn_commander_well(row_box: &mut ChildBuilder, row: u8) {
+pub(super) fn spawn_commander_well(row_box: &mut ChildSpawnerCommands, row: u8) {
     row_box
         .spawn((
             CommanderWell(row),
@@ -88,7 +89,7 @@ pub(super) fn spawn_commander_well(row_box: &mut ChildBuilder, row: u8) {
                 ..default()
             },
             BackgroundColor(WELL_BG),
-            BorderColor(WELL_EDGE),
+            BorderColor::all(WELL_EDGE),
         ))
         .with_children(|well| {
             spawn_shade(well, row);
@@ -96,13 +97,13 @@ pub(super) fn spawn_commander_well(row_box: &mut ChildBuilder, row: u8) {
                 CommanderFace(row),
                 ImageNode::default(),
                 Node { width: Val::Percent(100.0), height: Val::Percent(100.0), display: Display::None, ..default() },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
 }
 
 /// Head and shoulders with a question mark over them, drawn from plain boxes.
-fn spawn_shade(well: &mut ChildBuilder, row: u8) {
+fn spawn_shade(well: &mut ChildSpawnerCommands, row: u8) {
     let part = |left: f32, top: f32, w: f32, h: f32| Node {
         position_type: PositionType::Absolute,
         left: Val::Px(left),
@@ -122,7 +123,7 @@ fn spawn_shade(well: &mut ChildBuilder, row: u8) {
             align_items: AlignItems::Center,
             ..default()
         },
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_children(|shade| {
         let (head, chest) = (18.0, 34.0);
@@ -130,27 +131,27 @@ fn spawn_shade(well: &mut ChildBuilder, row: u8) {
             (part((inside - head) / 2.0, 6.0, head, head), BorderRadius::MAX),
             (part((inside - chest) / 2.0, 26.0, chest, inside - 26.0), BorderRadius::top(Val::Px(14.0))),
         ] {
-            shade.spawn((node, radius, BackgroundColor(SHADE), NoChrome, PickingBehavior::IGNORE));
+            shade.spawn((Node { border_radius: radius, ..node }, BackgroundColor(SHADE), NoChrome, Pickable::IGNORE));
         }
         shade.spawn((
             Text::new("?"),
-            TextFont { font_size: 20.0, ..default() },
+            TextFont { font_size: FontSize::Px(20.0), ..default() },
             TextColor(HUD_GOLD),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
 
 /// The strip hangs off the right end of its row, `clear` pixels on, past the panel's edge.
-pub(super) fn spawn_ability_strip(row_box: &mut ChildBuilder, row: u8, clear: f32) {
+pub(super) fn spawn_ability_strip(row_box: &mut ChildSpawnerCommands, row: u8, clear: f32) {
     let line = |text: StripText, size: f32, color: Color| {
         (
             text,
             Text::default(),
-            TextFont { font_size: size, ..default() },
+            TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(color),
-            TextLayout::new_with_no_wrap(),
-            PickingBehavior::IGNORE,
+            TextLayout::no_wrap(),
+            Pickable::IGNORE,
         )
     };
     row_box
@@ -170,8 +171,8 @@ pub(super) fn spawn_ability_strip(row_box: &mut ChildBuilder, row: u8, clear: f3
                 ..default()
             },
             BackgroundColor(Color::srgba(0.04, 0.05, 0.065, 0.97)),
-            BorderColor(WELL_EDGE),
-            PickingBehavior::IGNORE,
+            BorderColor::all(WELL_EDGE),
+            Pickable::IGNORE,
         ))
         .with_children(|strip| {
             strip.spawn(line(StripText::Commander(row), 11.0, HUD_GOLD_BRIGHT));
@@ -189,7 +190,7 @@ pub(super) fn spawn_ability_strip(row_box: &mut ChildBuilder, row: u8, clear: f3
                                 AbilityPicture { row, slot },
                                 ImageNode::default(),
                                 Node { width: Val::Px(ABILITY_ICON), height: Val::Px(ABILITY_ICON), ..default() },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                             ));
                             tile.spawn(line(StripText::Cost { row, slot }, 11.0, HUD_GOLD));
                         });

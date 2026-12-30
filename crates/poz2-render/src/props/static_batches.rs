@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::pbr::NotShadowCaster;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use poz2_sim::SimWorld;
 
 /// Side (m) of the square piece of ground whose props are joined.
@@ -187,7 +187,7 @@ struct Joined {
 }
 
 impl Joined {
-    /// Adds `part` where `at` stands. The same arithmetic as Bevy's `mesh_functions.wgsl`:
+    /// Adds `part` where `at` stands. The same arithmetic as Bevy's `mesh_functions.wesl`:
     /// normals by the inverse transpose, tangents by the matrix itself, both normalized, and
     /// the tangent's side turned over by a mirroring transform.
     fn add(&mut self, part: &Source, at: &Transform) {
@@ -267,7 +267,7 @@ pub(super) fn join_still(world: &mut World, parts: &[PlacedPart], changing: &Has
             continue;
         }
         let (Some(material), Some(handle)) = (material, handle) else { continue };
-        let Some(source) = meshes.get(mesh.id()).and_then(Source::of) else { continue };
+        let Some(source) = crate::engine_helpers::readable_mesh(meshes, mesh.id()).and_then(Source::of) else { continue };
         let stands = at.compute_affine();
         // A squashed prop has no normals to carry over.
         let whole = stands.is_finite() && stands.matrix3.determinant().abs() > 1e-9;
@@ -512,7 +512,7 @@ mod tests {
             let earth = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::from_color(Color::srgb(0.5, 0.5, 0.45)));
             world.spawn((Mesh3d(ground), MeshMaterial3d(earth), Transform::from_translation(MIDDLE)));
             world.spawn((
-                DirectionalLight { shadows_enabled: true, illuminance: 6_000.0, ..default() },
+                DirectionalLight { shadow_maps_enabled: true, illuminance: 6_000.0, ..default() },
                 Transform::from_xyz(8.0, 9.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
             ));
             let parts = scatter(world, 100);

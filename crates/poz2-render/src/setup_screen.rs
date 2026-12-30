@@ -15,6 +15,7 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
+use crate::ui_button::{Button, Interaction};
 use crate::asset_packer_ui::{AssetPacker, AssetPackerPlugin, PACK_BUTTON_LABEL};
 
 const BG: Color = Color::srgb(0.07, 0.08, 0.09);
@@ -105,7 +106,7 @@ pub fn run_locate_screen(reason: &str) -> LocateOutcome {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: format!("{} v{} - Locate Company of Heroes 2", poz2_version::PRODUCT_NAME, poz2_version::POZ2_VERSION),
-                    resolution: bevy::window::WindowResolution::new(980.0, 640.0),
+                    resolution: bevy::window::WindowResolution::new(980, 640),
                     ..default()
                 }),
                 ..default()
@@ -150,7 +151,7 @@ impl Plugin for LocateScreenPlugin {
     }
 }
 
-fn spawn_button(parent: &mut ChildBuilder<'_>, button: SetupButton, label: &str, width: Val, color: Color) {
+fn spawn_button(parent: &mut ChildSpawnerCommands<'_>, button: SetupButton, label: &str, width: Val, color: Color) {
     parent
         .spawn((
             Button,
@@ -166,10 +167,10 @@ fn spawn_button(parent: &mut ChildBuilder<'_>, button: SetupButton, label: &str,
                 ..default()
             },
             BackgroundColor(color),
-            BorderColor(EDGE),
+            BorderColor::all(EDGE),
         ))
         .with_children(|b| {
-            b.spawn((Text::new(label), TextFont { font_size: 15.0, ..default() }, TextColor(PAPER)));
+            b.spawn((Text::new(label), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(PAPER)));
         });
 }
 
@@ -195,10 +196,10 @@ fn spawn_locate_ui(mut commands: Commands, state: Res<LocateState>) {
                     ..default()
                 },
                 BackgroundColor(PANEL),
-                BorderColor(EDGE),
+                BorderColor::all(EDGE),
             ))
             .with_children(|panel| {
-                panel.spawn((Text::new("Locate Company of Heroes 2"), TextFont { font_size: 30.0, ..default() }, TextColor(GOLD)));
+                panel.spawn((Text::new("Locate Company of Heroes 2"), TextFont { font_size: FontSize::Px(30.0), ..default() }, TextColor(GOLD)));
                 panel.spawn((
                     Text::new(
                         "Platoon of Zeroes 2 plays with the game files of your own Steam copy of Company of Heroes 2, \
@@ -208,7 +209,7 @@ fn spawn_locate_ui(mut commands: Commands, state: Res<LocateState>) {
                          Linux:   ~/.local/share/Steam/steamapps/common/Company of Heroes 2\n\
                          Tip: in Steam, right-click Company of Heroes 2 > Manage > Browse local files, then copy that folder's path.",
                     ),
-                    TextFont { font_size: 14.0, ..default() },
+                    TextFont { font_size: FontSize::Px(14.0), ..default() },
                     TextColor(PAPER),
                 ));
                 panel
@@ -222,10 +223,10 @@ fn spawn_locate_ui(mut commands: Commands, state: Res<LocateState>) {
                             ..default()
                         },
                         BackgroundColor(Color::srgb(0.04, 0.04, 0.05)),
-                        BorderColor(GOLD),
+                        BorderColor::all(GOLD),
                     ))
                     .with_children(|field| {
-                        field.spawn((PathFieldText, Text::new(""), TextFont { font_size: 16.0, ..default() }, TextColor(PAPER)));
+                        field.spawn((PathFieldText, Text::new(""), TextFont { font_size: FontSize::Px(16.0), ..default() }, TextColor(PAPER)));
                     });
                 panel
                     .spawn(Node { column_gap: Val::Px(8.0), flex_wrap: FlexWrap::Wrap, ..default() })
@@ -239,7 +240,7 @@ fn spawn_locate_ui(mut commands: Commands, state: Res<LocateState>) {
                 } else {
                     "Steam libraries on this PC (click one to check it):".to_string()
                 };
-                panel.spawn((Text::new(heading), TextFont { font_size: 13.0, ..default() }, TextColor(MUTED)));
+                panel.spawn((Text::new(heading), TextFont { font_size: FontSize::Px(13.0), ..default() }, TextColor(MUTED)));
                 panel
                     .spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), ..default() })
                     .with_children(|col| {
@@ -247,7 +248,7 @@ fn spawn_locate_ui(mut commands: Commands, state: Res<LocateState>) {
                             spawn_button(col, SetupButton::Library(i), &lib.display().to_string(), Val::Percent(100.0), BTN_IDLE);
                         }
                     });
-                panel.spawn((StatusText, Text::new(""), TextFont { font_size: 15.0, ..default() }, TextColor(ERR_RED)));
+                panel.spawn((StatusText, Text::new(""), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(ERR_RED)));
                 panel
                     .spawn(Node { column_gap: Val::Px(10.0), ..default() })
                     .with_children(|row| {
@@ -262,13 +263,13 @@ fn spawn_locate_ui(mut commands: Commands, state: Res<LocateState>) {
                 if let Some(p) = crate::startup::app_log_path() {
                     footer.push_str(&format!("Log: {}", p.display()));
                 }
-                panel.spawn((Text::new(footer), TextFont { font_size: 12.0, ..default() }, TextColor(MUTED)));
+                panel.spawn((Text::new(footer), TextFont { font_size: FontSize::Px(12.0), ..default() }, TextColor(MUTED)));
             });
         });
 }
 
 fn type_into_field(
-    mut events: EventReader<KeyboardInput>,
+    mut events: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<LocateState>,
     packer: Res<AssetPacker>,
@@ -367,7 +368,7 @@ fn handle_setup_buttons(
     mut buttons: Query<(&Interaction, &SetupButton, &mut BackgroundColor), Changed<Interaction>>,
     mut state: ResMut<LocateState>,
     mut packer: ResMut<AssetPacker>,
-    mut exit: EventWriter<AppExit>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     for (interaction, button, mut bg) in &mut buttons {
         let idle = if *button == SetupButton::UseFolder { BTN_GO } else { BTN_IDLE };
@@ -407,7 +408,7 @@ fn handle_setup_buttons(
                         }
                     }
                     SetupButton::Quit => {
-                        exit.send(AppExit::Success);
+                        exit.write(AppExit::Success);
                     }
                     SetupButton::Library(i) => {
                         if let Some(lib) = state.libraries.get(i).cloned() {
@@ -476,11 +477,11 @@ fn refresh_setup_text(
     }
 }
 
-fn exit_after_success(mut state: ResMut<LocateState>, time: Res<Time>, mut exit: EventWriter<AppExit>) {
+fn exit_after_success(mut state: ResMut<LocateState>, time: Res<Time>, mut exit: MessageWriter<AppExit>) {
     if let Some(left) = state.exit_in.as_mut() {
         *left -= time.delta_secs();
         if *left <= 0.0 {
-            exit.send(AppExit::Success);
+            exit.write(AppExit::Success);
         }
     }
 }
@@ -505,7 +506,7 @@ mod tests {
             profiles_json: Some(folder.0.join("profiles.json")),
             exit_in: None,
         })
-        .add_event::<AppExit>()
+        .add_message::<AppExit>()
         .add_plugins((AssetPackerPlugin { remember: false }, LocateScreenPlugin));
         app.insert_resource(folder.packer());
         settle(&mut app);

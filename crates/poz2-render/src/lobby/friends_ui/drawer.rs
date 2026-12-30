@@ -20,6 +20,7 @@ use crate::keybinds::KeybindConfig;
 use crate::lobby::profile_setup::ProfileSetup;
 use crate::lobby::search_bar::SearchBar;
 use crate::lobby::LobbyLabelFit;
+use crate::ui_button::{Button, Interaction};
 use crate::ui_theme::{DarkGround, Face, ThemeRoot, Veil, hairline};
 
 /// With the War Room, the match browser and the panels, over all of them. The windows that take
@@ -132,7 +133,7 @@ fn badge(friends: &FriendsState) -> String {
 /// them where `width` is `Auto`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn press(
-    parent: &mut ChildBuilder<'_>,
+    parent: &mut ChildSpawnerCommands<'_>,
     kind: impl Bundle,
     label: &str,
     look: ThemedButton,
@@ -151,15 +152,15 @@ pub(super) fn press(
         border: UiRect::bottom(Val::Px(2.0)),
         ..default()
     };
-    let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
+    let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
     parent.spawn((Button, kind, look, node, flat)).with_children(|b| {
         let mut letters = b.spawn((
             Text::new(label),
-            TextFont { font_size: size, ..default() },
+            TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(PAPER),
-            TextLayout::new_with_linebreak(bevy::text::LineBreak::NoWrap),
+            TextLayout::linebreak(bevy::text::LineBreak::NoWrap),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             role,
         ));
         if width != Val::Auto {
@@ -193,7 +194,7 @@ pub(crate) fn spawn_dock(mut commands: Commands) {
             let news = Node { width: Val::Px(9.0), height: Val::Px(9.0), flex_shrink: 0.0, margin: UiRect::left(Val::Px(6.0)), display: Display::None, ..default() };
             let invites = (FriendsButton::DockInvites, DockInvites);
             press(dock, invites, "", ThemedButton::Segment, Val::Auto, DOCK_H, 14.0, DockText::Invites);
-            dock.spawn((DockNews, Skin::Pip(true), news, BackgroundColor(Color::NONE), BorderColor(Color::NONE)));
+            dock.spawn((DockNews, Skin::Pip(true), news, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE)));
             let friends = SocialButton::Open(Sheet::Friends);
             press(dock, friends, "FRIENDS", ThemedButton::Segment, Val::Auto, DOCK_H, 14.0, DockText::Friends);
         });
@@ -218,8 +219,8 @@ pub(crate) fn spawn_drawer(mut commands: Commands) {
     };
     // Its ground goes on under the dock.
     let foot = Node { right: Val::Px(0.0), top: Val::Auto, width: Val::Px(DRAWER_W), height: Val::Px(DOCK_H), ..shade.clone() };
-    let under = || (GlobalZIndex(DRAWER_Z), ZIndex(DRAWER_OVER - 1), FocusPolicy::Pass, PickingBehavior::IGNORE);
-    let flat = (BackgroundColor(Color::NONE), BorderColor(Color::NONE));
+    let under = || (GlobalZIndex(DRAWER_Z), ZIndex(DRAWER_OVER - 1), FocusPolicy::Pass, Pickable::IGNORE);
+    let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE));
     commands.spawn((SlidesOut, ThemeRoot, DarkGround, NoChrome, Skin::Room, foot, flat, under()));
     commands
         .spawn((SlidesOut, ThemeRoot, DarkGround, NoChrome, shade, under()))
@@ -240,7 +241,7 @@ pub(crate) fn spawn_drawer(mut commands: Commands) {
                 ..column(10.0)
             },
             BackgroundColor(DRAWER_BG),
-            BorderColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             FocusPolicy::Block,
             Interaction::default(),
             GlobalZIndex(DRAWER_Z),
@@ -267,7 +268,7 @@ pub(crate) fn spawn_drawer(mut commands: Commands) {
         });
 }
 
-fn spawn_friends(page: &mut ChildBuilder<'_>) {
+fn spawn_friends(page: &mut ChildSpawnerCommands<'_>) {
     page.spawn((TopCards, column(LINE_GAP))).with_children(|top| {
         text(top, "", 16.0, BRASS, None, FriendText::PendingTitle(FriendList::Top));
         for i in 0..TOP_CARDS as u8 {
@@ -290,7 +291,7 @@ fn spawn_friends(page: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_invites(page: &mut ChildBuilder<'_>) {
+fn spawn_invites(page: &mut ChildSpawnerCommands<'_>) {
     text(page, "", 16.0, BRASS, None, FriendText::PendingTitle(FriendList::Invites));
     let about = "Friends who ask you into their party, and players who want to be your friend.";
     text(page, about, 12.0, MUTED, None, ());
@@ -303,7 +304,7 @@ fn spawn_invites(page: &mut ChildBuilder<'_>) {
 }
 
 /// Somebody who waits for an answer, with the two answers as wide as the drawer allows.
-fn pending_card(parent: &mut ChildBuilder<'_>, list: FriendList, i: u8) {
+fn pending_card(parent: &mut ChildSpawnerCommands<'_>, list: FriendList, i: u8) {
     let node = Node {
         width: Val::Percent(100.0),
         height: Val::Px(CARD_H),

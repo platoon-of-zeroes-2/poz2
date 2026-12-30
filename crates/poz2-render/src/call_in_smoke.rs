@@ -510,13 +510,13 @@ fn light_canister(commands: &mut Commands, shared: &SharedAssets, signal: &CallS
                 Mesh3d(shared.vfx_sphere_mesh.clone()),
                 MeshMaterial3d(shared.mat_flare_core.clone()),
                 Transform::from_translation(top + lift).with_scale(Vec3::ZERO),
-                bevy::pbr::NotShadowCaster,
-                bevy::pbr::NotShadowReceiver,
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
                 PointLight {
                     color: Color::srgb(1.0, 0.2, 0.12),
                     intensity: 0.0,
                     range: 13.0,
-                    shadows_enabled: false,
+                    shadow_maps_enabled: false,
                     ..default()
                 },
                 SignalFlare { seed },
@@ -574,8 +574,8 @@ pub(crate) fn sync_call_signals(
     mut vfx: ResMut<CombatVfxState>,
     mut signals: ResMut<CallSignals>,
     mut canisters: Query<(Entity, &mut SignalCanister, &Transform, &mut Visibility), Without<SignalFlare>>,
-    mut flares: Query<(&Parent, &SignalFlare, &mut Transform, &mut PointLight), Without<SignalCanister>>,
-    mut sfx: Option<ResMut<Events<GameSfx>>>,
+    mut flares: Query<(&ChildOf, &SignalFlare, &mut Transform, &mut PointLight), Without<SignalCanister>>,
+    mut sfx: Option<ResMut<Messages<GameSfx>>>,
 ) {
     let world = &sim.world;
     let viewer = pov_team(sim.fog_pov);
@@ -590,7 +590,7 @@ pub(crate) fn sync_call_signals(
         if let Some(sfx) = sfx.as_deref_mut()
             && projectile_seen(world, viewer, call.team, call.x, call.z)
         {
-            sfx.send(GameSfx::SignalSmoke {
+            sfx.write(GameSfx::SignalSmoke {
                 x: call.x,
                 z: call.z,
                 flare: call.tone == SignalTone::Red,
@@ -605,7 +605,7 @@ pub(crate) fn sync_call_signals(
             can.out += dt;
             // The world it was lit in is gone: so is the canister.
             if can.out >= SIGNAL_BURN_OUT_SECS || world.tick < 2 {
-                commands.entity(ent).despawn_recursive();
+                commands.entity(ent).despawn();
                 continue;
             }
         }
@@ -633,7 +633,7 @@ pub(crate) fn sync_call_signals(
     // The flare itself spits and flickers under its smoke.
     let now = time.elapsed_secs();
     for (parent, flare, mut tf, mut light) in &mut flares {
-        let strength = canisters.get(parent.get()).map_or(0.0, |(_, c, _, _)| canister_strength(c.age, c.out));
+        let strength = canisters.get(parent.parent()).map_or(0.0, |(_, c, _, _)| canister_strength(c.age, c.out));
         let p = flare.seed * 40.0;
         let flicker = 0.8 + 0.2 * (now * 23.0 + p).sin() * (now * 14.3 + p * 1.7).cos() + 0.08 * (now * 61.0 + p).sin();
         tf.scale = Vec3::splat(0.17 * strength * flicker);
@@ -776,14 +776,14 @@ mod tests {
             world.insert_resource(CombatVfxState::default());
             world.insert_resource(CallSignals::default());
             world.insert_resource(Time::<()>::default());
-            world.insert_resource(Events::<GameSfx>::default());
+            world.insert_resource(Messages::<GameSfx>::default());
             let mut each = Schedule::default();
             each.add_systems(sync_call_signals);
             for _ in 0..3 {
                 each.run(&mut world);
             }
             assert_eq!(world.query::<&SignalCanister>().iter(&world).count(), 3, "three canisters mark the call");
-            let mut sounds = world.resource_mut::<Events<GameSfx>>();
+            let mut sounds = world.resource_mut::<Messages<GameSfx>>();
             sounds
                 .drain()
                 .map(|s| match s {
@@ -846,7 +846,7 @@ mod tests {
             let mesh = signal_canister_mesh(tone);
             let n = mesh.count_vertices();
             assert!(n > 700, "{n} vertices");
-            let Some(bevy::render::mesh::VertexAttributeValues::Float32x4(c)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
                 panic!("vertex colours");
             };
             assert_eq!(c.len(), n);

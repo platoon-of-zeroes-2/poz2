@@ -8,7 +8,7 @@ use crate::building_texture_audit::modded_vfs;
 use crate::units::{self, ARMOUR_PAINT_BRIGHT, ARMOUR_TINT, PreloadedUnitArt, UnitArtKind, UnitMaterialImages, WinterPaint};
 
 fn painted(paint: f32) -> UnitMaterialImages {
-    UnitMaterialImages { diffuse: Some(Handle::weak_from_u128(7)), paint: Some(paint), ..default() }
+    UnitMaterialImages { diffuse: Some(crate::handle_from_u128(7)), paint: Some(paint), ..default() }
 }
 
 fn hull(paint: f32) -> StandardMaterial {

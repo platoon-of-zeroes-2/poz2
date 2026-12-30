@@ -4,6 +4,7 @@ use super::*;
 use crate::lobby::{LobbyOverlayLayer, REPLAY_FORMAT_VERSION, SavedReplay};
 use crate::m20_replay_tests::flat_world;
 use crate::party_and_ladder::tests::{SIZES, settle};
+use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, lobby_app, overlap, rect_of, with};
 
 const LONG: &str = "Oberstleutnant Wolfgang Longname";
@@ -76,14 +77,14 @@ fn lines(app: &mut App) -> Vec<String> {
 
 /// Every button of the sheet is on the screen and clear of the others.
 fn check_sheet(app: &mut App, what: &str) {
-    let size = app.world_mut().query::<&Window>().single(app.world()).size();
+    let size = app.world_mut().query::<&Window>().single(app.world()).unwrap().size();
     let screen = Rect::from_corners(Vec2::ZERO, size / app.world().resource::<UiScale>().0);
     let sheet = |world: &World, mut e: Entity| loop {
         if let Some(layer) = world.get::<LobbyOverlayLayer>(e) {
             break *layer == LobbyOverlayLayer::ReplaysModal;
         }
-        let Some(parent) = world.get::<Parent>(e) else { break false };
-        e = parent.get();
+        let Some(parent) = world.get::<ChildOf>(e) else { break false };
+        e = parent.parent();
     };
     let all = with::<Button>(app).into_iter().filter(|e| sheet(app.world(), *e));
     let boxes: Vec<Rect> = all.filter_map(|e| rect_of(app.world(), e)).collect();
@@ -130,7 +131,7 @@ fn the_card_and_the_takeover_fit() {
             let pane = with::<ReplayDetails>(&mut app)[0];
             let pane = rect_of(app.world(), pane).unwrap();
             let body = with::<DetailsBody>(&mut app)[0];
-            for part in app.world().get::<Children>(body).unwrap().iter().copied().collect::<Vec<_>>() {
+            for part in app.world().get::<Children>(body).unwrap().iter().collect::<Vec<_>>() {
                 let Some(rect) = rect_of(app.world(), part) else { continue };
                 assert!(pane.contains(rect.min) && pane.contains(rect.max), "{what}: {rect:?} outside {pane:?}");
             }
@@ -165,7 +166,7 @@ fn a_moment_and_a_seat_are_chosen() {
     let track = with::<TakeoverTrack>(&mut app)[0];
     app.world_mut().entity_mut(track).insert((
         Interaction::Pressed,
-        RelativeCursorPosition { normalized: Some(Vec2::new(0.5, 0.5)), ..default() },
+        RelativeCursorPosition { normalized: Some(Vec2::new(0.5, 0.5) - 0.5), ..default() },
     ));
     app.world_mut().run_schedule(Update);
     assert_eq!(lobby(&app).takeover.unwrap().tick, (end - 240) / 2 / 8 * 8);

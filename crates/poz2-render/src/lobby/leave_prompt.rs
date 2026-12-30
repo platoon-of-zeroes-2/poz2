@@ -13,6 +13,7 @@ use super::widgets::{button, row, set_text, text};
 use super::*;
 use crate::SessionPeerBridge;
 use crate::gui::PauseMenuState;
+use crate::ui_button::Interaction;
 use crate::player_cards::CARD_Z;
 
 /// Over a player's card and the toast of the friends list.
@@ -165,7 +166,7 @@ fn spawn_leave_prompt(mut commands: Commands) {
                     },
                     crate::ui_chrome::NoChrome,
                     BackgroundColor(GUNMETAL_PANEL),
-                    BorderColor(BRASS),
+                    BorderColor::all(BRASS),
                 ))
                 .with_children(|panel| {
                     text(panel, "", 20.0, MILITARY_BRASS, None, LeaveText::Title);
@@ -186,7 +187,7 @@ fn drive_leave_prompt(
     bridge: Option<Res<SessionPeerBridge>>,
     sim: Option<Res<crate::SimResource>>,
     mut pause_menu: Option<ResMut<PauseMenuState>>,
-    mut exit: EventWriter<AppExit>,
+    mut exit: MessageWriter<AppExit>,
     clicks: Query<(&LeaveButton, &Interaction), Changed<Interaction>>,
     mut roots: Query<&mut Node, With<LeavePromptRoot>>,
     mut looks: Query<(&LeaveButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
@@ -212,7 +213,7 @@ fn drive_leave_prompt(
                 }
             }
             (LeaveButton::Leave, LeaveVia::Desktop) => {
-                exit.send(AppExit::Success);
+                exit.write(AppExit::Success);
             }
         }
     }
@@ -224,7 +225,7 @@ fn drive_leave_prompt(
         let (fill, border) = if *kind == LeaveButton::Stay { (GO, GO_EDGE) } else { (AXIS, STEEL_EDGE) };
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
+        edge.set_if_neq(BorderColor::all(border));
     }
     for (role, mut line) in &mut lines {
         let want = match role {

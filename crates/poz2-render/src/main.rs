@@ -16,6 +16,7 @@ mod ambient_occlusion;
 mod asset_packer_ui;
 mod bug_report;
 mod camera;
+mod engine_helpers;
 mod frame_threads;
 mod gpu_profile;
 mod graphics_presets;
@@ -25,6 +26,7 @@ mod memory_budget;
 mod menu_scene;
 mod match_loading;
 mod match_opening;
+#[cfg(test)]
 mod mesh_memory;
 #[cfg(feature = "trace")]
 mod perf_trace;
@@ -38,6 +40,7 @@ mod lobby;
 mod main_menu;
 mod map_vetoes;
 mod menu_themes;
+mod ui_button;
 mod ui_theme;
 mod mod_hotreload;
 mod mod_manager;
@@ -102,6 +105,8 @@ mod showcase_capture;
 mod ui_chrome;
 mod ui_font;
 mod ui_park;
+mod ui_layout_fixes;
+mod ui_scroll;
 mod weapon_silhouettes;
 
 // Units: soldiers, crews and vehicles
@@ -168,6 +173,8 @@ mod fog_shade;
 mod footing;
 mod ground_paint;
 mod ground_sheets;
+mod sheet_normals;
+mod shaders_ready;
 mod ground_stamps;
 mod ground_tiles;
 mod building_wear;
@@ -253,6 +260,7 @@ mod vehicle_mesh_audit;
 #[cfg(test)]
 mod weapon_visuals_tests;
 
+use engine_helpers::handle_from_u128;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::io::Write;
@@ -264,14 +272,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bevy::app::AppExit;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
-use bevy::pbr::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::prelude::*;
-use bevy::render::mesh::skinning::SkinnedMeshInverseBindposes;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
@@ -720,7 +728,7 @@ struct TerritoryBorders {
 /// The heightfield mesh. It receives shadows but never casts one: a 545² map is ~420k
 /// triangles, and rasterizing it into every shadow cascade cost more than the whole scene.
 #[derive(Component)]
-#[require(bevy::pbr::NotShadowCaster)]
+#[require(bevy::light::NotShadowCaster)]
 struct TerrainSurface;
 
 #[derive(Resource, Default)]
@@ -981,8 +989,8 @@ fn apply_game_options(options: Res<GameOptions>, mut volume: ResMut<GlobalVolume
     }
     set_unique_player_colors(options.unique_player_colors);
     let want = options.master_volume.clamp(0.0, 1.0);
-    if (volume.volume.get() - want).abs() > f32::EPSILON {
-        *volume = GlobalVolume::new(want);
+    if (volume.volume.to_linear() - want).abs() > f32::EPSILON {
+        *volume = GlobalVolume::new(bevy::audio::Volume::Linear(want));
     }
 }
 
@@ -1117,7 +1125,7 @@ fn apply_camera_zoom_ceiling(
     mut q: Query<(&mut RtsCamera, &mut Transform)>,
     mut state: Local<CameraZoomCeilingState>,
 ) {
-    let Ok((mut cam, mut transform)) = q.get_single_mut() else {
+    let Ok((mut cam, mut transform)) = q.single_mut() else {
         return;
     };
     let ceiling = active_max_camera_distance(options.as_deref().map(GameOptions::camera_zoom).unwrap_or_default());
@@ -1184,7 +1192,7 @@ fn apply_options_scroll_speed(
     mut q: Query<(&mut RtsCamera, &mut Transform)>,
     mut last: Local<Option<Vec3>>,
 ) {
-    let Ok((mut cam, mut transform)) = q.get_single_mut() else {
+    let Ok((mut cam, mut transform)) = q.single_mut() else {
         return;
     };
     let prev = last.replace(cam.focus);
@@ -1210,7 +1218,7 @@ fn apply_options_scroll_speed(
         return;
     }
     let edge_pan = mouse.is_some_and(|mouse| {
-        windows.get_single().is_ok_and(|win| camera::edge_pan(win, ctrl.as_deref(), &mouse) != (0.0, 0.0))
+        windows.single().is_ok_and(|win| camera::edge_pan(win, ctrl.as_deref(), &mouse) != (0.0, 0.0))
     });
     let factor = options_pan_factor(&options, key_pan, edge_pan);
     if (factor - 1.0).abs() < 1e-3 {
@@ -1377,7 +1385,7 @@ impl Default for MapAtmosphere {
 fn apply_map_atmosphere(
     atmo: Res<MapAtmosphere>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform), Without<sky_ibl::SoldierFillLight>>,
-    mut ambient: ResMut<AmbientLight>,
+    mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
     mut cameras: Query<&mut DistanceFog>,
     mut applied_to_camera: Local<bool>,
@@ -1443,7 +1451,7 @@ pub fn apply_retail_atmosphere(
     atmo: &RetailAtmosphere,
     sun: &mut DirectionalLight,
     sun_transform: &mut Transform,
-    ambient: &mut AmbientLight,
+    ambient: &mut GlobalAmbientLight,
     clear: &mut ClearColor,
     fog: Option<&mut DistanceFog>,
 ) {
@@ -2255,7 +2263,7 @@ fn animate_vehicle_treads_and_wheels(
         if mat.0.id() != owned.id() {
             continue;
         }
-        if let Some(material) = assets.get_mut(owned.id()) {
+        if let Some(mut material) = assets.get_mut(owned.id()) {
             let shift = if scroll.uv_axis == 0 {
                 Vec2::new(tread.offset, 0.0)
             } else {
@@ -2480,7 +2488,7 @@ fn spawn_autocannon_rounds(
             Mesh3d(shared.tracer_mesh.clone()),
             MeshMaterial3d(shared.mat_tracer.clone()),
             Transform::from_translation(muzzle).with_scale(Vec3::ZERO),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             TracerRound {
                 from: muzzle,
                 to,
@@ -2901,6 +2909,16 @@ fn install_crash_log_hook() {
     }));
 }
 
+/// What the graphics card refuses, or has no memory left for, ends the client with an entry in the
+/// crash log and a popup. Bevy would close the window without a word.
+fn graphics_error_is_a_crash(
+    error: &bevy::render::error_handler::RenderError,
+    _: &mut World,
+    _: &mut World,
+) -> bevy::render::error_handler::RenderErrorPolicy {
+    panic!("the graphics card reports an error ({:?}): {}", error.ty, error.description)
+}
+
 fn main() -> std::process::ExitCode {
     // Milestone 76 (BUG-430): carry a pre-rebrand `opencoh2` data folder over once, before
     // anything reads or writes the new `poz2` one.
@@ -2949,7 +2967,7 @@ fn locate_install(args: &Args) -> Result<Option<PathBuf>> {
         }
         Err(err) => {
             if args.capture_suite.is_some() || args.fps_bench.is_some() {
-                return Err(err).context("failed to locate local Company of Heroes 2 installation");
+                return Err(anyhow::Error::from(err).context("failed to locate local Company of Heroes 2 installation"));
             }
             let reason = match &args.coh2_dir {
                 Some(dir) => format!(
@@ -2963,7 +2981,7 @@ fn locate_install(args: &Args) -> Result<Option<PathBuf>> {
                 setup_screen::LocateOutcome::Chosen(dir) => {
                     slog!("Restarting POZ2 with {}", dir.display());
                     startup::relaunch_with_coh2_dir(&dir)
-                        .context("could not restart POZ2 after choosing the folder; start it again")?;
+                        .map_err(|e| anyhow::Error::from(e).context("could not restart POZ2 after choosing the folder; start it again"))?;
                 }
                 setup_screen::LocateOutcome::Cancelled => {
                     slog!("Locate screen closed without a folder.");
@@ -3015,7 +3033,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     );
 
     let map = ScenarioMap::load_from_vfs(&vfs, &args.map)
-        .with_context(|| format!("failed to load scenario matching '{}'", args.map))?;
+        .map_err(|e| anyhow::Error::from(e).context(format!("failed to load scenario matching '{}'", args.map)))?;
     let minimap_img = map.load_minimap_rgba(&vfs);
 
     let t_splat = Instant::now();
@@ -3118,7 +3136,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     } else {
         (args.width.unwrap_or(1440.0), args.height.unwrap_or(900.0))
     };
-    let mut resolution = bevy::window::WindowResolution::new(win_w, win_h);
+    let mut resolution = bevy::window::WindowResolution::new(win_w as u32, win_h as u32);
     if capture_mode || args.fps_bench.is_some() {
         resolution.set_scale_factor_override(Some(1.0));
     }
@@ -3129,7 +3147,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     };
     // M75 (BUG-419): open in a safe startup Display Mode (captures stay windowed).
     // Exclusive Fullscreen is applied by `display_mode::apply_display_mode` once Bevy has discovered
-    // monitors, preventing Bevy 0.15's `Unable to get monitor.` panic on window creation.
+    // monitors, which it has not when it creates the window.
     let window_mode = if capture_mode || args.fps_bench.is_some() {
         bevy::window::WindowMode::Windowed
     } else {
@@ -3313,7 +3331,6 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 ..default()
             }),
     )
-    .add_plugins(mesh_memory::MeshMemoryPlugin)
     // What a match draws goes to the card as it is read, and what the load leaves over goes back.
     .add_plugins((texture_upload::TextureUploadPlugin, memory_budget::MemoryBudgetPlugin))
     .add_plugins(Coh2TerrainPlugin)
@@ -3325,7 +3342,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins(seated::SeatedPlugin)
     // M85: the worn ground retail lays under every base and emplacement.
     .add_plugins(ground_stamps::GroundStampsPlugin)
-    .add_plugins(ground_sheets::GroundSheetsPlugin)
+    .add_plugins((ground_sheets::GroundSheetsPlugin, sheet_normals::SheetNormalsPlugin, shaders_ready::ShadersReadyPlugin))
+    .insert_resource(bevy::render::error_handler::RenderErrorHandler(graphics_error_is_a_crash))
     .add_plugins(ice_surface::IceSheetPlugin)
     .add_plugins((structure_looks::StructureLooksPlugin, building_wear::BuildingWearPlugin))
     // M85: structures are built stage by stage, as retail builds them.
@@ -3339,7 +3357,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // Milestone 27 Lane B: retail sky dome, environment-cubemap ambient, soldier fill
     // light and post-processing (`sky_ibl.rs`).
     .add_plugins(sky_ibl::SkyIblPlugin)
-    .add_plugins(FrameTimeDiagnosticsPlugin)
+    .add_plugins((FrameTimeDiagnosticsPlugin::default(), ui_button::ButtonPlugin, ui_scroll::UiScrollPlugin, ui_layout_fixes::UiLayoutFixesPlugin))
     // Milestone 26 Lane B HUD (minimap actions, Detonate buttons, VP polish) and the
     // retail cursors.
     .add_plugins((gui::M26HudPlugin, gui::cursor::RetailCursorPlugin))
@@ -3357,9 +3375,10 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .insert_resource(DirectionalLightShadowMap { size: 2048 })
     .add_plugins(graphics_presets::GraphicsPresetsPlugin { limit_frames: !capture_mode && args.fps_bench.is_none() })
     .insert_resource(ClearColor(Color::srgb(0.24, 0.28, 0.34)))
-    .insert_resource(AmbientLight {
+    .insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.72, 0.76, 0.84),
         brightness: 185.0,
+        ..default()
     })
     .insert_resource(VfsResource {
         install_dir: install_dir.clone(),
@@ -3400,7 +3419,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .insert_resource(TerritoryBorders {
         segments: border_segments,
     })
-    .add_event::<GameSfx>()
+    .add_message::<GameSfx>()
     .insert_resource(PlayerControlState::default())
     .init_resource::<usf_rack::RackBadgeRects>()
     .insert_resource(CommanderModalState::default())
@@ -3451,17 +3470,23 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // #48: the planes on the maps move with those in the sky, over the laid-out map.
     .add_systems(
         PostUpdate,
-        minimap::fly_map_planes.after(bevy::ui::UiSystem::Layout).before(bevy::transform::TransformSystem::TransformPropagate),
+        minimap::fly_map_planes.before(bevy::ui::UiSystems::Layout),
     )
     // M70: upload the targeting sprites every aim system of this frame drew.
-    .add_systems(PostUpdate, reticle::flush_reticle_canvas)
+    .add_systems(PostUpdate, reticle::flush_reticle_canvas.before(bevy::asset::AssetEventSystems))
+    // What our systems redraw on the way to a frame is in that frame: Bevy asks which meshes,
+    // pictures and materials changed only once they are through.
+    .configure_sets(
+        PostUpdate,
+        bevy::asset::AssetEventSystems.after(bevy::transform::TransformSystems::Propagate),
+    )
     // Before the chat settings, which are saved in the same schedule.
     .add_systems(Last, options_draft::save_edits_on_exit.before(chat_ping::persist_chat_settings))
     .init_resource::<second_monitor_window::SecondMap>()
     .add_systems(Last, second_monitor_window::keep_place_on_exit)
     .add_systems(
         PostUpdate,
-        face_billboards_to_camera.before(bevy::transform::TransformSystem::TransformPropagate),
+        face_billboards_to_camera.before(bevy::transform::TransformSystems::Propagate),
     )
     .add_systems(
         Update,
@@ -3481,7 +3506,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 handle_keybind_modal,
                 handle_chat_and_pings,
                 sync_hud_faction_rebuild,
-                apply_deferred,
+                ApplyDeferred,
                 (hud_layout::place_compact, minimap_bezel::place_bezel_buttons).chain(),
                 // M86: these say the same thing until the next sim tick or input.
                 (
@@ -3793,7 +3818,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     app.add_systems(First, battle_fx::undo_camera_shake);
     app.add_systems(
         PostUpdate,
-        battle_fx::apply_camera_shake.before(bevy::transform::TransformSystem::TransformPropagate),
+        battle_fx::apply_camera_shake.before(bevy::transform::TransformSystems::Propagate),
     );
     // Milestone 27 Lane B combat VFX: shell trails and damaged-vehicle engine smoke.
     app.add_systems(
@@ -4048,7 +4073,7 @@ fn run_fps_bench(
     mut bench: ResMut<FpsBench>,
     mut gpu: ResMut<gpu_profile::GpuTimes>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    mut exit: EventWriter<AppExit>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let dt = time.delta_secs();
     bench.elapsed += dt;
@@ -4102,7 +4127,7 @@ fn run_fps_bench(
                 upd[upd.len() - 1] * 1000.0
             );
         }
-        if let Ok(w) = windows.get_single() {
+        if let Ok(w) = windows.single() {
             println!("FPS BENCH WINDOW: {}x{} px", w.physical_width(), w.physical_height());
         }
         let gpu: Vec<String> = gpu.means().iter().map(|(name, ms)| format!("{name} {ms:.2} ms")).collect();
@@ -4147,7 +4172,7 @@ fn run_fps_bench(
             over(100.0),
             worst.iter().take(40).map(|(t, d)| format!("{t:.2}s:{:.0}ms", d * 1000.0)).collect::<Vec<_>>()
         );
-        exit.send(AppExit::Success);
+        exit.write(AppExit::Success);
     }
 }
 
@@ -4162,14 +4187,14 @@ fn fps_bench_scene_census(
     mesh_entities: Query<(
         &Mesh3d,
         Option<&ViewVisibility>,
-        Has<bevy::pbr::NotShadowCaster>,
+        Has<bevy::light::NotShadowCaster>,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&ground_tiles::GroundTile>,
     )>,
     ui_nodes: Query<(), With<Node>>,
     ui_texts: Query<(), With<Text>>,
     all_entities: Query<Entity>,
-    ui_roots: Query<(Entity, &Node, Option<&Visibility>), Without<Parent>>,
+    ui_roots: Query<(Entity, &Node, Option<&Visibility>), Without<ChildOf>>,
     ui_tree: Query<(Option<&Children>, Option<&Text>, Has<Node>)>,
 ) {
     let measured = bench.elapsed - bench.warmup_secs;
@@ -4188,7 +4213,7 @@ fn fps_bench_scene_census(
             casts_shadow: !no_shadow,
             triangles: match tile {
                 Some(tile) => tile.triangles,
-                None => meshes.get(mesh.id()).map(mesh_triangle_count).unwrap_or(0),
+                None => engine_helpers::readable_mesh(&meshes, mesh.id()).map(mesh_triangle_count).unwrap_or(0),
             },
         },
     ));
@@ -4504,7 +4529,7 @@ fn setup_scene(
     commands.spawn((
         DirectionalLight {
             illuminance: 12_500.0,
-            shadows_enabled: true,
+            shadow_maps_enabled: true,
             color: Color::srgb(0.95, 0.89, 0.78),
             ..default()
         },
@@ -5041,7 +5066,7 @@ pub(crate) fn high_performance_wgpu_settings() -> bevy::render::settings::WgpuSe
 fn high_performance_render_plugin() -> bevy::render::RenderPlugin {
     bevy::render::RenderPlugin {
         render_creation: bevy::render::settings::RenderCreation::Automatic(
-            high_performance_wgpu_settings(),
+            Box::new(high_performance_wgpu_settings()),
         ),
         ..default()
     }
@@ -6265,7 +6290,7 @@ pub(crate) fn build_flag_banner(look: FlagLook) -> Image {
         bevy::render::render_resource::TextureDimension::D2,
         data,
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::render::render_asset::RenderAssetUsages::RENDER_WORLD,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     )
 }
 
@@ -6288,7 +6313,7 @@ fn spawn_capture_point_entities(commands: &mut Commands, world: &SimWorld, share
             MeshMaterial3d(shared.mat_flag_sandbag.clone()),
             Transform::from_xyz(pt.x, y - 0.02, pt.z)
                 .with_rotation(Quat::from_rotation_y(pt.id as f32 * 0.7)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             MapScopedEntity,
         ));
         // The tapered mast mesh is centred, so the shaft runs from the ground to the finial.
@@ -6347,7 +6372,7 @@ fn load_vfs_rgt_handle(
         // `Image::new` cannot construct an image directly from BC block data.
         rgt.decode_rgba8(),
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::render::render_asset::RenderAssetUsages::RENDER_WORLD,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
     props::attach_mip_chain(&mut img, props::MipMode::Color);
     img.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
@@ -6372,7 +6397,7 @@ fn load_vfs_fx_sprite_handle(vfs: &Vfs, rgt_path: &str, images: &mut Assets<Imag
         bevy::render::render_resource::TextureDimension::D2,
         cell,
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::render::render_asset::RenderAssetUsages::RENDER_WORLD,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
     Some(images.add(img))
 }
@@ -6422,7 +6447,7 @@ fn build_feathered_splatter_image(is_blood: bool) -> Image {
         bevy::render::render_resource::TextureDimension::D2,
         data,
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::render::render_asset::RenderAssetUsages::RENDER_WORLD,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     )
 }
 
@@ -6438,7 +6463,7 @@ const VP_BACKING: Color = Color::srgba(0.03, 0.035, 0.04, 0.95);
 
 /// One team's ticket count on its plate. Both plates are as wide as four digits, so the
 /// bars and stars between them stay centred whatever the scores.
-fn spawn_vp_counter(row: &mut ChildBuilder, color: Color, tag: impl Component) {
+fn spawn_vp_counter(row: &mut ChildSpawnerCommands, color: Color, tag: impl Component) {
     row.spawn((
         Node {
             width: Val::Px(52.0),
@@ -6448,15 +6473,15 @@ fn spawn_vp_counter(row: &mut ChildBuilder, color: Color, tag: impl Component) {
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
             ..default()
         },
         BackgroundColor(VP_BACKING),
-        BorderColor(color.with_alpha(0.45)),
-        BorderRadius::all(Val::Px(3.0)),
+        BorderColor::all(color.with_alpha(0.45)),
     ))
     .with_child((
         Text::new("500"),
-        TextFont { font_size: 20.0, ..default() },
+        TextFont { font_size: FontSize::Px(20.0), ..default() },
         TextColor(color),
         hud_panels::HudTitle,
         tag,
@@ -6467,7 +6492,7 @@ fn spawn_vp_counter(row: &mut ChildBuilder, color: Color, tag: impl Component) {
 /// enemy's right of them; both drain towards the middle.
 /// `min_width` is how far the bar may shrink when its row has no room for all of it.
 fn spawn_vp_bar(
-    row: &mut ChildBuilder,
+    row: &mut ChildSpawnerCommands,
     icons: &UiIconBank,
     local: bool,
     min_width: Val,
@@ -6507,7 +6532,7 @@ fn spawn_vp_bar(
 }
 
 /// The three victory point stars: pale when neutral, blue for your team, red for the enemy.
-fn spawn_vp_stars<C: Component>(row: &mut ChildBuilder, icons: &UiIconBank, tag: impl Fn(usize) -> C) {
+fn spawn_vp_stars<C: Component>(row: &mut ChildSpawnerCommands, icons: &UiIconBank, tag: impl Fn(usize) -> C) {
     row.spawn((
         Node {
             flex_direction: FlexDirection::Row,
@@ -6515,10 +6540,10 @@ fn spawn_vp_stars<C: Component>(row: &mut ChildBuilder, icons: &UiIconBank, tag:
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
             padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
             ..default()
         },
         BackgroundColor(VP_BACKING),
-        BorderRadius::all(Val::Px(3.0)),
     ))
     .with_children(|stars| {
         // Retail 5-pointed HUD star; ASCII only when the icon bank is empty
@@ -6529,13 +6554,13 @@ fn spawn_vp_stars<C: Component>(row: &mut ChildBuilder, icons: &UiIconBank, tag:
                 stars.spawn((
                     ImageNode { image, color: VP_STAR_NEUTRAL, ..default() },
                     Node { width: Val::Px(19.0), height: Val::Px(19.0), ..default() },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     tag(i),
                 ));
             } else {
                 stars.spawn((
                     Text::new("*"),
-                    TextFont { font_size: 20.0, ..default() },
+                    TextFont { font_size: FontSize::Px(20.0), ..default() },
                     TextColor(VP_STAR_NEUTRAL),
                     tag(i),
                 ));
@@ -6545,10 +6570,10 @@ fn spawn_vp_stars<C: Component>(row: &mut ChildBuilder, icons: &UiIconBank, tag:
 }
 
 /// The match clock under the stars.
-fn spawn_match_clock(root: &mut ChildBuilder, tag: impl Component) {
+fn spawn_match_clock(root: &mut ChildSpawnerCommands, tag: impl Component) {
     root.spawn((
         Text::new("00:00:00"),
-        TextFont { font_size: 15.0, ..default() },
+        TextFont { font_size: FontSize::Px(15.0), ..default() },
         TextColor(Color::srgb(0.95, 0.95, 0.92)),
         BackgroundColor(VP_BACKING),
         Outline::new(Val::Px(2.0), Val::ZERO, VP_BACKING),
@@ -6644,7 +6669,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
         .with_child((
             Text::new("YOU vs AI"),
             TextFont {
-                font_size: 10.0,
+                font_size: FontSize::Px(10.0),
                 ..default()
             },
             TextColor(Color::srgb(0.75, 0.82, 0.88)),
@@ -6659,7 +6684,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
             ..default()
         },
         BackgroundColor(Color::srgba(0.25, 0.70, 1.0, 0.16)),
-        BorderColor(Color::srgba(0.45, 0.85, 1.0, 0.85)),
+        BorderColor::all(Color::srgba(0.45, 0.85, 1.0, 0.85)),
         Visibility::Hidden,
         SelectionBoxUi,
         // A selection marquee, not a panel.
@@ -6899,7 +6924,7 @@ fn sync_lobby_launch_and_chat(
 
     // Despawn old map entities cleanly
     for ent in &old_map_q {
-        commands.entity(ent).despawn_recursive();
+        commands.entity(ent).despawn();
     }
     corpses.prev_squads.clear();
     corpses.spawned_corpses.clear();
@@ -7231,7 +7256,7 @@ fn sync_lobby_launch_and_chat(
         .unwrap_or((0.0, 0.0));
     let map_ref = world.map();
     let hq_y = world.surface_at(local_hq_pos.0, local_hq_pos.1);
-    if let Ok(mut cam) = cam_q.get_single_mut() {
+    if let Ok(mut cam) = cam_q.single_mut() {
         cam.focus = Vec3::new(local_hq_pos.0, hq_y, local_hq_pos.1);
         cam.distance = opening_camera_distance(None);
         cam.bounds_half_x = (map_ref.info.playable_width * 0.5 - 22.0).max(16.0);
@@ -8115,7 +8140,7 @@ fn sync_merged_conscript_models(
         if want == root.art_kind || !unit_lib.skeletons.contains_key(&want) {
             continue;
         }
-        commands.entity(member).despawn_descendants();
+        commands.entity(member).despawn_children();
         spawn_skinned_soldier_parts(&mut commands, member, sq.id, root.slot_index, want, &unit_lib);
     }
 }
@@ -8475,7 +8500,7 @@ fn sync_squad_visuals(
                 },
             );
         } else {
-            commands.entity(entity).despawn_recursive();
+            commands.entity(entity).despawn();
         }
     }
 
@@ -9379,7 +9404,7 @@ fn sync_buildings_and_destruction(
                 || (sim.world.destroyed_props.contains(&prop.entity_id)
                     && wall_rubble::wall_of(&sim.world, None, prop.entity_id).is_some())
             {
-                commands.entity(ent).despawn_recursive();
+                commands.entity(ent).despawn();
                 continue;
             }
             if collapsed_houses.contains(&prop.entity_id) {
@@ -9405,7 +9430,7 @@ fn sync_buildings_and_destruction(
                         },
                     ));
                 }
-                commands.entity(ent).despawn_recursive();
+                commands.entity(ent).despawn();
                 continue;
             }
             if sim.world.destroyed_props.contains(&prop.entity_id) {
@@ -9479,7 +9504,7 @@ fn sync_buildings_and_destruction(
                         Mesh3d(shared.puff_mesh.clone()),
                         MeshMaterial3d(shared.mat_shell_dust.clone()),
                         Transform::from_translation(land + Vec3::Y * 0.4).with_scale(Vec3::splat(0.8)),
-                        bevy::pbr::NotShadowCaster,
+                        bevy::light::NotShadowCaster,
                         BillboardParticle::new(k as f32 * 0.29 + a, 0.6),
                         CombatVfxParticle {
                             vel: Vec3::new(a.cos() * 1.4, 0.9 + k as f32 * 0.2, a.sin() * 1.4),
@@ -9515,7 +9540,7 @@ fn sync_buildings_and_destruction(
             if gone && wrecked && !ghosts.contains(&bv.building_id) {
                 spawn_structure_collapse_burst(&mut commands, &shared, at, bv.building_id);
             }
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
     *ghosts = spawned_b.iter().copied().filter(|&id| known.is_ghost(StructureId::Building(id))).collect();
@@ -9566,7 +9591,7 @@ fn sync_buildings_and_destruction(
         if active_smoke_ids.contains(&sv.smoke_id) {
             existing_s.insert(sv.smoke_id);
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
     let elapsed = time.elapsed_secs();
@@ -9639,8 +9664,8 @@ fn sync_buildings_and_destruction(
                         diameter * 0.55,
                         1.0,
                     )),
-                    bevy::pbr::NotShadowCaster,
-                    bevy::pbr::NotShadowReceiver,
+                    bevy::light::NotShadowCaster,
+                    bevy::light::NotShadowReceiver,
                     BillboardParticle::new(phase, spin),
                     SmokePuff {
                         smoke_id: sc.id,
@@ -9889,7 +9914,7 @@ fn sync_mine_camouflage(
         let mut stack = vec![ent];
         while let Some(e) = stack.pop() {
             if let Ok(kids) = children.get(e) {
-                stack.extend(kids.iter().copied());
+                stack.extend(kids.iter());
             }
             let Ok((mut mat, orig)) = mats.get_mut(e) else {
                 continue;
@@ -10112,13 +10137,13 @@ fn sync_field_defenses(
 
     for (ent, fv, lean, dressed, mut tf, mut vis) in &mut existing {
         let Some(&d) = drawn.get(&fv.defense_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         if d.kind == FieldDefenseKind::SMineField {
             // Squares are laid (and set off) one by one: respawn on a change.
             if fv.layout != smine_layout_key(d) {
-                commands.entity(ent).despawn_recursive();
+                commands.entity(ent).despawn();
             } else {
                 seen.insert(fv.defense_id);
             }
@@ -10215,7 +10240,7 @@ fn sync_field_defenses(
         // M66 (BUG-246b / BUG-248c): the Bofors and the 17-pounder stand in their retail
         // sandbag pit under its camo net (`pit_small` / `pit_large`).
         if let Some(dressed) = pit.and_then(|pit| Dressed::new(&unit_lib, known, pit, its, Vec3::ZERO)) {
-            let pit = commands.spawn((Transform::IDENTITY, Visibility::Inherited)).set_parent(root).id();
+            let pit = commands.spawn((Transform::IDENTITY, Visibility::Inherited)).insert(ChildOf(root)).id();
             dressed.draw(&mut commands, &unit_lib, pit);
         }
         // Milestone 25: a retail engineer construction (`SimCommand::BuildRetailConstruction`)
@@ -11018,8 +11043,7 @@ fn placement_ghost_sites(
 }
 
 fn mesh_has_skin(meshes: &Assets<Mesh>, handle: &Handle<Mesh>) -> bool {
-    meshes
-        .get(handle)
+    engine_helpers::readable_mesh(meshes, handle)
         .is_some_and(|mesh| mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some())
 }
 
@@ -11063,7 +11087,7 @@ fn spawn_placement_ghost(
                     Transform::from_translation(offset),
                     Visibility::Inherited,
                     PlacementGhostPart { index: site.index },
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id();
             commands.entity(root).add_child(sub);
@@ -11079,7 +11103,7 @@ fn spawn_placement_ghost(
                     .with_scale(Vec3::splat(0.7)),
                 Visibility::Inherited,
                 PlacementGhostPart { index: site.index },
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         commands.entity(root).add_child(sub);
@@ -11123,7 +11147,7 @@ fn sync_placement_ghost(
     let sites = placement_ghost_sites(&sim.world, sim.local_player_id, &ctrl, faction, &unit_lib);
     if sites.is_empty() {
         for (ent, _, _) in &ghosts {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
         return;
     }
@@ -11143,7 +11167,7 @@ fn sync_placement_ghost(
         ghosts.iter().count() != sites.len() || ghosts.iter().any(|(_, g, _)| g.art != art);
     if rebuild {
         for (ent, _, _) in &ghosts {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
         for site in &sites {
             spawn_placement_ghost(&mut commands, &shared, &unit_lib, &meshes, site);
@@ -11232,7 +11256,7 @@ fn sync_fire_grenades_and_drops(
     let dt = time.delta_secs().clamp(0.0, 0.06);
     for (ent, fv, mut emitter) in &mut fire_roots {
         let Some(fz) = sim.world.fire_zones.iter().find(|f| f.id == fv.fire_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         seen_fires.insert(fv.fire_id);
@@ -11293,7 +11317,7 @@ fn sync_fire_grenades_and_drops(
                 Mesh3d(shared.decal_disc_mesh.clone()),
                 MeshMaterial3d(shared.mat_fire_scorch.clone()),
                 Transform::from_xyz(0.0, 0.10, 0.0).with_scale(Vec3::splat(disc_scale)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         let glow = commands
@@ -11301,7 +11325,7 @@ fn sync_fire_grenades_and_drops(
                 Mesh3d(shared.decal_disc_mesh.clone()),
                 MeshMaterial3d(shared.mat_fire_ground.clone()),
                 Transform::from_xyz(0.0, 0.16, 0.0).with_scale(Vec3::splat(disc_scale * 0.92)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         commands.entity(root).add_child(scorch);
@@ -11328,7 +11352,7 @@ fn sync_fire_grenades_and_drops(
                         Transform::from_xyz(ox, oy + base_h * 0.5, oz)
                             .with_rotation(Quat::from_rotation_y(ang + rot_offset))
                             .with_scale(Vec3::new(0.9, base_h, 0.9)),
-                        bevy::pbr::NotShadowCaster,
+                        bevy::light::NotShadowCaster,
                         FireFlameCard {
                             fire_id: fz.id,
                             base_offset: Vec3::new(ox, oy, oz),
@@ -11411,7 +11435,7 @@ fn sync_fire_grenades_and_drops(
                 vis.set_if_neq(want);
             }
         } else if !live_grens.contains(&gv.grenade_id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
     for g in &sim.world.grenades {
@@ -11472,7 +11496,7 @@ fn sync_fire_grenades_and_drops(
             ))
             .id();
         if matches!(body, GrenadeBody::GunShell { .. }) {
-            commands.entity(root).insert(bevy::pbr::NotShadowCaster);
+            commands.entity(root).insert(bevy::light::NotShadowCaster);
         }
         if matches!(body, GrenadeBody::Satchel { .. }) {
             // The retail satchel's other parts (straps, fuse) ride the first one; a heavy
@@ -11491,7 +11515,7 @@ fn sync_fire_grenades_and_drops(
             if on_map && projectile_seen(&sim.world, viewer, g.owner_team, g.start_x, g.start_z) {
                 spawn_rocket_launch_flare(&mut commands, &shared, &mut vfx, &sim.world, g, m55fx.as_deref());
             }
-            commands.entity(root).insert(bevy::pbr::NotShadowCaster);
+            commands.entity(root).insert(bevy::light::NotShadowCaster);
             // Exhaust sits on local +Z. `look_to` aims local -Z along the flight, so +Z is the tail.
             // BUG-103: the retail exhaust flame sprite and smoke trail when they are loaded.
             let tail = part.map_or_else(munition_meshes::rocket_tail_local, ordnance_models::OrdnancePart::tail_local);
@@ -11508,7 +11532,7 @@ fn sync_fire_grenades_and_drops(
                     Mesh3d(shared.vfx_sphere_mesh.clone()),
                     MeshMaterial3d(shared.mat_impact_fire.clone()),
                     Transform::from_translation(tail).with_scale(Vec3::splat(0.35)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id();
             commands.entity(root).add_child(flame);
@@ -11524,7 +11548,7 @@ fn sync_fire_grenades_and_drops(
                         Transform::from_translation(rag)
                             .with_rotation(Quat::from_rotation_y(rot))
                             .with_scale(Vec3::new(0.55, 0.65, 0.55)),
-                        bevy::pbr::NotShadowCaster,
+                        bevy::light::NotShadowCaster,
                     ))
                     .id();
                 commands.entity(root).add_child(flame);
@@ -11535,7 +11559,7 @@ fn sync_fire_grenades_and_drops(
                     Mesh3d(shared.puff_mesh.clone()),
                     MeshMaterial3d(shared.mat_smoke.clone()),
                     Transform::from_xyz(0.0, 0.04, -0.42).with_scale(Vec3::splat(0.22)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                     BillboardParticle::new(0.37, 0.4),
                 ))
                 .id();
@@ -11557,11 +11581,11 @@ fn sync_fire_grenades_and_drops(
     let mut seen_rings = HashSet::new();
     for (ent, ring, mut tf, mut vis) in &mut satchel_rings {
         let Some(g) = sim.world.grenades.iter().find(|g| g.id == ring.grenade_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         if g.payload != poz2_sim::GrenadePayload::SatchelCharge {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         seen_rings.insert(ring.grenade_id);
@@ -11588,7 +11612,7 @@ fn sync_fire_grenades_and_drops(
             Visibility::Hidden,
             SatchelFuseRing { grenade_id: g.id },
             MapScopedEntity,
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ));
     }
 
@@ -11597,7 +11621,7 @@ fn sync_fire_grenades_and_drops(
     let mut seen_drops = HashSet::new();
     for (ent, dv) in &drop_q {
         if !live_drops.contains(&dv.drop_id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         } else {
             seen_drops.insert(dv.drop_id);
         }
@@ -11645,7 +11669,7 @@ fn sync_fire_grenades_and_drops(
     let mut seen_slots = HashSet::new();
     for (ent, sv) in &slot_q {
         if !live_slots.contains(&sv.item_id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         } else {
             seen_slots.insert(sv.item_id);
         }
@@ -11696,7 +11720,7 @@ fn sync_fire_grenades_and_drops(
                 MeshMaterial3d(shared.mat_pickup_glow.clone()),
                 Transform::from_xyz(0.0, 0.04, 0.0).with_scale(Vec3::splat(PICKUP_GLOW_DIAMETER_M)),
                 PickupGlowPulse,
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         commands.entity(root).add_child(glow);
@@ -12477,7 +12501,7 @@ fn sync_house_breaches(
             .find(|wb| wb.id == mark.building_id)
             .filter(|wb| !wb.destroyed && wb.hp > 0.0 && wb.breached_faces & mark.face != 0);
         if standing.is_none() {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         have.insert((mark.building_id, mark.face));
@@ -12547,7 +12571,7 @@ fn sync_house_breaches(
                     Mesh3d(shared.decal_disc_mesh.clone()),
                     MeshMaterial3d(fx.mat_ash.clone()),
                     Transform::from_xyz(0.0, 0.05, 0.0).with_scale(Vec3::new(1.1, 1.0, 1.1)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id();
             commands.entity(root).add_child(scorch);
@@ -12605,7 +12629,7 @@ fn spawn_building_rubble(
                 Transform::from_xyz(0.0, lift, 0.0)
                     .with_rotation(Quat::from_rotation_y(set_piece_noise(rubble.id, 7) * 6.0))
                     .with_scale(Vec3::new(scale, 1.0, scale)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         commands.entity(root).add_child(d);
@@ -12630,7 +12654,7 @@ fn spawn_building_rubble(
                 Transform::from_xyz(0.0, 0.09, 0.0)
                     .with_rotation(Quat::from_rotation_y(-rubble.yaw - wb.footprint_yaw))
                     .with_scale(Vec3::new(hw * 2.3 / disc_size, 1.0, hd * 2.3 / disc_size)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         commands.entity(root).add_child(d);
@@ -12674,7 +12698,7 @@ fn spawn_building_rubble(
                 base_scale,
             },
             MapScopedEntity,
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ));
     }
 }
@@ -12744,7 +12768,7 @@ fn sync_building_rubble(
         puff.age += dt;
         let t = (puff.age / puff.life.max(0.1)).clamp(0.0, 1.0);
         if t >= 1.0 {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         // Billow out fast, slow down, then thin away.
@@ -12764,7 +12788,7 @@ fn sync_building_rubble(
     for (ent, ruin) in &ruins {
         // The other side of a replay may not have found it yet.
         if sim.world.building_rubbles.iter().any(|r| r.id == ruin.rubble_id && !known.rubble(r)) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         } else {
             shown.insert(ruin.rubble_id);
         }
@@ -12998,7 +13022,7 @@ fn spawn_shroud_line(commands: &mut Commands, parent: Entity, fx: &RetailSetPiec
             Transform::from_translation((from + to) * 0.5)
                 .with_rotation(Quat::from_rotation_arc(Vec3::Y, span.normalize_or(Vec3::Y)))
                 .with_scale(Vec3::new(0.035, span.length(), 0.035)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ))
         .id();
     commands.entity(parent).add_child(line);
@@ -13108,7 +13132,7 @@ fn sync_paradrop_weapons(
     for (ent, pv, mut tf) in &mut planes {
         // Away over the edge of the map, or shot down.
         let Some(plane) = flights.iter().find(|p| p.id == pv.drop_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         planes_shown.insert(plane.id);
@@ -13126,7 +13150,7 @@ fn sync_paradrop_weapons(
                 *tf = hangs(pw);
                 visibility.set_if_neq(shown(pw, tf.translation));
             }
-            None => commands.entity(ent).despawn_recursive(),
+            None => commands.entity(ent).despawn(),
         }
     }
     let (Some(shared), Some(fx), Some(unit_lib)) = (shared, fx, unit_lib.as_deref()) else {
@@ -13195,7 +13219,7 @@ fn sync_radio_beacons(
             .iter()
             .find(|b| b.id == bv.beacon_id)
         else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         shown.insert(b.id);
@@ -13365,7 +13389,7 @@ fn sync_fleeing_crew(
     for (ent, fv, mut tf, mut vis) in &mut roots {
         let Some(fc) = sim.world.fleeing_crew.iter().find(|c| c.id == fv.crew_id) else {
             // Off the map: gone.
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         shown.insert(fc.id);
@@ -13580,7 +13604,7 @@ fn retire_map_props_on_capture_points(
         }
     }
     for ent in drop {
-        commands.entity(ent).despawn_recursive();
+        commands.entity(ent).despawn();
     }
 }
 
@@ -15427,14 +15451,14 @@ fn animate_crushing_props_and_debris(
             tf.scale *= (1.0 - dt * 0.25).max(0.2);
         }
         if cp.elapsed >= sink_from + 1.40 {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
 
     for (ent, mut d, mut tf) in &mut debris {
         d.ttl -= dt;
         if d.ttl <= 0.0 {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         d.vel.y -= 14.0 * dt;
@@ -15484,12 +15508,12 @@ fn sync_corpses_and_gore(
             tf.rotation = fallen_soldiers::along_the_ground(ground, x, z);
         }
         if c.age_secs >= c.root_life_secs {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             tracker.spawned_corpses.retain(|&e| e != ent);
         } else if c.age_secs >= c.max_life_secs {
             // The body is gone; his blood stays and dries.
             for gone in c.lies.iter_mut().filter_map(Option::take) {
-                commands.entity(gone).despawn_recursive();
+                commands.entity(gone).despawn();
             }
         } else if c.age_secs > c.max_life_secs - CORPSE_SINK_SECS {
             // Straight down, whichever way the slope leans him.
@@ -15648,7 +15672,7 @@ fn sync_corpses_and_gore(
                     Transform::from_xyz(0.0, 0.05, 0.0)
                         .with_rotation(Quat::from_rotation_y(lie_yaw + r1 * std::f32::consts::PI))
                         .with_scale(Vec3::new(blood_scale, 1.0, blood_scale * 0.86)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id();
             commands.entity(root).add_child(blood);
@@ -15663,7 +15687,7 @@ fn sync_corpses_and_gore(
                     Transform::from_xyz(0.0, 0.03, 0.0)
                         .with_rotation(Quat::from_rotation_y(r0 * std::f32::consts::TAU))
                         .with_scale(Vec3::new(2.1, 1.0, 2.1)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                     ground_sheets::LiesOnGround,
                 ))
                 .id();
@@ -15685,7 +15709,7 @@ fn sync_corpses_and_gore(
                         Transform::from_xyz(a.cos() * dist, 0.045, a.sin() * dist)
                             .with_rotation(Quat::from_rotation_y(a))
                             .with_scale(Vec3::new(splat_scale, 1.0, splat_scale * 0.78)),
-                        bevy::pbr::NotShadowCaster,
+                        bevy::light::NotShadowCaster,
                     ))
                     .id();
                 commands.entity(root).add_child(splat);
@@ -15736,7 +15760,7 @@ fn sync_corpses_and_gore(
         tracker.spawned_corpses.push_back(root);
         while tracker.spawned_corpses.len() > 160 {
             if let Some(old) = tracker.spawned_corpses.pop_front() {
-                commands.entity(old).despawn_recursive();
+                commands.entity(old).despawn();
             }
         }
     }
@@ -15840,12 +15864,12 @@ fn sync_sim_wrecks_and_craters(
         if live_wrecks.contains(&wv.wreck_id) {
             seen_wrecks.insert(wv.wreck_id);
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
     for (ent, part) in &thrown_q {
         if !live_wrecks.contains(&part.wreck_id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
     for w in &sim.world.wrecks {
@@ -15878,7 +15902,7 @@ fn sync_sim_wrecks_and_craters(
                 Transform::from_xyz(0.0, 0.06, 0.0)
                     .with_rotation(Quat::from_rotation_y(wyaw + w.id as f32 * 2.4))
                     .with_scale(Vec3::new(scorch_m, 1.0, scorch_m)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 wreck_break_up::WreckScorch { wreck_id: w.id },
             ))
             .id();
@@ -16170,7 +16194,7 @@ impl TerrainCraterDeform {
     /// Re-read the dug displacement from the live terrain `mesh` after `craters` were dug
     /// into it. Returns the vertices that may have changed.
     fn refresh_crater_drop(&mut self, mesh: &Mesh, craters: &[terrain::CraterDig]) -> Vec<terrain::GridRect> {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
             return Vec::new();
@@ -16381,7 +16405,7 @@ fn dig_shell_craters_into_terrain(
     mut state: ResMut<TerrainCraterDeform>,
     terrain_q: Query<&Mesh3d, With<TerrainSurface>>,
     overlay_q: Query<
-        (Entity, &Mesh3d, &terrain::TerrainOverlaySurface, Option<&bevy::render::primitives::Aabb>),
+        (Entity, &Mesh3d, &terrain::TerrainOverlaySurface, Option<&bevy::camera::primitives::Aabb>),
         Without<TerrainSurface>,
     >,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -16416,6 +16440,7 @@ fn dig_shell_craters_into_terrain(
         let Some(mesh) = meshes.get_mut(id) else {
             return;
         };
+        let mesh = mesh.into_inner();
         let state = &mut *state;
         let flat = poz2_sim::indirect::craters::point_pedestals(&sim.world);
         if state.base_heights.is_empty() {
@@ -16443,7 +16468,7 @@ fn dig_shell_craters_into_terrain(
             .map(|(e, m, o, _)| (e, m.0.id(), o.kind))
             .collect();
         for e in conform_overlays_after_dig(&mut meshes, id, &state.base_heights, &overlays, craters, refilled) {
-            commands.entity(e).remove::<bevy::render::primitives::Aabb>();
+            commands.entity(e).remove::<bevy::camera::primitives::Aabb>();
         }
     }
     let radii: HashMap<u32, f32> = sim.world.craters.iter().map(|c| (c.id, c.radius)).collect();
@@ -16522,7 +16547,7 @@ fn sync_combat_vfx(
                     let earth = m55fx.as_deref().map(|fx| (fx, surface.as_deref()));
                     spawn_cannon_impact(&mut commands, &shared, &mut vfx_state, &sim.world, &shot, dx, dz, earth);
                 }
-                commands.entity(ent).despawn_recursive();
+                commands.entity(ent).despawn();
             }
             TracerPose::At(pos, dir) => {
                 tf.translation = pos;
@@ -16540,7 +16565,7 @@ fn sync_combat_vfx(
     for (ent, mut p, mut tf) in &mut particles {
         p.age += dt;
         if p.age >= p.max_age {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         if p.age < 0.0 {
@@ -16764,7 +16789,7 @@ fn sync_combat_vfx(
                         Mesh3d(mesh),
                         MeshMaterial3d(mat),
                         Transform::from_translation(shell.from).with_scale(Vec3::ZERO),
-                        bevy::pbr::NotShadowCaster,
+                        bevy::light::NotShadowCaster,
                         TracerRound {
                             from: shell.from,
                             to,
@@ -16844,7 +16869,7 @@ fn sync_combat_vfx(
                             Mesh3d(shared.bullet_streak_mesh.clone()),
                             MeshMaterial3d(shared.mat_bullet_streak.clone()),
                             Transform::from_translation(from).with_scale(Vec3::ZERO),
-                            bevy::pbr::NotShadowCaster,
+                            bevy::light::NotShadowCaster,
                             TracerRound {
                                 from,
                                 to,
@@ -16901,7 +16926,7 @@ fn sync_combat_vfx(
                     Mesh3d(shared.bullet_streak_mesh.clone()),
                     MeshMaterial3d(shared.mat_bullet_streak.clone()),
                     Transform::from_translation(from).with_scale(Vec3::ZERO),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                     TracerRound {
                         from,
                         to,
@@ -17036,7 +17061,7 @@ fn sync_combat_vfx(
                 Mesh3d(shared.vfx_sphere_mesh.clone()),
                 MeshMaterial3d(shared.mat_impact_fire.clone()),
                 Transform::from_xyz(exp.x, ey, exp.z).with_scale(Vec3::splat(rad * 0.30)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 CombatVfxParticle {
                     vel: Vec3::new(0.0, 2.4, 0.0),
                     age: 0.0,
@@ -17270,7 +17295,7 @@ pub(crate) fn spawn_rocket_launch_flare(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_rocket_flame.clone()),
             Transform::from_translation(rail).with_scale(Vec3::splat(0.9)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: -flat * 3.0,
                 age: 0.0,
@@ -17306,7 +17331,7 @@ pub(crate) fn spawn_rocket_launch_flare(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_muzzle_flash.clone()),
             Transform::from_translation(rail).with_scale(Vec3::splat(0.12)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: -flat * 5.5 + jitter * 6.0 + Vec3::Y * 2.0,
                 age: 0.0,
@@ -17339,7 +17364,7 @@ pub(crate) fn spawn_molotov_splash(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_grenade_body.clone()),
             Transform::from_translation(ground + Vec3::Y * 0.3).with_scale(Vec3::splat(0.07)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * out, 2.0 + vfx.next_f32() * 1.8, a.sin() * out),
                 age: 0.0,
@@ -17360,7 +17385,7 @@ pub(crate) fn spawn_molotov_splash(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_impact_fire.clone()),
             Transform::from_translation(ground + Vec3::Y * 0.25).with_scale(Vec3::splat(0.2)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * out, 1.6 + vfx.next_f32() * 1.4, a.sin() * out),
                 age: 0.0,
@@ -17384,7 +17409,7 @@ pub(crate) fn spawn_molotov_splash(
                 Transform::from_translation(ground + Vec3::new(a.cos() * off, 0.6, a.sin() * off))
                     .with_rotation(Quat::from_rotation_y(a + rot))
                     .with_scale(Vec3::splat(0.7)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 CombatVfxParticle {
                     vel: Vec3::new(a.cos() * 0.6, 2.6 + k as f32 * 0.2, a.sin() * 0.6),
                     age: 0.0,
@@ -17677,7 +17702,7 @@ pub(crate) fn spawn_tripwire_stake(
             Transform::from_xyz(0.0, 0.3, 0.0)
                 .with_rotation(Quat::from_rotation_y(yaw))
                 .with_scale(Vec3::new(0.012, 0.012, len)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ))
         .id();
     commands.entity(root).add_child(wire);
@@ -17688,7 +17713,7 @@ pub(crate) fn spawn_tripwire_stake(
             Mesh3d(shared.unit_box_mesh.clone()),
             MeshMaterial3d(shared.mat_flare_magnesium.clone()),
             Transform::from_xyz(a.x, 0.52, a.y).with_scale(Vec3::new(0.09, 0.22, 0.09)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ))
         .id();
     commands.entity(root).add_child(flare);
@@ -17710,7 +17735,7 @@ pub(crate) fn spawn_tripwire_flare(
         Mesh3d(shared.vfx_sphere_mesh.clone()),
         MeshMaterial3d(shared.mat_flare_magnesium.clone()),
         Transform::from_xyz(x, ground + 0.4, z).with_scale(Vec3::splat(0.3)),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         CombatVfxParticle {
             vel: Vec3::new(0.0, 18.0, 0.0),
             age: 0.0,
@@ -17808,7 +17833,7 @@ fn sync_tripwire_flares(
     let mut have = HashSet::new();
     for (ent, mut tv, mut vis) in &mut wires {
         let Some(f) = flares.iter().find(|f| f.id == tv.flare_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(f.id);
@@ -18357,7 +18382,7 @@ fn spawn_demo_charge_blast(
             }),
             Transform::from_translation(origin + Vec3::Y * (0.6 + k as f32 * 0.35))
                 .with_scale(Vec3::splat(2.4)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * out, 7.0 + k as f32 * 1.1, a.sin() * out),
                 age: 0.0,
@@ -18401,7 +18426,7 @@ fn spawn_demo_charge_blast(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_impact_fire.clone()),
             Transform::from_translation(origin).with_scale(Vec3::splat(0.9)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * out, up, a.sin() * out),
                 age: 0.0,
@@ -18422,7 +18447,7 @@ fn spawn_demo_charge_blast(
 /// A press on a planted charge's overhead "Detonate!" button (`gui::M26HudPlugin`)
 /// becomes the owner's `SimCommand::DetonateDemoCharge`.
 fn forward_detonate_demo_charge_requests(
-    mut requests: EventReader<gui::DetonateDemoChargeRequest>,
+    mut requests: MessageReader<gui::DetonateDemoChargeRequest>,
     mut sim: ResMut<SimResource>,
 ) {
     let cmds: Vec<SimCommand> = requests
@@ -18453,7 +18478,7 @@ fn sync_demo_charges(
         (Without<DemoChargeLamp>, Without<DemoChargeRing>),
     >,
     mut lamps: Query<
-        (&Parent, &mut Transform, &mut PointLight),
+        (&ChildOf, &mut Transform, &mut PointLight),
         (With<DemoChargeLamp>, Without<DemoChargeVisual>),
     >,
     mut rings: Query<(&DemoChargeRing, &mut Visibility), Without<DemoChargeVisual>>,
@@ -18469,7 +18494,7 @@ fn sync_demo_charges(
                 && let Some(shared) = shared.as_deref() {
                     spawn_demo_charge_blast(&mut commands, shared, &mut vfx, world, pack.x, pack.z, m55fx.is_some());
                 }
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(c.id);
@@ -18486,7 +18511,7 @@ fn sync_demo_charges(
         glow.insert(ent, demo_charge_pulse(pack.phase));
     }
     for (parent, mut tf, mut light) in &mut lamps {
-        if let Some(&k) = glow.get(&parent.get()) {
+        if let Some(&k) = glow.get(&parent.parent()) {
             tf.scale = Vec3::splat(0.07 + 0.07 * k);
             light.intensity = DEMO_LAMP_LUMENS * k;
         }
@@ -18586,12 +18611,12 @@ fn sync_demo_charges(
                 Mesh3d(shared.vfx_sphere_mesh.clone()),
                 MeshMaterial3d(lamp.clone()),
                 Transform::from_xyz(0.14, lamp_y, 0.0).with_scale(Vec3::splat(0.1)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 PointLight {
                     color: Color::srgb(1.0, 0.1, 0.05),
                     intensity: 0.0,
                     range: 6.0,
-                    shadows_enabled: false,
+                    shadow_maps_enabled: false,
                     ..default()
                 },
                 DemoChargeLamp,
@@ -18633,8 +18658,8 @@ fn sync_demo_charges(
                         Transform::from_translation(inv_rot * world_off)
                             .with_rotation(inv_rot * world_rot)
                             .with_scale(Vec3::new(0.07, 0.02, len)),
-                        bevy::pbr::NotShadowCaster,
-                        bevy::pbr::NotShadowReceiver,
+                        bevy::light::NotShadowCaster,
+                        bevy::light::NotShadowReceiver,
                     ))
                     .id();
                 commands.entity(ring).add_child(dash);
@@ -18766,7 +18791,7 @@ fn spawn_bridge_collapse_burst(
                     Mesh3d(m43.sphere.clone()),
                     MeshMaterial3d(m43.mat_water_drop.clone()),
                     Transform::from_translation(at + Vec3::Y * 0.1).with_scale(Vec3::splat(0.35)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                     MapScopedEntity,
                     CombatVfxParticle {
                         vel: Vec3::new(a.cos() * out, 7.5 + (j % 4) as f32 * 1.4, a.sin() * out),
@@ -18880,7 +18905,7 @@ fn sync_bridge_visuals(
         if world.bridges.iter().any(|b| b.id == r.bridge_id && b.destroyed) {
             have_ruins.insert(r.bridge_id);
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
     for b in world.bridges.iter().filter(|b| b.destroyed && !have_ruins.contains(&b.id)) {
@@ -18896,7 +18921,7 @@ fn sync_bridge_visuals(
             .find(|b| b.id == deck.bridge_id)
             .and_then(|b| state.get(&b.id).map(|st| (b, *st)))
         else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have_decks.insert(b.id);
@@ -19043,12 +19068,12 @@ fn sync_m44_world_bars(
 ) {
     let bars = m44_bar_entries(&sim.world, pov_team(sim.fog_pov));
     let by_key: HashMap<M44BarKey, M44Bar> = bars.iter().map(|b| (b.key, *b)).collect();
-    let camera = cameras.get_single().ok();
+    let camera = cameras.single().ok();
     let scale = ui_scale_factor(ui_scale.as_deref());
     let mut have = HashSet::new();
     for (ent, ui, mut node, mut vis) in &mut roots {
         let Some(bar) = by_key.get(&ui.key) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(ui.key);
@@ -19078,9 +19103,9 @@ fn sync_m44_world_bars(
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.88)),
-                BorderColor(Color::srgba(0.92, 0.92, 0.92, 0.8)),
+                BorderColor::all(Color::srgba(0.92, 0.92, 0.92, 0.8)),
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 MapScopedEntity,
                 M44BarUi { key: bar.key },
             ))
@@ -19116,12 +19141,12 @@ fn sync_demo_charge_hp_bars(
 ) {
     let world = &sim.world;
     let viewer_team = pov_team(sim.fog_pov);
-    let camera = cameras.get_single().ok();
+    let camera = cameras.single().ok();
     let scale = ui_scale_factor(ui_scale.as_deref());
     let mut have = HashSet::new();
     for (ent, bar, mut node, mut vis) in &mut roots {
         let Some(c) = world.demo_charges.iter().find(|c| c.id == bar.charge_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(c.id);
@@ -19152,9 +19177,9 @@ fn sync_demo_charge_hp_bars(
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.88)),
-                BorderColor(Color::srgba(0.92, 0.92, 0.92, 0.8)),
+                BorderColor::all(Color::srgba(0.92, 0.92, 0.92, 0.8)),
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 MapScopedEntity,
                 DemoChargeHpBarUi { charge_id: c.id },
             ))
@@ -19242,7 +19267,7 @@ fn spawn_white_phosphorus_burst(
                 shared.mat_impact_fire.clone()
             }),
             Transform::from_translation(origin).with_scale(Vec3::splat(0.3)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel,
                 age: 0.0,
@@ -19795,20 +19820,20 @@ fn sync_garrison_window_shooters(
     for (ent, mut fig, mut tf, mut vis) in &mut figures {
         let key = (fig.building_id, fig.slot);
         let Some(&(sid, w, firing, k)) = live.get(&key) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         let Some(b) = house_of(fig.building_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         let Some(sq) = world.squads.get(&sid) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         if sid != fig.squad_id || (sq.role == SquadRole::MachineGun) != fig.hmg || k != fig.soldier_slot {
             // A different squad (or soldier) took the window: rebuild the figure.
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         have.insert(key);
@@ -19966,7 +19991,7 @@ fn sync_glass_breaks(
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     house_mesh: Option<Res<props::PropMeshBounds>>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     mut last_tick: Local<Option<u64>>,
 ) {
     let world = &sim.world;
@@ -19975,7 +20000,7 @@ fn sync_glass_breaks(
     }
     *last_tick = Some(world.tick);
     for ev in &world.last_glass_breaks {
-        sfx.send(GameSfx::GlassBreak { x: ev.x, z: ev.z });
+        sfx.write(GameSfx::GlassBreak { x: ev.x, z: ev.z });
         let Some(shared) = shared.as_deref() else {
             continue;
         };
@@ -19993,7 +20018,7 @@ fn sync_glass_breaks(
                 Transform::from_translation(pane + start)
                     .with_rotation(Quat::from_euler(EulerRot::YXZ, ev.yaw + k as f32, 0.3 * k as f32, 0.0))
                     .with_scale(size),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 GlassShard {
                     vel,
                     spin,
@@ -20019,7 +20044,7 @@ fn animate_glass_shards(
     for (ent, mut sh, mut tf) in &mut shards {
         sh.age += dt;
         if sh.age >= sh.life {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         if !sh.rested {
@@ -20082,7 +20107,7 @@ fn emit_landed_grenade_fuse_sparks(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_muzzle_flash.clone()),
             Transform::from_translation(at).with_scale(Vec3::splat(0.07)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: v,
                 age: 0.0,
@@ -20177,7 +20202,7 @@ fn emit_repair_weld_sparks(
                 Mesh3d(shared.vfx_sphere_mesh.clone()),
                 MeshMaterial3d(shared.mat_muzzle_flash.clone()),
                 Transform::from_translation(at).with_scale(Vec3::splat(0.05)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 CombatVfxParticle {
                     vel: v,
                     age: 0.0,
@@ -20257,7 +20282,7 @@ fn sync_kit_barrage_vfx(
             continue;
         };
         if let Some(shell) = track.shell {
-            commands.entity(shell.entity).despawn_recursive();
+            commands.entity(shell.entity).despawn();
         }
         let (x, z) = track.to;
         let Some(shared) = shared.as_deref() else {
@@ -20418,7 +20443,7 @@ fn spawn_soldier_shot(
             Mesh3d(shared.bullet_streak_mesh.clone()),
             MeshMaterial3d(shared.mat_bullet_streak.clone()),
             Transform::from_translation(muzzle).with_scale(Vec3::ZERO),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             TracerRound {
                 from: muzzle,
                 to,
@@ -20964,7 +20989,7 @@ fn spawn_crew_sidearm_shot(
         Mesh3d(shared.bullet_streak_mesh.clone()),
         MeshMaterial3d(shared.mat_bullet_streak.clone()),
         Transform::from_translation(muzzle).with_scale(Vec3::ZERO),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         TracerRound {
             from: muzzle,
             to,
@@ -21077,7 +21102,7 @@ fn spawn_hmg_burst(
             Mesh3d(shared.bullet_streak_mesh.clone()),
             MeshMaterial3d(shared.mat_bullet_streak.clone()),
             Transform::from_translation(gun.pos).with_scale(Vec3::ZERO),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             TracerRound {
                 from: gun.pos,
                 to,
@@ -21337,7 +21362,7 @@ fn spawn_at_gun_round_slug(
         Mesh3d(shared.tracer_mesh.clone()),
         MeshMaterial3d(shared.mat_at_round.clone()),
         Transform::from_translation(from).with_scale(Vec3::ZERO),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         TracerRound {
             from,
             to,
@@ -21356,7 +21381,7 @@ fn spawn_ap_shell_streak(commands: &mut Commands, shared: &SharedAssets, from: V
         Mesh3d(shared.tracer_mesh.clone()),
         MeshMaterial3d(shared.mat_tracer.clone()),
         Transform::from_translation(from).with_scale(Vec3::ZERO),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         TracerRound {
             from,
             to,
@@ -21402,7 +21427,7 @@ type MuzzleFlashBundle = (
     Mesh3d,
     MeshMaterial3d<StandardMaterial>,
     Transform,
-    bevy::pbr::NotShadowCaster,
+    bevy::light::NotShadowCaster,
     CombatVfxParticle,
 );
 
@@ -21429,7 +21454,7 @@ fn muzzle_flash_bundle_after(
         Transform::from_translation(muzzle)
             .with_rotation(battle_fx::bore_rotation(dir, roll01 * std::f32::consts::TAU))
             .with_scale(if delay > 0.0 { Vec3::ZERO } else { Vec3::splat(start) }),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         CombatVfxParticle {
             vel: Vec3::ZERO,
             age: -delay.max(0.0),
@@ -21467,7 +21492,7 @@ fn streak_particle_bundle(
         Transform::from_translation(at)
             .with_rotation(battle_fx::bore_rotation(vel, 0.0))
             .with_scale(Vec3::splat(len)),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         CombatVfxParticle {
             vel,
             age: 0.0,
@@ -21516,7 +21541,7 @@ fn spawn_bullet_impact(
                     Mesh3d(shared.clod_meshes[0].clone()),
                     MeshMaterial3d(shared.mat_dirt_clod.clone()),
                     Transform::from_translation(at + Vec3::Y * 0.05).with_scale(Vec3::splat(0.045)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                     CombatVfxParticle {
                         vel: Vec3::new(sx, 2.8 + vfx.next_f32() * 1.6, sz),
                         age: 0.0,
@@ -22166,8 +22191,8 @@ fn emit_damaged_vehicle_smoke(
                             Mesh3d(shared.vfx_sphere_mesh.clone()),
                             MeshMaterial3d(shared.mat_impact_fire.clone()),
                             Transform::from_translation(deck + Vec3::Y * 0.1).with_scale(Vec3::splat(0.08)),
-                            bevy::pbr::NotShadowCaster,
-                            bevy::pbr::NotShadowReceiver,
+                            bevy::light::NotShadowCaster,
+                            bevy::light::NotShadowReceiver,
                             CombatVfxParticle {
                                 vel: Vec3::new(a.cos() * 1.8, 2.8 + clocks.next() * 1.8, a.sin() * 1.8),
                                 age: 0.0,
@@ -22219,8 +22244,8 @@ fn emit_damaged_vehicle_smoke(
                             Transform::from_translation(base)
                                 .with_rotation(Quat::from_rotation_y(base_yaw + rot_off))
                                 .with_scale(Vec3::new(width, height, width)),
-                            bevy::pbr::NotShadowCaster,
-                            bevy::pbr::NotShadowReceiver,
+                            bevy::light::NotShadowCaster,
+                            bevy::light::NotShadowReceiver,
                             CombatVfxParticle {
                                 vel: Vec3::new(jx * 0.35 + 0.18, 1.55 + clocks.next() * 0.6, jz * 0.35),
                                 age: 0.0,
@@ -22241,8 +22266,8 @@ fn emit_damaged_vehicle_smoke(
                         Mesh3d(shared.vfx_sphere_mesh.clone()),
                         MeshMaterial3d(shared.mat_muzzle_flash.clone()),
                         Transform::from_translation(deck).with_scale(Vec3::splat(0.035)),
-                        bevy::pbr::NotShadowCaster,
-                        bevy::pbr::NotShadowReceiver,
+                        bevy::light::NotShadowCaster,
+                        bevy::light::NotShadowReceiver,
                         CombatVfxParticle {
                             vel: Vec3::new(a.cos() * 1.9, 3.2 + clocks.next() * 1.4, a.sin() * 1.9),
                             age: 0.0,
@@ -22346,7 +22371,7 @@ fn spawn_casualty_mist(commands: &mut Commands, shared: &SharedAssets, origin: V
             MeshMaterial3d(shared.mat_earth_puff.clone()),
             Transform::from_translation(origin + Vec3::new(a.cos() * 0.45, 0.05, a.sin() * 0.45))
                 .with_scale(Vec3::splat(0.55)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             BillboardParticle::new(a * 0.31, 0.4),
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * 0.8, 0.9 + i as f32 * 0.2, a.sin() * 0.8),
@@ -22400,7 +22425,7 @@ fn spawn_blood_mist(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_blood_mist.clone()),
             Transform::from_translation(origin).with_scale(Vec3::splat(size)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: fwd * speed + side * spread + Vec3::Y * (0.6 + vfx.next_f32() * 0.8),
                 age: 0.0,
@@ -22450,7 +22475,7 @@ fn tick_rocket_windup(
                 MeshMaterial3d(shared.mat_shell_dust.clone()),
                 Transform::from_xyz(x + a.cos() * 1.4, y + 0.35, z + a.sin() * 1.4)
                     .with_scale(Vec3::splat(0.55)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 BillboardParticle::new(a * 0.17, 0.5),
                 CombatVfxParticle {
                     vel: Vec3::new(a.cos() * 0.6, 1.6 + vfx.next_f32(), a.sin() * 0.6),
@@ -22468,7 +22493,7 @@ fn tick_rocket_windup(
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_rocket_flame.clone()),
             Transform::from_xyz(x, y + 2.0, z).with_scale(Vec3::splat(0.28)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::new(0.0, 1.2, 0.0),
                 age: 0.0,
@@ -22544,7 +22569,7 @@ fn add_tintable_vp_star(icons: &mut UiIconBank, images: &mut Assets<Image>) {
         return;
     };
     let mut white = src;
-    whiten_icon_rgba(&mut white.data);
+    whiten_icon_rgba(white.data.as_deref_mut().unwrap_or_default());
     icons
         .handles
         .insert(VP_STAR_TINTABLE_ICON.to_string(), images.add(white));
@@ -22569,7 +22594,7 @@ fn sync_point_capture_badges(
     mut texts: Query<(&PointBadgeText, &mut Text, &mut TextColor)>,
     mut badge_icons: Query<(&PointBadgeIcon, &mut ImageNode)>,
 ) {
-    let Ok((camera, cam_tf)) = cameras.get_single() else {
+    let Ok((camera, cam_tf)) = cameras.single() else {
         return;
     };
     let local_team = sim.world.players.get(sim.local_player_id as usize).map_or(0, |p| p.team);
@@ -22612,7 +22637,7 @@ fn sync_point_capture_badges(
                     ..default()
                 },
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 PointBadgeUi { point_id: pt.id },
             ))
             .with_children(|root| {
@@ -22621,7 +22646,7 @@ fn sync_point_capture_badges(
                     cap.spawn((
                         ImageNode::new(icon),
                         Node { width: Val::Px(icon_px), height: Val::Px(icon_px), ..default() },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         PointBadgeIcon { point_id: pt.id, kind: pt.kind },
                     ));
                 });
@@ -22631,17 +22656,17 @@ fn sync_point_capture_badges(
                         margin: UiRect::top(Val::Px(-POINT_LABEL_TUCK_PX)),
                         padding: UiRect::horizontal(Val::Px(5.0)),
                         align_items: AlignItems::Center,
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
                         ..default()
                     },
                     BackgroundColor(VP_BACKING),
-                    BorderRadius::all(Val::Px(3.0)),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                 ))
                 .with_child((
                     Text::new(""),
-                    TextFont { font_size: 10.0, ..default() },
+                    TextFont { font_size: FontSize::Px(10.0), ..default() },
                     TextColor(Color::WHITE),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     PointBadgeText { point_id: pt.id },
                 ));
             });
@@ -23375,9 +23400,9 @@ fn spawn_decal_slot(
             // BUG-297: the mesh is rebuilt under the cursor, but Bevy keeps the bounds of
             // the first one (a speck under the map centre), so fills vanished whenever the
             // map centre was off screen.
-            bevy::render::view::NoFrustumCulling,
-            bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
+            bevy::camera::visibility::NoFrustumCulling,
+            bevy::light::NotShadowCaster,
+            bevy::light::NotShadowReceiver,
         ))
         .id();
     DecalSlot {
@@ -23460,7 +23485,7 @@ fn write_decal_mesh(
         return;
     }
     if slot.sig != Some(sig) {
-        meshes.insert(slot.mesh.id(), build());
+        engine_helpers::put(meshes, &slot.mesh, build());
         slot.sig = Some(sig);
     }
     if !slot.visible {
@@ -24383,13 +24408,13 @@ fn sync_building_attendants(
     let mut existing: HashSet<u32> = HashSet::new();
     for (ent, mut vis_state, mut tf, mut vis) in &mut visuals {
         let Some(att) = by_id.get(&vis_state.id).copied() else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         let want_kind = attendant_art(&unit_lib, att);
         if want_kind != vis_state.art_kind {
             // Id reused by a different attendant (map reload / new structure): rebuild.
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         existing.insert(att.id);
@@ -24437,7 +24462,7 @@ fn sync_building_attendants(
                         Mesh3d(shared.vfx_sphere_mesh.clone()),
                         MeshMaterial3d(shared.mat_muzzle_flash.clone()),
                         Transform::from_translation(origin).with_scale(Vec3::splat(0.05)),
-                        bevy::pbr::NotShadowCaster,
+                        bevy::light::NotShadowCaster,
                         MapScopedEntity,
                         CombatVfxParticle {
                             vel: Vec3::new(a.cos() * 1.6, 1.4 + r * 1.2, a.sin() * 1.6),
@@ -24534,7 +24559,7 @@ fn sync_building_attendants(
                 MeshMaterial3d(glow_mat),
                 Transform::from_xyz(0.0, 0.6, 0.6).with_scale(Vec3::splat(0.2)),
                 Visibility::Hidden,
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 AttendantFxGlow { id: att.id },
             ))
             .id();
@@ -24582,11 +24607,11 @@ fn sync_building_attendants(
     let Some(icons) = icons else {
         return;
     };
-    let cam = cameras.get_single().ok();
+    let cam = cameras.single().ok();
     let mut badge_existing: HashSet<u32> = HashSet::new();
     for (ent, badge, mut node, mut vis) in &mut badges.roots {
         let Some(att) = by_id.get(&badge.id).copied() else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         badge_existing.insert(badge.id);
@@ -24648,7 +24673,7 @@ fn sync_building_attendants(
                     ..default()
                 },
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 MapScopedEntity,
                 AttendantBadgeUi { id: att.id },
             ))
@@ -24661,7 +24686,7 @@ fn sync_building_attendants(
                             height: Val::Px(16.0),
                             ..default()
                         },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                     ));
                 } else {
                     root.spawn((
@@ -24670,7 +24695,7 @@ fn sync_building_attendants(
                             AttendantKind::RepairPioneer => "R",
                         }),
                         TextFont {
-                            font_size: 11.0,
+                            font_size: FontSize::Px(11.0),
                             ..default()
                         },
                         TextColor(Color::srgb(0.55, 1.0, 0.6)),
@@ -24684,7 +24709,7 @@ fn sync_building_attendants(
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.06, 0.07, 0.09, 0.92)),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     AttendantHpTrack { id: att.id },
                 ))
                 .with_child((
@@ -24694,7 +24719,7 @@ fn sync_building_attendants(
                         ..default()
                     },
                     BackgroundColor(Color::srgb(0.28, 0.88, 0.42)),
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     AttendantHpFill { id: att.id },
                 ));
             });
@@ -24816,7 +24841,7 @@ fn suppression_icon_name(state: SuppressionState) -> Option<&'static str> {
 /// Row of three retail golden veterancy stars and one warning triangle above a squad's
 /// shield. Spawns nothing when neither sprite is in the icon bank (ASCII text fallback).
 fn spawn_overhead_glyph_row(
-    root: &mut ChildBuilder,
+    root: &mut ChildSpawnerCommands,
     id: SquadId,
     vet_star_tex: Option<Handle<Image>>,
     warn_tex: Option<Handle<Image>>,
@@ -24831,7 +24856,7 @@ fn spawn_overhead_glyph_row(
             column_gap: Val::Px(1.0),
             ..default()
         },
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ))
     .with_children(|row| {
         if let Some(star) = vet_star_tex {
@@ -24848,7 +24873,7 @@ fn spawn_overhead_glyph_row(
                         display: Display::None,
                         ..default()
                     },
-                    PickingBehavior::IGNORE,
+                    Pickable::IGNORE,
                     OverheadVetStar { squad_id: id, idx },
                 ));
             }
@@ -24863,7 +24888,7 @@ fn spawn_overhead_glyph_row(
                     display: Display::None,
                     ..default()
                 },
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 OverheadSuppressionIcon { squad_id: id },
             ));
         }
@@ -25137,7 +25162,7 @@ const OVERHEAD_CAPTURE_BADGE_TOP_PX: f32 = 16.0;
 fn sync_overhead_capture_badges(
     time: Res<Time>,
     sim: Res<SimResource>,
-    mut badges: Query<(&OverheadCaptureBadge, &mut Node, &mut ImageNode, &mut Transform)>,
+    mut badges: Query<(&OverheadCaptureBadge, &mut Node, &mut ImageNode, &mut UiTransform)>,
 ) {
     let local_team = sim
         .world
@@ -25162,7 +25187,7 @@ fn sync_overhead_capture_badges(
         if img.color != color {
             img.color = color;
         }
-        tf.rotation = Quat::from_rotation_z(-view.spin_deg.to_radians());
+        tf.rotation = Rot2::radians(-view.spin_deg.to_radians());
     }
 }
 
@@ -25263,12 +25288,12 @@ fn sync_grenade_fuse_decorators(
             Some(_) => fog.as_deref().is_none_or(|f| f.reveals(x, z)),
         }
     };
-    let cam = cameras.get_single().ok();
+    let cam = cameras.single().ok();
     let scale = ui_scale_factor(ui_scale.as_deref());
     let mut seen = HashSet::new();
     for (ent, deco, mut node, mut text, mut color, mut vis) in &mut existing {
         let Some(g) = sim.world.grenades.iter().find(|g| g.id == deco.grenade_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         seen.insert(g.id);
@@ -25320,12 +25345,12 @@ fn sync_grenade_fuse_decorators(
             },
             Text::new(gui::grenade_fuse_label(g.fuse_remaining)),
             TextFont {
-                font_size: 22.0,
+                font_size: FontSize::Px(22.0),
                 ..default()
             },
             TextColor(gui::GRENADE_FUSE_ORANGE),
             Visibility::Hidden,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             GrenadeFuseDecorator { grenade_id: g.id },
             MapScopedEntity,
         ));
@@ -25513,7 +25538,7 @@ fn sync_overhead_health_bars(
     >,
     anchors: OverheadAnchorQueries,
 ) {
-    let Ok((camera, cam_tf)) = cameras.get_single() else {
+    let Ok((camera, cam_tf)) = cameras.single() else {
         return;
     };
     let visible_ids = visible_squad_ids(&sim, fog.as_deref(), &interp);
@@ -25569,7 +25594,7 @@ fn sync_overhead_health_bars(
                     sq.suppression_state()
                 };
                 let flash = gui::suppression_flash_alpha(state, elapsed);
-                border.set_if_neq(BorderColor(match state {
+                border.set_if_neq(BorderColor::all(match state {
                     SuppressionState::Pinned => Color::srgba(1.0, 0.06, 0.05, flash * alpha),
                     SuppressionState::Suppressed => Color::srgba(1.0, 0.92, 0.08, flash * alpha),
                     // BUG-116: no box round the whole decorator for a selected squad; its
@@ -25580,7 +25605,7 @@ fn sync_overhead_health_bars(
                 vis.set_if_neq(Visibility::Hidden);
             }
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
 
@@ -25631,9 +25656,9 @@ fn sync_overhead_health_bars(
                     ..default()
                 },
                 BackgroundColor(Color::NONE),
-                BorderColor(Color::NONE),
+                BorderColor::all(Color::NONE),
                 Visibility::Hidden,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 OverheadHealthBarUi { squad_id: id },
             ))
             .with_children(|root| {
@@ -25644,7 +25669,7 @@ fn sync_overhead_health_bars(
                 root.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: 9.0,
+                        font_size: FontSize::Px(9.0),
                         ..default()
                     },
                     TextColor(Color::WHITE),
@@ -25682,7 +25707,7 @@ fn sync_overhead_health_bars(
                                     display: Display::None,
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 OverheadSelectFrame { squad_id: id },
                             ));
                         }
@@ -25700,7 +25725,7 @@ fn sync_overhead_health_bars(
                                 height: Val::Px(OVERHEAD_SHIELD_PX.1),
                                 ..default()
                             },
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                             OverheadShieldTint { squad_id: id },
                         ));
                     }
@@ -25718,7 +25743,7 @@ fn sync_overhead_health_bars(
                                 display: Display::None,
                                 ..default()
                             },
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                             OverheadCaptureBadge { squad_id: id },
                         ));
                     }
@@ -25753,7 +25778,7 @@ fn sync_overhead_health_bars(
                                 margin: UiRect::top(Val::Px(5.0)),
                                 ..default()
                             },
-                            PickingBehavior::IGNORE,
+                            Pickable::IGNORE,
                         ));
                     }
                     // Slim amber upgrade progress bar right beneath the HP strip (hidden when idle).
@@ -25768,7 +25793,7 @@ fn sync_overhead_health_bars(
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.06, 0.07, 0.09, 0.94)),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         OverheadUpgradeBarTrack { squad_id: id },
                     ))
                     .with_child((
@@ -25778,7 +25803,7 @@ fn sync_overhead_health_bars(
                             ..default()
                         },
                         BackgroundColor(Color::srgb(0.98, 0.74, 0.16)),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         OverheadUpgradeBarFill { squad_id: id },
                     ));
                     // Cyan reinforce bar just under the amber upgrade strip.
@@ -25793,7 +25818,7 @@ fn sync_overhead_health_bars(
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.04, 0.10, 0.12, 0.94)),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         OverheadReinforceTrack { squad_id: id },
                     ))
                     .with_child((
@@ -25803,7 +25828,7 @@ fn sync_overhead_health_bars(
                             ..default()
                         },
                         BackgroundColor(Color::srgb(0.25, 0.95, 1.0)),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         OverheadReinforceFill { squad_id: id },
                     ));
                     // BUG-295: retail weapon silhouettes (`Icons_weapons_*`), one per weapon,
@@ -25821,7 +25846,7 @@ fn sync_overhead_health_bars(
                             ..default()
                         },
                         ui_chrome::NoChrome,
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         OverheadWeaponTray { squad_id: id },
                     ))
                     .with_children(|ucol| {
@@ -25836,7 +25861,7 @@ fn sync_overhead_health_bars(
                                     display: Display::None,
                                     ..default()
                                 },
-                                PickingBehavior::IGNORE,
+                                Pickable::IGNORE,
                                 OverheadUpgradeSlot { squad_id: id, slot },
                             ))
                             .with_children(|ubox| {
@@ -25847,23 +25872,23 @@ fn sync_overhead_health_bars(
                                         height: Val::Px(icon_h),
                                         ..default()
                                     },
-                                    PickingBehavior::IGNORE,
+                                    Pickable::IGNORE,
                                     OverheadUpgradeIcon { squad_id: id, slot },
                                 ));
                                 ubox.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: 9.0,
+                                        font_size: FontSize::Px(9.0),
                                         ..default()
                                     },
-                                    TextLayout::new_with_no_wrap(),
+                                    TextLayout::no_wrap(),
                                     TextColor(Color::srgb(0.96, 0.96, 0.96)),
                                     Node {
                                         display: Display::None,
                                         margin: UiRect::right(Val::Px(1.0)),
                                         ..default()
                                     },
-                                    PickingBehavior::IGNORE,
+                                    Pickable::IGNORE,
                                     OverheadUpgradeTag { squad_id: id, slot },
                                 ));
                             });
@@ -26107,7 +26132,7 @@ fn spawn_structure_bar(commands: &mut Commands, half_w: f32, root: impl Componen
                 ..default()
             },
             BackgroundColor(color),
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         )
     };
     commands
@@ -26122,10 +26147,10 @@ fn spawn_structure_bar(commands: &mut Commands, half_w: f32, root: impl Componen
                 ..default()
             },
             BackgroundColor(Color::srgba(0.035, 0.04, 0.045, 0.94)),
-            BorderColor(Color::srgb(0.34, 0.36, 0.38)),
+            BorderColor::all(Color::srgb(0.34, 0.36, 0.38)),
             Outline::new(Val::Px(1.0), Val::ZERO, Color::srgba(0.0, 0.0, 0.0, 0.85)),
             Visibility::Hidden,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
             MapScopedEntity,
             root,
         ))
@@ -26137,7 +26162,7 @@ fn spawn_structure_bar(commands: &mut Commands, half_w: f32, root: impl Componen
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.26, 0.90, 0.42)),
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 fill,
             ))
             .with_children(|fill| {
@@ -26201,7 +26226,7 @@ fn sync_field_defense_health_bars(
         Without<DefenseHealthBarUi>,
     >,
 ) {
-    let Ok((camera, cam_tf)) = cameras.get_single() else {
+    let Ok((camera, cam_tf)) = cameras.single() else {
         return;
     };
     let scale = ui_scale_factor(ui_scale.as_deref());
@@ -26219,7 +26244,7 @@ fn sync_field_defense_health_bars(
     let mut existing = HashSet::new();
     for (ent, bar, mut node, mut vis) in &mut roots {
         let Some(d) = known.defense(bar.defense_id).filter(|d| !d.destroyed) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         existing.insert(d.id);
@@ -26332,7 +26357,7 @@ fn sync_building_health_bars(
         Without<BuildingHealthBarUi>,
     >,
 ) {
-    let Ok((camera, cam_tf)) = cameras.get_single() else {
+    let Ok((camera, cam_tf)) = cameras.single() else {
         return;
     };
     let local_team = sim
@@ -26369,7 +26394,7 @@ fn sync_building_health_bars(
                 vis.set_if_neq(Visibility::Hidden);
             }
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
 
@@ -26433,13 +26458,13 @@ fn sync_weapon_rack_labels(
             .filter(|r| r.built)
             .collect()
     };
-    let cam = cameras.get_single().ok();
+    let cam = cameras.single().ok();
     let scale = ui_scale_factor(ui_scale.as_deref());
     let mut existing = HashSet::new();
 
     for (ent, tag, mut node, mut vis) in &mut labels {
         let Some(rack) = racks.iter().find(|r| r.module_id == tag.module_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         existing.insert(rack.module_id);
@@ -26473,7 +26498,7 @@ fn sync_weapon_rack_labels(
                 place,
                 Visibility::Hidden,
                 bevy::ui::FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
                 ZIndex(4),
             ))
             .with_children(|at| {
@@ -26495,7 +26520,7 @@ fn sync_battle_tickers(
     mut existing: Query<(Entity, &TickerUi, &mut Node, &mut Visibility)>,
 ) {
     let xp_kickers = options.as_deref().is_none_or(|o| o.xp_kickers);
-    let Ok((camera, cam_tf)) = cameras.get_single() else {
+    let Ok((camera, cam_tf)) = cameras.single() else {
         return;
     };
     let live_ids: HashSet<u32> = sim.world.tickers.iter().map(|t| t.id).collect();
@@ -26506,7 +26531,7 @@ fn sync_battle_tickers(
 
     for (ent, tui, mut node, mut vis) in &mut existing {
         if !live_ids.contains(&tui.ticker_id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         seen.insert(tui.ticker_id);
@@ -26551,7 +26576,7 @@ fn sync_battle_tickers(
             TickerUi { ticker_id: t.id },
             Text::new(battle_ticker::drawn_words(t)),
             TextFont {
-                font_size: 12.5,
+                font_size: FontSize::Px(12.5),
                 ..default()
             },
             TextColor(col),
@@ -26676,23 +26701,23 @@ fn update_hud(
         .unwrap_or(0) as usize;
     let enemy_team = 1usize.saturating_sub(local_team);
 
-    if let Ok(mut txt) = vp_allies_txt_q.get_single_mut() {
+    if let Ok(mut txt) = vp_allies_txt_q.single_mut() {
         set_text(&mut txt, format!("{}", sim.world.team_vp[local_team]));
     }
-    if let Ok(mut txt) = vp_axis_txt_q.get_single_mut() {
+    if let Ok(mut txt) = vp_axis_txt_q.single_mut() {
         set_text(&mut txt, format!("{}", sim.world.team_vp[enemy_team]));
     }
     // M86: the same sum as `gui::sync_vp_bar_fill`, written only when it changes: a write lays
     // the whole HUD out again, and this one came every frame.
     let vp_full = gui::vp_bar_max(&sim.world);
-    if let Ok(mut n) = vp_allies_fill_q.get_single_mut() {
+    if let Ok(mut n) = vp_allies_fill_q.single_mut() {
         set_neq!(n.width, Val::Percent(gui::vp_bar_fill_percent(sim.world.team_vp[local_team], vp_full)));
     }
-    if let Ok(mut n) = vp_axis_fill_q.get_single_mut() {
+    if let Ok(mut n) = vp_axis_fill_q.single_mut() {
         set_neq!(n.width, Val::Percent(gui::vp_bar_fill_percent(sim.world.team_vp[enemy_team], vp_full)));
     }
 
-    if let Ok(mut txt) = top_q.get_single_mut() {
+    if let Ok(mut txt) = top_q.single_mut() {
         set_text(&mut txt, match_clock_line(&sim));
     }
 
@@ -26735,7 +26760,7 @@ fn update_hud(
         "Tactical AI".to_string()
     };
     let fps = fps_readout.sample(diagnostics.as_deref(), time.delta_secs());
-    if let Ok(mut txt) = t0_q.get_single_mut() {
+    if let Ok(mut txt) = t0_q.single_mut() {
         set_text(
             &mut txt,
             format!(
@@ -26747,7 +26772,7 @@ fn update_hud(
         );
     }
 
-    if let Ok(mut txt) = sel_q.get_single_mut() {
+    if let Ok(mut txt) = sel_q.single_mut() {
         if ctrl.mode != PlacementMode::Normal {
             set_text(
                 &mut txt,
@@ -27091,7 +27116,7 @@ fn capture_clear_corpses(
     corpses: &Query<Entity, (With<BattlefieldCorpse>, Without<RtsCamera>)>,
 ) {
     for ent in corpses.iter() {
-        commands.entity(ent).despawn_recursive();
+        commands.entity(ent).despawn();
     }
     tracker.spawned_corpses.clear();
     tracker.prev_squads.clear();
@@ -27232,7 +27257,7 @@ fn write_screenshot_png(img: &Image, path: &Path) -> Result<(u32, u32)> {
         fmt,
         TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb
     );
-    for px in src.data.as_chunks::<4>().0.iter().take(px_count) {
+    for px in crate::engine_helpers::pixels(src).as_chunks::<4>().0.iter().take(px_count) {
         if is_bgra {
             rgb.push(px[2]);
             rgb.push(px[1]);
@@ -27254,6 +27279,8 @@ fn write_screenshot_png(img: &Image, path: &Path) -> Result<(u32, u32)> {
 /// Frames `15_fog_foliage.png` waits with `FogShroudState` active.
 /// Fog alpha eases at 8/s, so 30 frames at 60 Hz leaves only a few percent of the startup wash.
 const FOG_CAPTURE_SETTLE_FRAMES: u32 = 30;
+/// The most frames a shot waits for what is in view to be drawn ([`shaders_ready`]).
+const CAPTURE_SHADER_FRAMES: u32 = 300;
 
 #[allow(clippy::too_many_arguments)]
 fn run_capture_suite(
@@ -27265,16 +27292,18 @@ fn run_capture_suite(
     mut pause_menu: ResMut<PauseMenuState>,
     mut cam_q: Query<(&mut RtsCamera, &mut Transform)>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
-    mut exit_ev: EventWriter<AppExit>,
+    mut exit_ev: MessageWriter<AppExit>,
     mut corpse_tracker: ResMut<CorpseTracker>,
     corpses: Query<Entity, (With<BattlefieldCorpse>, Without<RtsCamera>)>,
     transient_vfx: CaptureTransientVfx,
+    shaders: Res<shaders_ready::ShadersWaiting>,
+    mut waited: Local<u32>,
 ) {
     let Some(mut suite) = suite_opt else {
         return;
     };
     // Park the pointer over the map ONLY during unattended --capture-suite runs.
-    if let Ok(mut window) = windows.get_single_mut() {
+    if let Ok(mut window) = windows.single_mut() {
         let w = window.width().max(1.0);
         let h = window.height().max(1.0);
         window.set_cursor_position(Some(Vec2::new(w * 0.5, h * 0.36)));
@@ -27282,7 +27311,7 @@ fn run_capture_suite(
 
     // Keep camera pinned to the active shot pose during wait frames so edge-pan cannot drift it.
     if let Some(pose) = suite.camera_pose
-        && let Ok((mut cam, mut tf)) = cam_q.get_single_mut() {
+        && let Ok((mut cam, mut tf)) = cam_q.single_mut() {
             cam.focus = pose.focus;
             cam.distance = pose.distance;
             cam.yaw = pose.yaw;
@@ -27301,6 +27330,11 @@ fn run_capture_suite(
                 *remaining -= 1;
                 return;
             }
+            if shaders.count() > 0 && *waited < CAPTURE_SHADER_FRAMES {
+                *waited += 1;
+                return;
+            }
+            *waited = 0;
             let spec = CAPTURE_SUITE_SHOTS[cur_shot_idx];
             let out_path = cur_out_dir.join(spec.filename);
             let done = Arc::new(AtomicBool::new(false));
@@ -27309,8 +27343,8 @@ fn run_capture_suite(
             let outcome_cb = Arc::clone(&outcome);
             let path_cb = out_path.clone();
             commands.spawn(Screenshot::primary_window()).observe(
-                move |trigger: Trigger<ScreenshotCaptured>| {
-                    let res = write_screenshot_png(&trigger.event().0, &path_cb);
+                move |trigger: On<ScreenshotCaptured>| {
+                    let res = write_screenshot_png(&trigger.image, &path_cb);
                     if let Ok(mut guard) = outcome_cb.lock() {
                         match res {
                             Ok((w, h)) => {
@@ -27424,7 +27458,7 @@ fn run_capture_suite(
             println!("Wrote capture metadata to {}", meta_path.display());
         }
         suite.phase = CapturePhase::Done;
-        exit_ev.send(AppExit::Success);
+        exit_ev.write(AppExit::Success);
         return;
     }
 
@@ -27463,7 +27497,7 @@ fn run_capture_suite(
             pitch,
         };
         suite.camera_pose = Some(pose);
-        if let Ok((mut cam, mut tf)) = cam_q.get_single_mut() {
+        if let Ok((mut cam, mut tf)) = cam_q.single_mut() {
             cam.focus = pose.focus;
             cam.distance = pose.distance;
             cam.yaw = pose.yaw;
@@ -28070,7 +28104,7 @@ fn run_capture_suite(
             // No frozen Katyusha rockets or stale flashes over the tactical overlays.
             capture_clear_battlefield_transients(&mut sim.world);
             for ent in &transient_vfx {
-                commands.entity(ent).despawn_recursive();
+                commands.entity(ent).despawn();
             }
             if let Some(ally) = sim.world.players.get_mut(1) {
                 ally.faction = Faction::Wehrmacht;
@@ -28721,7 +28755,7 @@ fn billboard_rotation(cam_rot: Quat, parent_rot: Quat, roll: f32) -> Quat {
 fn face_billboards_to_camera(
     time: Res<Time>,
     cams: Query<&Transform, (With<RtsCamera>, Without<BillboardParticle>)>,
-    mut boards: Query<(&mut Transform, &mut BillboardParticle, Option<&Parent>), Without<RtsCamera>>,
+    mut boards: Query<(&mut Transform, &mut BillboardParticle, Option<&ChildOf>), Without<RtsCamera>>,
     parents: Query<&GlobalTransform>,
 ) {
     let Some(cam) = cams.iter().next() else {
@@ -28731,7 +28765,7 @@ fn face_billboards_to_camera(
     for (mut tf, mut board, parent) in &mut boards {
         board.roll = (board.roll + board.spin * dt).rem_euclid(TAU);
         let parent_rot = parent
-            .and_then(|p| parents.get(p.get()).ok())
+            .and_then(|p| parents.get(p.parent()).ok())
             .map_or(Quat::IDENTITY, |g| g.compute_transform().rotation);
         tf.rotation = billboard_rotation(cam.rotation, parent_rot, board.roll);
     }
@@ -28952,8 +28986,8 @@ fn spawn_volumetric_puff_with_mesh(
                     Quat::IDENTITY
                 })
                 .with_scale(Vec3::splat(spec.start_size.max(0.02))),
-            bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
+            bevy::light::NotShadowCaster,
+            bevy::light::NotShadowReceiver,
             VolumetricPuff {
                 spec,
                 age: 0.0,
@@ -28998,7 +29032,7 @@ fn animate_volumetric_puffs(
         puff.age += dt;
         let spec = puff.spec;
         if puff.age >= spec.max_age {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         let u = puff.age / spec.max_age;
@@ -29232,7 +29266,7 @@ fn spawn_vent_flames(commands: &mut Commands, shared: &SharedAssets, vfx: &mut C
             Transform::from_translation(base)
                 .with_rotation(Quat::from_rotation_y(lean.x.atan2(lean.z) + layer as f32 * 1.05 + vfx.next_f32() * 0.4))
                 .with_scale(Vec3::new(w, h, w)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: Vec3::Y * 1.4 + lean * 0.6,
                 age: 0.0,
@@ -29251,7 +29285,7 @@ fn spawn_vent_flames(commands: &mut Commands, shared: &SharedAssets, vfx: &mut C
             Mesh3d(shared.vfx_sphere_mesh.clone()),
             MeshMaterial3d(shared.mat_muzzle_flash.clone()),
             Transform::from_translation(vent.pos + Vec3::Y * 0.4).with_scale(Vec3::splat(0.07)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             CombatVfxParticle {
                 vel: v * 2.6,
                 age: 0.0,
@@ -29416,7 +29450,7 @@ fn sync_burning_house_lights(
     let mut have = HashSet::new();
     for (ent, l, mut light) in &mut lights {
         if !burning.contains(&l.building_id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         have.insert(l.building_id);
@@ -29435,7 +29469,7 @@ fn sync_burning_house_lights(
                     color: Color::srgb(1.0, 0.55, 0.18),
                     intensity: BURNING_HOUSE_LUMENS,
                     range: BURNING_HOUSE_LIGHT_RANGE_M,
-                    shadows_enabled: false,
+                    shadow_maps_enabled: false,
                     ..default()
                 },
                 BurningHouseLight { building_id: b.id, seed: b.id as f32 * 1.7 },
@@ -29452,7 +29486,7 @@ fn sync_burning_house_lights(
                     Transform::from_translation(pane - Vec3::new(b.x, ground + 2.2, b.z))
                         .with_rotation(Quat::from_rotation_y(w.yaw))
                         .with_scale(Vec3::new(0.85, 1.05, 0.02)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id();
             commands.entity(root).add_child(glow);
@@ -29486,14 +29520,14 @@ fn sync_ice_sheet_mesh(
         let rebuilt =
             terrain::rebuild_ice_sheet_mesh(&sheet.layout, |wx, wz| world.ice_state_at(wx, wz));
         // Only the graphics card has the old one.
-        meshes.insert(&mesh.0, rebuilt);
+        engine_helpers::put(&mut meshes, &mesh.0, rebuilt);
         let looks = terrain::ice_sheet_looks(&sheet.layout, |wx, wz| world.ice_state_at(wx, wz));
         let worn = |i: usize| {
             let (x, z) = sheet.layout.cell_center(i);
             terrain::ice_wear(world.ice.as_ref().map_or(0.0, |ice| ice.hp_at_world(x, z)))
         };
-        meshes.insert(&sheet.fractures, ice_surface::build_ice_fracture_mesh(&sheet.layout, |i| looks[i], worn));
-        meshes.insert(&sheet.snow, terrain::build_ice_snow_mesh(&sheet.layout, |i| looks[i]));
+        engine_helpers::put(&mut meshes, &sheet.fractures, ice_surface::build_ice_fracture_mesh(&sheet.layout, |i| looks[i], worn));
+        engine_helpers::put(&mut meshes, &sheet.snow, terrain::build_ice_snow_mesh(&sheet.layout, |i| looks[i]));
         sheet.ice_signature = signature;
     }
 }
@@ -29566,16 +29600,16 @@ fn spawn_burn_mark(commands: &mut Commands, shared: &SharedAssets, vfx: &mut Com
             Transform::from_translation(ground + Vec3::Y * 0.07)
                 .with_rotation(Quat::from_rotation_y(yaw))
                 .with_scale(Vec3::splat(scale)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             MapScopedEntity,
         ))
         .id();
     vfx.burn_marks.push_back(mark);
     while vfx.burn_marks.len() > MAX_ARTILLERY_SCORCHES {
         if let Some(old) = vfx.burn_marks.pop_front()
-            && let Some(e) = commands.get_entity(old)
+            && let Ok(mut e) = commands.get_entity(old)
         {
-            e.despawn_recursive();
+            e.despawn();
         }
     }
 }
@@ -29600,7 +29634,7 @@ fn spawn_he_burst(
         Mesh3d(shared.vfx_sphere_mesh.clone()),
         MeshMaterial3d(shared.mat_muzzle_flash.clone()),
         Transform::from_translation(ground + Vec3::Y * 1.2).with_scale(Vec3::splat(2.6 * s)),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         CombatVfxParticle {
             vel: Vec3::Y * 2.0,
             age: 0.0,
@@ -29616,7 +29650,7 @@ fn spawn_he_burst(
         Mesh3d(shared.vfx_sphere_mesh.clone()),
         MeshMaterial3d(shared.mat_impact_fire.clone()),
         Transform::from_translation(ground + Vec3::Y * 1.0).with_scale(Vec3::splat(2.0 * s)),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         CombatVfxParticle {
             vel: Vec3::Y * 3.4,
             age: 0.0,
@@ -29896,7 +29930,7 @@ fn sync_base_perimeters(
         if known.building(pv.building_id).is_some_and(|b| b.hp > 0.0) {
             have.insert(pv.building_id);
         } else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
     }
     for b in known.buildings() {
@@ -30315,7 +30349,7 @@ fn spawn_module_pieces(
         } else {
             for (mesh_h, mat_h) in parts {
                 let mat = mats.charred(std_mats, mat_h);
-                commands.spawn((Mesh3d(mesh_h.clone()), MeshMaterial3d(mat))).set_parent(piece);
+                commands.spawn((Mesh3d(mesh_h.clone()), MeshMaterial3d(mat))).insert(ChildOf(piece));
             }
         }
         commands.entity(group).add_child(piece);
@@ -30346,14 +30380,14 @@ fn sync_base_modules(
     let mut shown: HashSet<u32> = HashSet::new();
     for (ent, v) in &mut roots {
         let Some(m) = known.module(v.module_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         // The guns of a post in the fog are as they were seen: the simulation counts them now.
         let guns = known.is_ghost(StructureId::Module(m.id)) || british_post_gun_pieces(world, m).len() == v.guns;
         if module_look(m) != v.look || !guns {
             // A new stage (or the post's guns came or went): drawn afresh below.
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         shown.insert(m.id);
@@ -30680,7 +30714,7 @@ fn sync_active_aircraft(
         let Some(a) = world.active_aircraft.iter().find(|a| a.id == id) else {
             let on = v.on + dt;
             if v.was_shot_down() || on > battle_fx::STRIKE_EXIT_SECS {
-                commands.entity(ent).despawn_recursive();
+                commands.entity(ent).despawn();
                 continue;
             }
             let last = v.last.clone();
@@ -30912,8 +30946,8 @@ fn build_flag_sandbag_ring_mesh(radius: f32) -> Mesh {
         .longitudes(10)
         .build();
     let (
-        Some(bevy::render::mesh::VertexAttributeValues::Float32x3(bp)),
-        Some(bevy::render::mesh::VertexAttributeValues::Float32x3(bn)),
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(bp)),
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(bn)),
     ) = (
         bag.attribute(Mesh::ATTRIBUTE_POSITION).cloned(),
         bag.attribute(Mesh::ATTRIBUTE_NORMAL).cloned(),
@@ -31092,7 +31126,7 @@ fn spawn_rally_flag(commands: &mut Commands, shared: &SharedAssets) {
                     Mesh3d(mesh.clone()),
                     MeshMaterial3d(mat.clone()),
                     Transform::default(),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id();
             commands.entity(body).add_child(part);
@@ -31105,7 +31139,7 @@ fn spawn_rally_flag(commands: &mut Commands, shared: &SharedAssets) {
             Mesh3d(shared.rally_pole_mesh.clone()),
             MeshMaterial3d(shared.mat_pole_dark.clone()),
             Transform::from_xyz(0.0, 1.55, 0.0).with_scale(Vec3::new(1.6, 1.24, 1.6)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ))
         .id();
     let pennant = commands
@@ -31116,7 +31150,7 @@ fn spawn_rally_flag(commands: &mut Commands, shared: &SharedAssets) {
             Transform::from_xyz(0.0, 2.55, 0.62)
                 .with_rotation(Quat::from_rotation_y(FRAC_PI_2))
                 .with_scale(Vec3::new(1.75, 2.0, 2.0)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
         ))
         .id();
     commands.entity(body).add_children(&[pole, pennant]);
@@ -31149,7 +31183,7 @@ fn sync_rally_flag(
     let world = &sim.world;
     let local = sim.local_player_id;
     flash.observe(world, local, time.delta_secs());
-    let Ok((mut tf, mut vis)) = flag.get_single_mut() else {
+    let Ok((mut tf, mut vis)) = flag.single_mut() else {
         return;
     };
     let Some((id, from, to)) = rally_flag_building(world, ctrl.selected_building, &flash, local)
@@ -31164,7 +31198,7 @@ fn sync_rally_flag(
     tf.rotation = Quat::IDENTITY;
     tf.scale = Vec3::splat(1.0 + 0.35 * pulse * (t * 9.0).sin().abs());
     let camera = cameras
-        .get_single()
+        .single()
         .map_or(to + Vec3::new(0.0, 60.0, 40.0), |c| c.translation());
     for mut body in &mut bodies {
         body.rotation = Quat::from_rotation_y(rally_flag_face_yaw(to, camera));
@@ -31727,7 +31761,7 @@ fn apply_replay_seek(
     }
     sim.accumulator = 0.0;
     for ent in &stale {
-        commands.entity(ent).despawn_recursive();
+        commands.entity(ent).despawn();
     }
     corpses.prev_squads.clear();
     corpses.spawned_corpses.clear();
@@ -31793,7 +31827,7 @@ fn sync_replay_session(
 
 /// Closing the window mid-match still leaves an autosave.
 fn autosave_replay_on_app_exit(
-    mut exits: EventReader<AppExit>,
+    mut exits: MessageReader<AppExit>,
     sim: Res<SimResource>,
     mut recorder: ResMut<ReplayRecorder>,
 ) {
@@ -33078,7 +33112,7 @@ fn drive_session_peer(
     }
     if fx.world_replaced {
         for ent in &stale {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
         corpses.prev_squads.clear();
         corpses.spawned_corpses.clear();
@@ -33501,7 +33535,7 @@ impl GoLive<'_, '_> {
             apply_and_record(&mut sim.world, seat, &[SimCommand::SetAiTakeover { enabled: false }]);
         }
         for ent in stale.iter() {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
         }
         corpses.prev_squads.clear();
         corpses.spawned_corpses.clear();
@@ -33568,7 +33602,7 @@ fn drive_replay_takeover(
         })
         .collect();
     let base = sim.world.buildings.iter().find(|b| b.owner == plan.seat && b.kind == BuildingKind::Hq);
-    if let (Some((x, z)), Ok(mut cam)) = (base.map(|b| (b.x, b.z)), cam_q.get_single_mut()) {
+    if let (Some((x, z)), Ok(mut cam)) = (base.map(|b| (b.x, b.z)), cam_q.single_mut()) {
         let y = sim.world.surface_at(x, z);
         cam.focus = Vec3::new(x, y, z);
         cam.base_elevation = y;
@@ -34180,7 +34214,7 @@ mod m20_vfx_base_tests {
         let mesh = build_billboard_quad(Vec2::ZERO, Vec2::ONE, false);
         assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
         assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos)) =
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
             panic!("positions");
@@ -34189,7 +34223,7 @@ mod m20_vfx_base_tests {
         assert!(pos.iter().all(|p| p[2] == 0.0), "flat in its own XY plane");
         let half = pos.iter().map(|p| p[0].abs().max(p[1].abs())).fold(0.0, f32::max);
         assert!((half - BILLBOARD_QUAD_SIDE * 0.5).abs() < 1e-5);
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(nrm)) =
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(nrm)) =
             mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
         else {
             panic!("normals");
@@ -34405,12 +34439,12 @@ mod m20_vfx_base_tests {
         schedule.run(&mut world);
         let (tf, vis) = world
             .query_filtered::<(&Transform, &Visibility), With<RallyFlagVisual>>()
-            .single(&world);
+            .single(&world).unwrap();
         assert_eq!(*vis, Visibility::Inherited, "selected HQ shows its flag");
         assert_eq!((tf.translation.x, tf.translation.z), (-30.0, 8.0));
         let body = world
             .query_filtered::<&Transform, With<RallyFlagBody>>()
-            .single(&world);
+            .single(&world).unwrap();
         let face = body.rotation * Vec3::X;
         let to_cam = Vec2::new(cam.x - -30.0, cam.z - 8.0).normalize();
         assert!(Vec2::new(face.x, face.z).dot(to_cam) > 0.99, "cloth faces the camera");
@@ -34428,7 +34462,7 @@ mod m20_vfx_base_tests {
         schedule.run(&mut world);
         let vis = *world
             .query_filtered::<&Visibility, With<RallyFlagVisual>>()
-            .single(&world);
+            .single(&world).unwrap();
         assert_eq!(vis, Visibility::Inherited, "a newly placed flag flashes");
         for _ in 0..30 {
             world
@@ -34438,7 +34472,7 @@ mod m20_vfx_base_tests {
         }
         let vis = *world
             .query_filtered::<&Visibility, With<RallyFlagVisual>>()
-            .single(&world);
+            .single(&world).unwrap();
         assert_eq!(vis, Visibility::Hidden, "the flash ends after ~2 s");
     }
 }
@@ -35271,7 +35305,8 @@ mod render_clarity_tests {
             let (w, h) = (img.width() as usize, img.height() as usize);
             let x = (0.47 * (w - 1) as f32) as usize;
             let i = (h / 2 * w + x) * 4;
-            [img.data[i], img.data[i + 1], img.data[i + 2]]
+            let pixels = crate::engine_helpers::pixels(img);
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
         };
         let field = centre(&plain);
         assert!(field[2] > field[0], "plain field is blue");
@@ -35914,9 +35949,9 @@ mod launch_loadout_tests {
 
     #[test]
     fn member_grid_finds_only_close_neighbours() {
-        let a = Entity::from_raw(1);
-        let b = Entity::from_raw(2);
-        let c = Entity::from_raw(3);
+        let a = Entity::from_raw_u32(1).unwrap();
+        let b = Entity::from_raw_u32(2).unwrap();
+        let c = Entity::from_raw_u32(3).unwrap();
         let grid = MemberGrid::build(
             [
                 (a, Vec2::new(0.1, 0.1)),
@@ -36511,7 +36546,7 @@ mod m18_set_piece_tests {
         );
         let plane_y = world
             .query_filtered::<&Transform, With<ParadropPlaneVisual>>()
-            .single(&world)
+            .single(&world).unwrap()
             .translation
             .y;
         assert!((plane_y - PARADROP_PLANE_ALTITUDE_M).abs() < 1e-3);
@@ -36525,12 +36560,12 @@ mod m18_set_piece_tests {
         // The cargo carries the gun, its four slings, the canopy and its shroud lines.
         let cargo = world
             .query_filtered::<Entity, With<ParadropCargoVisual>>()
-            .single(&world);
+            .single(&world).unwrap();
         let mut found = 0;
         let mut open = vec![cargo];
         while let Some(e) = open.pop() {
             found += 1;
-            open.extend(world.get::<Children>(e).into_iter().flat_map(|c| c.iter().copied()));
+            open.extend(world.get::<Children>(e).into_iter().flat_map(|c| c.iter()));
         }
         assert_eq!(found, 1 + 1 + 4 + 1 + 1 + 8);
         world.run_system_once(sync_paradrop_weapons).unwrap();
@@ -36620,7 +36655,7 @@ mod m18_set_piece_tests {
         let (vis, scale) = {
             let (v, tf) = world
                 .query_filtered::<(&Visibility, &Transform), With<RadioBeaconVisual>>()
-                .single(&world);
+                .single(&world).unwrap();
             (*v, tf.scale.x)
         };
         assert_eq!(vis, Visibility::Hidden, "camouflaged enemy beacon");
@@ -36630,7 +36665,7 @@ mod m18_set_piece_tests {
         world.run_system_once(sync_radio_beacons).unwrap();
         let v = *world
             .query_filtered::<&Visibility, With<RadioBeaconVisual>>()
-            .single(&world);
+            .single(&world).unwrap();
         assert_eq!(v, Visibility::Visible, "spotted beacon shows");
 
         world.resource_mut::<SimResource>().world.radio_beacons[0] = beacon(0, 1.0, false);
@@ -36639,7 +36674,7 @@ mod m18_set_piece_tests {
         world.run_system_once(sync_radio_beacons).unwrap();
         let v = *world
             .query_filtered::<&Visibility, With<RadioBeaconVisual>>()
-            .single(&world);
+            .single(&world).unwrap();
         assert_eq!(v, Visibility::Visible, "own beacon always shows");
 
         world
@@ -36673,14 +36708,14 @@ mod m18_set_piece_tests {
             let h = &world.get::<MeshMaterial3d<StandardMaterial>>(part).unwrap().0;
             world.resource::<Assets<StandardMaterial>>().get(h).unwrap().base_color.alpha()
         };
-        sys.run((), &mut world);
+        sys.run((), &mut world).unwrap();
         let a = alpha(&world);
         assert!((0.38..=0.45).contains(&a), "camouflaged beacon alpha {a}");
         world.resource_mut::<SimResource>().world.radio_beacons[0].revealed = true;
-        sys.run((), &mut world);
+        sys.run((), &mut world).unwrap();
         assert_eq!(world.get::<MeshMaterial3d<StandardMaterial>>(part).unwrap().0, solid, "revealed: solid");
         world.resource_mut::<SimResource>().world.radio_beacons[0].revealed = false;
-        sys.run((), &mut world);
+        sys.run((), &mut world).unwrap();
         assert!(alpha(&world) < 0.5, "hidden again: see-through");
     }
 
@@ -36704,7 +36739,7 @@ mod m18_set_piece_tests {
         world.run_system_once(sync_fleeing_crew).unwrap();
         let root = world
             .query_filtered::<Entity, With<FleeingCrewVisual>>()
-            .single(&world);
+            .single(&world).unwrap();
         assert!(world.get::<MapScopedEntity>(root).is_some());
         // The body under the root is a scripted skeleton, so squad animation leaves it alone.
         let body = world.get::<Children>(root).unwrap()[0];
@@ -36735,7 +36770,7 @@ mod m18_set_piece_tests {
     /// player's side and red for the enemy's, on either team.
     #[test]
     fn bodies_without_art_wear_the_sides_as_the_player_sees_them() {
-        let (blue, red) = (Handle::weak_from_u128(0x36_01), Handle::weak_from_u128(0x36_02));
+        let (blue, red) = (crate::handle_from_u128(0x36_01), crate::handle_from_u128(0x36_02));
         for local in [0u8, 1] {
             let mut sim = flat_sim(FogPov::ObserverAll);
             sim.local_player_id = local;
@@ -36774,7 +36809,7 @@ mod m18_set_piece_tests {
     #[test]
     fn canopy_dome_is_a_closed_crowned_hemisphere() {
         let mesh = canopy_dome_mesh(16, 6);
-        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos)) =
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
             panic!("positions");
@@ -36791,8 +36826,8 @@ mod m18_set_piece_tests {
 mod m21_render_clarity_tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use bevy::render::mesh::VertexAttributeValues;
-    use bevy::render::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+    use bevy::mesh::VertexAttributeValues;
+    use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 
     pub(super) fn sim_with(world: SimWorld, fog_pov: FogPov) -> SimResource {
         SimResource {
@@ -36857,7 +36892,7 @@ mod m21_render_clarity_tests {
         let mut any = false;
         while let Some(e) = stack.pop() {
             if let Some(ch) = world.get::<Children>(e) {
-                stack.extend(ch.iter().copied());
+                stack.extend(ch.iter());
             }
             let (Some(skin), Some(mesh3d)) = (world.get::<SkinnedMesh>(e), world.get::<Mesh3d>(e))
             else {
@@ -36876,7 +36911,7 @@ mod m21_render_clarity_tests {
                         .get::<GlobalTransform>(*j)
                         .copied()
                         .unwrap_or_default();
-                    g.compute_matrix() * ibp[i]
+                    g.to_matrix() * ibp[i]
                 })
                 .collect();
             let Some(VertexAttributeValues::Float32x3(pos)) =
@@ -36914,8 +36949,8 @@ mod m21_render_clarity_tests {
         let mut stack = vec![root];
         while let Some(e) = stack.pop() {
             if let Some(ch) = world.get::<Children>(e) {
-                stack.extend(ch.iter().copied());
-                out.extend(ch.iter().copied());
+                stack.extend(ch.iter());
+                out.extend(ch.iter());
             }
         }
         out
@@ -36987,12 +37022,7 @@ mod m21_render_clarity_tests {
             for _ in 0..4 {
                 world.run_system_once(animate_attendant_skeletons).unwrap();
             }
-            world
-                .run_system_once(bevy::transform::systems::sync_simple_transforms)
-                .unwrap();
-            world
-                .run_system_once(bevy::transform::systems::propagate_transforms)
-                .unwrap();
+            engine_helpers::tests::propagate_transforms(&mut world);
         }
         let roots: Vec<(Entity, u32, UnitArtKind, Visibility)> = world
             .query::<(Entity, &AttendantVisual, &Visibility)>()
@@ -37238,14 +37268,14 @@ mod m21_render_clarity_tests {
 
     fn vfx_shared() -> SharedAssets {
         let mut shared = SharedAssets::default();
-        shared.mat_impact_fire = Handle::weak_from_u128(0x21_01);
-        shared.mat_fire_flame = Handle::weak_from_u128(0x21_02);
-        shared.mat_grenade_body = Handle::weak_from_u128(0x21_03);
-        shared.mat_dirt_clod = Handle::weak_from_u128(0x21_04);
-        shared.mat_rocket_flame = Handle::weak_from_u128(0x21_05);
-        shared.mat_muzzle_flash = Handle::weak_from_u128(0x21_06);
-        shared.mat_scorch = Handle::weak_from_u128(0x21_07);
-        shared.flame_card_mesh = Handle::weak_from_u128(0x21_08);
+        shared.mat_impact_fire = crate::handle_from_u128(0x21_01);
+        shared.mat_fire_flame = crate::handle_from_u128(0x21_02);
+        shared.mat_grenade_body = crate::handle_from_u128(0x21_03);
+        shared.mat_dirt_clod = crate::handle_from_u128(0x21_04);
+        shared.mat_rocket_flame = crate::handle_from_u128(0x21_05);
+        shared.mat_muzzle_flash = crate::handle_from_u128(0x21_06);
+        shared.mat_scorch = crate::handle_from_u128(0x21_07);
+        shared.flame_card_mesh = crate::handle_from_u128(0x21_08);
         shared
     }
 
@@ -37368,7 +37398,7 @@ mod m21_render_clarity_tests {
         world.insert_resource(UnitRenderLibrary::default());
         world.run_system_once(crater_visuals::sync_crater_visuals).unwrap();
         let mut q = world.query::<(&crater_visuals::ShellCraterVisual, &Transform)>();
-        let (_, tf) = q.single(&world);
+        let (_, tf) = q.single(&world).unwrap();
         assert!(
             tf.scale.x * 2.4 <= 3.0 * 2.0,
             "burn mark {} m",
@@ -37795,7 +37825,7 @@ mod m21_render_clarity_tests {
         let vis = |world: &mut World| {
             *world
                 .query_filtered::<&Visibility, With<TripwireVisual>>()
-                .single(world)
+                .single(world).unwrap()
         };
         let flares = |world: &mut World| world.query::<&parachute_flare::ParachuteFlare>().iter(world).count();
         world.run_system_once(parachute_flare::sync_parachute_flares).unwrap();
@@ -38477,7 +38507,7 @@ mod m23_render_tests {
         let vis = |world: &mut World| {
             *world
                 .query_filtered::<&Visibility, With<DemoChargeVisual>>()
-                .single(world)
+                .single(world).unwrap()
         };
         assert_eq!(vis(&mut world), Visibility::Hidden, "hidden from the enemy");
         sim_mut(&mut world).fog_pov = FogPov::Team0Blue;
@@ -38535,7 +38565,7 @@ mod m23_render_tests {
         schedule.run(&mut world);
         assert_eq!(count::<KitShellVisual>(&mut world), 1);
         let shell_now = |world: &mut World| {
-            let (tf, vis) = world.query_filtered::<(&Transform, &Visibility), With<KitShellVisual>>().single(world);
+            let (tf, vis) = world.query_filtered::<(&Transform, &Visibility), With<KitShellVisual>>().single(world).unwrap();
             (*tf, *vis)
         };
         sim_mut(&mut world).world.m23.impacts[0].secs = 1.0;
@@ -38865,7 +38895,7 @@ mod m25_render_tests {
     fn retail_atmosphere_drives_sun_ambient_clear_and_fog() {
         let mut sun = DirectionalLight::default();
         let mut sun_tf = Transform::default();
-        let mut ambient = AmbientLight::default();
+        let mut ambient = GlobalAmbientLight::default();
         let mut clear = ClearColor(Color::BLACK);
         let mut fog = DistanceFog::default();
         let atmo = RetailAtmosphere::LANGRES;
@@ -39080,7 +39110,7 @@ mod m25_render_tests {
             ));
             let mut sun = DirectionalLight::default();
             let mut tf = Transform::default();
-            let mut ambient = AmbientLight::default();
+            let mut ambient = GlobalAmbientLight::default();
             let mut clear = ClearColor(Color::BLACK);
             let mut fog = DistanceFog::default();
             apply_retail_atmosphere(&a, &mut sun, &mut tf, &mut ambient, &mut clear, Some(&mut fog));
@@ -39139,7 +39169,7 @@ mod m25_render_tests {
     #[test]
     fn map_atmosphere_system_relights_the_scene_when_the_map_changes() {
         let mut world = World::new();
-        world.insert_resource(AmbientLight::default());
+        world.insert_resource(GlobalAmbientLight::default());
         world.insert_resource(ClearColor(Color::BLACK));
         world.insert_resource(MapAtmosphere::default());
         let sun = world
@@ -39165,7 +39195,7 @@ mod m25_render_tests {
         };
         schedule.run(&mut world);
         assert!((world.get::<DirectionalLight>(sun).unwrap().illuminance - 6_950.0).abs() < 1.0);
-        assert!((world.resource::<AmbientLight>().brightness - RETAIL_AMBIENT_PER_SCALE).abs() < 1e-3);
+        assert!((world.resource::<GlobalAmbientLight>().brightness - RETAIL_AMBIENT_PER_SCALE).abs() < 1e-3);
     }
 
     #[test]
@@ -39527,7 +39557,7 @@ mod m31_lane_b2_tests {
         world.insert_resource(super::m21_render_clarity_tests::sim_with(simw, FogPov::ObserverAll));
         world.insert_resource(SharedAssets::default());
         world.insert_resource(CombatVfxState::default());
-        world.init_resource::<Events<GameSfx>>();
+        world.init_resource::<Messages<GameSfx>>();
         let mut time = Time::<()>::default();
         time.advance_by(std::time::Duration::from_millis(50));
         world.insert_resource(time);
@@ -39548,7 +39578,7 @@ mod m31_lane_b2_tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(sync_glass_breaks);
         schedule.run(&mut world);
-        let sent: Vec<GameSfx> = world.resource::<Events<GameSfx>>().iter_current_update_events().cloned().collect();
+        let sent: Vec<GameSfx> = world.resource::<Messages<GameSfx>>().iter_current_update_messages().cloned().collect();
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert!(
             matches!(sent[0], GameSfx::GlassBreak { x, z } if x == 30.0 && z == 40.0),
@@ -39701,7 +39731,7 @@ mod m32_crater_seat_tests {
         assert!(ground < sim_ground - 0.8 * dug, "the soldier sinks into the hole, not on the old ground");
 
         // The offset is the drawn floor: the nearest live mesh vertex agrees.
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
             panic!("positions");
         };
@@ -40188,6 +40218,14 @@ mod m35_lane_c_tests {
         assert!(e.contains("1800000000") && e.contains("panicked at x.rs") && e.contains("0: main"));
     }
 
+    #[test]
+    #[should_panic(expected = "OutOfMemory")]
+    fn a_graphics_error_is_a_crash() {
+        use bevy::render::error_handler::{ErrorType, RenderError};
+        let error = RenderError { ty: ErrorType::OutOfMemory, description: String::new(), source: None };
+        graphics_error_is_a_crash(&error, &mut World::new(), &mut World::new());
+    }
+
     fn stealth_world(stealthed: bool) -> (World, SquadId, SquadId, Handle<StandardMaterial>, Entity, Entity) {
         let mut w = world();
         let sniper = w.spawn_squad(0, SquadRole::Sniper).expect("sniper");
@@ -40624,7 +40662,7 @@ mod m39_lane_b2_tests {
     }
 
     fn cam_distance(world: &mut World) -> f32 {
-        world.query::<&RtsCamera>().single(world).distance
+        world.query::<&RtsCamera>().single(world).unwrap().distance
     }
 
     fn frame(world: &mut World, schedule: &mut Schedule) {
@@ -40675,7 +40713,7 @@ mod m39_lane_b2_tests {
     fn charge_visibility(world: &mut World) -> Visibility {
         *world
             .query_filtered::<&Visibility, With<DemoChargeVisual>>()
-            .single(world)
+            .single(world).unwrap()
     }
 
     #[test]
@@ -40696,9 +40734,9 @@ mod m39_lane_b2_tests {
         // Two rings of dashed segments; nothing for the enemy to press.
         assert_eq!(ecs.query::<&DemoChargeRing>().iter(&ecs).count(), 2);
         let dashes = ecs
-            .query_filtered::<&Parent, With<Mesh3d>>()
+            .query_filtered::<&ChildOf, With<Mesh3d>>()
             .iter(&ecs)
-            .filter(|p| ecs.get::<DemoChargeRing>(p.get()).is_some())
+            .filter(|p| ecs.get::<DemoChargeRing>(p.parent()).is_some())
             .count();
         assert_eq!(dashes, 2 * DEMO_RING_DASHES);
 
@@ -43285,7 +43323,7 @@ fn spawn_surface_blast_plume(
             Mesh3d(if water { m43.sphere.clone() } else { m43.clods[i % debris_fx::LUMPS].clone() }),
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(ground + Vec3::Y * 0.3).with_scale(Vec3::splat(size)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             MapScopedEntity,
             CombatVfxParticle {
                 vel: Vec3::new(a.cos() * out, up, a.sin() * out),
@@ -43320,7 +43358,7 @@ fn spawn_surface_blast_plume(
             Mesh3d(m43.ring.clone()),
             MeshMaterial3d(m43.mat_foam_ring.clone()),
             Transform::from_translation(ground + Vec3::Y * 0.04).with_scale(Vec3::splat(1.0)),
-            bevy::pbr::NotShadowCaster,
+            bevy::light::NotShadowCaster,
             MapScopedEntity,
             CombatVfxParticle {
                 vel: Vec3::ZERO,
@@ -43382,7 +43420,7 @@ fn sync_muzzle_flash_lights(
                     color: Color::srgb(MUZZLE_LIGHT_RGB[0], MUZZLE_LIGHT_RGB[1], MUZZLE_LIGHT_RGB[2]),
                     intensity: 0.0,
                     range: CANNON_FLASH_RANGE_M,
-                    shadows_enabled: false,
+                    shadow_maps_enabled: false,
                     ..default()
                 },
                 Transform::default(),
@@ -43448,7 +43486,7 @@ fn spawn_shell_casing(
         Mesh3d(m43.casing.clone()),
         MeshMaterial3d(m43.mat_brass.clone()),
         Transform::from_translation(origin).with_scale(Vec3::new(r * 2.0, len, r * 2.0)),
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         MapScopedEntity,
         ShellCasing {
             vel,
@@ -43572,7 +43610,7 @@ fn animate_shell_casings(
     for (ent, mut c, mut tf) in &mut casings {
         c.age += dt;
         if c.age >= SHELL_CASING_SECS {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         c.vel.y -= 9.8 * dt;
@@ -43682,7 +43720,7 @@ fn stamp_vehicle_tracks(
                     Mesh3d(meshes.add(strip.mesh())),
                     MeshMaterial3d(m43.track_mat(kind, tone, 0)),
                     Transform::IDENTITY,
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                     ground_sheets::LiesOnGround,
                     TrackMarkVisual,
                     MapScopedEntity,
@@ -43762,7 +43800,7 @@ fn emit_wade_splashes(
                     Mesh3d(m43.sphere.clone()),
                     MeshMaterial3d(m43.mat_water_drop.clone()),
                     Transform::from_translation(foot).with_scale(Vec3::splat(size)),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                     MapScopedEntity,
                     CombatVfxParticle {
                         vel: Vec3::new(a.cos() * out, up * (0.6 + 0.4 * vfx_state.next_f32()), a.sin() * out),
@@ -43779,7 +43817,7 @@ fn emit_wade_splashes(
                 Mesh3d(m43.ring.clone()),
                 MeshMaterial3d(m43.mat_foam_ring.clone()),
                 Transform::from_translation(foot).with_scale(Vec3::splat(0.4)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
                 MapScopedEntity,
                 CombatVfxParticle {
                     vel: Vec3::ZERO,
@@ -43813,7 +43851,7 @@ fn sync_weather_particles(
     let hints = weather.map(|w| w.0.clone()).unwrap_or_default();
     let kind = weather_particle_kind(&hints);
     let want = weather_pool_size(&hints);
-    let Ok(cam) = cameras.get_single() else {
+    let Ok(cam) = cameras.single() else {
         return;
     };
     // Anchor between the ground focus and the eye, so the pool fills the near view.
@@ -43843,8 +43881,8 @@ fn sync_weather_particles(
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(mat.clone()),
                 Transform::from_translation(p).with_scale(scale),
-                bevy::pbr::NotShadowCaster,
-                bevy::pbr::NotShadowReceiver,
+                bevy::light::NotShadowCaster,
+                bevy::light::NotShadowReceiver,
                 WeatherParticle { phase: (i as f32 * 2.399).fract() * TAU },
             ));
         }
@@ -43910,7 +43948,7 @@ fn sync_beacon_health_bars(
     mut roots: Query<(Entity, &BeaconHealthBarUi, &mut Node, &mut Visibility), Without<BeaconHealthBarFill>>,
     mut fills: Query<(&BeaconHealthBarFill, &mut Node, &mut BackgroundColor), Without<BeaconHealthBarUi>>,
 ) {
-    let Ok((camera, cam_tf)) = cameras.get_single() else {
+    let Ok((camera, cam_tf)) = cameras.single() else {
         return;
     };
     let scale = ui_scale_factor(ui_scale.as_deref());
@@ -43922,7 +43960,7 @@ fn sync_beacon_health_bars(
     let mut existing = HashSet::new();
     for (ent, bar, mut node, mut vis) in &mut roots {
         let Some(b) = sim.world.radio_beacons.iter().find(|b| b.id == bar.beacon_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         existing.insert(b.id);
@@ -44039,11 +44077,11 @@ fn sync_heal_badges(
         *secs -= dt;
         *secs > 0.0 && world.squads.get(id).is_some_and(|s| s.models > 0)
     });
-    let face = cameras.get_single().map_or(Quat::IDENTITY, |c| c.compute_transform().rotation);
+    let face = cameras.single().map_or(Quat::IDENTITY, |c| c.compute_transform().rotation);
     let mut have = HashSet::new();
     for (ent, badge, mut tf, mut vis) in &mut badges {
         let (Some(secs), Some(sq)) = (state.showing.get(&badge.squad_id).copied(), world.squads.get(&badge.squad_id)) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(badge.squad_id);
@@ -44079,7 +44117,7 @@ fn sync_heal_badges(
                 sign(&id),
                 HealBadgeVisual { squad_id: id },
                 MapScopedEntity,
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         // A white plate behind a green cross, in the camera's plane (local -Z faces it).
@@ -44093,7 +44131,7 @@ fn sync_heal_badges(
                     Mesh3d(shared.unit_box_mesh.clone()),
                     MeshMaterial3d(mat),
                     Transform::from_xyz(0.0, 0.0, z).with_scale(size),
-                    bevy::pbr::NotShadowCaster,
+                    bevy::light::NotShadowCaster,
                 ))
                 .id();
             commands.entity(root).add_child(part);
@@ -44220,7 +44258,7 @@ fn sync_walking_medics(
     let mut have = HashSet::new();
     for (ent, mut v, mut tf, mut vis) in &mut medics {
         let Some(m) = draw.get(&v.id).copied() else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(m.id);
@@ -44298,7 +44336,7 @@ fn sync_brace_and_rally_markers(
     let mut have = HashSet::new();
     for (ent, b, mut tf) in &mut braces {
         if !braced.contains(&b.defense_id) {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         }
         have.insert(b.defense_id);
@@ -44331,7 +44369,7 @@ fn sync_brace_and_rally_markers(
                 Mesh3d(m43.sphere.clone()),
                 MeshMaterial3d(m43.mat_brace_shield.clone()),
                 Transform::from_xyz(0.0, 0.4, 0.0).with_scale(Vec3::new(8.6, 3.6, 8.6)),
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         commands.entity(root).add_children(&[bags, dome]);
@@ -44344,7 +44382,7 @@ fn sync_brace_and_rally_markers(
     let mut have = HashSet::new();
     for (ent, r) in &rallies {
         let Some(&(_, _, done)) = by_id.get(&r.defense_id) else {
-            commands.entity(ent).despawn_recursive();
+            commands.entity(ent).despawn();
             continue;
         };
         have.insert(r.defense_id);
@@ -44385,7 +44423,7 @@ fn sync_brace_and_rally_markers(
                 MeshMaterial3d(m43.mat_reinforce_ring.clone()),
                 Transform::from_xyz(0.0, 0.12, 0.0).with_scale(Vec3::new(s, 1.0, s)),
                 if done { Visibility::Inherited } else { Visibility::Hidden },
-                bevy::pbr::NotShadowCaster,
+                bevy::light::NotShadowCaster,
             ))
             .id();
         commands.entity(root).add_children(&[pole, flag, ring]);
@@ -46919,7 +46957,7 @@ mod m55_lane_b2_render_tests {
         };
         let near = meshes.add(road_mesh(0.0)).id();
         let far = meshes.add(road_mesh(30.0)).id();
-        let (e_near, e_far) = (Entity::from_raw(1), Entity::from_raw(2));
+        let (e_near, e_far) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
         let changed = conform_overlays_after_dig(
             &mut meshes,
             t,
@@ -46933,7 +46971,7 @@ mod m55_lane_b2_render_tests {
         );
         assert_eq!(changed, vec![e_near], "only the road over the crater is re-seated");
         // The road now dips into the bowl instead of bridging it.
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(VertexAttributeValues::Float32x3(pos)) = meshes.get(near).unwrap().attribute(Mesh::ATTRIBUTE_POSITION) else {
             panic!("positions");
         };
@@ -46949,7 +46987,7 @@ mod m55_lane_b2_render_tests {
 
     #[test]
     fn bug107_the_crater_digger_drops_stale_overlay_bounds() {
-        use bevy::render::primitives::Aabb;
+        use bevy::camera::primitives::Aabb;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         let mut map = crate::fog::tests::flat_map();
@@ -48468,13 +48506,13 @@ mod m82_lane_b_render_tests {
 
     fn fx_shared() -> SharedAssets {
         let mut shared = SharedAssets::default();
-        shared.vfx_sphere_mesh = Handle::weak_from_u128(0x82_01);
-        shared.puff_mesh = Handle::weak_from_u128(0x82_02);
-        shared.muzzle_star_mesh = Handle::weak_from_u128(0x82_03);
-        shared.bullet_streak_mesh = Handle::weak_from_u128(0x82_04);
-        shared.spark_streak_mesh = Handle::weak_from_u128(0x82_05);
-        shared.unit_box_mesh = Handle::weak_from_u128(0x82_06);
-        shared.tracer_mesh = Handle::weak_from_u128(0x82_07);
+        shared.vfx_sphere_mesh = crate::handle_from_u128(0x82_01);
+        shared.puff_mesh = crate::handle_from_u128(0x82_02);
+        shared.muzzle_star_mesh = crate::handle_from_u128(0x82_03);
+        shared.bullet_streak_mesh = crate::handle_from_u128(0x82_04);
+        shared.spark_streak_mesh = crate::handle_from_u128(0x82_05);
+        shared.unit_box_mesh = crate::handle_from_u128(0x82_06);
+        shared.tracer_mesh = crate::handle_from_u128(0x82_07);
         shared
     }
 

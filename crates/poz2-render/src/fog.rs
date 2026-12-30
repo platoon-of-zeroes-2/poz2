@@ -50,8 +50,8 @@ use std::sync::OnceLock;
 
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use poz2_map::{ScenarioMap, TerritoryGrid};
 use poz2_sim::visibility::fog_of_war::{SightCircle, SightSource};
@@ -64,6 +64,7 @@ use poz2_sim::{SimWorld, SquadId};
 #[cfg(test)]
 use poz2_sim::visibility::static_vision::{building_vision_m, POINT_VISION_M};
 
+use crate::engine_helpers::pixels;
 use crate::lobby::ReplayPlaybackState;
 use crate::{FogPov, SimResource, accessibility};
 
@@ -499,7 +500,7 @@ pub fn spawn_fog_shroud_over_ice(
         MeshMaterial3d(material.clone()),
         Transform::IDENTITY,
         Visibility::Visible,
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         FogShroudMesh,
     ));
 
@@ -537,9 +538,9 @@ pub fn spawn_fog_shroud_over_ice(
         MeshMaterial3d(territory_material.clone()),
         Transform::IDENTITY,
         Visibility::Visible,
-        bevy::pbr::NotShadowCaster,
+        bevy::light::NotShadowCaster,
         // The mesh is swapped in later; its first bounds are the placeholder's.
-        bevy::render::view::NoFrustumCulling,
+        bevy::camera::visibility::NoFrustumCulling,
         TerritoryLineMesh,
         crate::ground_sheets::LiesOnGround,
         // Leaves with the map, like the fog sheet.
@@ -2728,7 +2729,7 @@ fn paint_capture_halos(
 
 /// Write the mask into the shroud image and make the GPU show it.
 ///
-/// Bevy 0.15 re-uploads a modified `Image` as a new GPU texture, but a
+/// Bevy may upload a modified `Image` as a new GPU texture, and a
 /// `StandardMaterial` keeps the bind group it built against the old texture
 /// until the material itself changes. Without the touch below the sheet keeps
 /// drawing its first upload, a uniform 0.88 shroud over the whole map with no
@@ -2738,18 +2739,25 @@ fn upload(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let Some(image) = images.get_mut(&fog.image_handle) else {
+    let Some(mut image) = images.get_mut(&fog.image_handle) else {
         return;
     };
     let expected = fog.width.saturating_mul(fog.height).saturating_mul(4);
-    if image.data.len() != expected || fog.current_alpha.len() * 4 != expected {
+    if pixels(&image).len() != expected || fog.current_alpha.len() * 4 != expected {
         return;
     }
+    let Some(texels) = &mut image.data else { return };
     // M82: fog only. The territory lines are drawn by their own sheet under this one.
-    paint_into(&mut image.data, &fog.current_alpha, &[]);
-    paint_offmap_ring(&mut image.data, fog.width, fog.height, fog.offmap_alpha);
-    // `get_mut` queues `AssetEvent::Modified`, which rebuilds the bind group.
-    let _ = materials.get_mut(&fog.material_handle);
+    paint_into(texels, &fog.current_alpha, &[]);
+    paint_offmap_ring(texels, fog.width, fog.height, fog.offmap_alpha);
+    touch(materials, &fog.material_handle);
+}
+
+/// Queues `AssetEvent::Modified`, which rebuilds the bind group a new texture is read through.
+fn touch(materials: &mut Assets<StandardMaterial>, handle: &Handle<StandardMaterial>) {
+    if let Some(material) = materials.get_mut(handle) {
+        material.into_inner();
+    }
 }
 
 /// M82: write the territory layer into the line sheet's own texture. A repaint (borders
@@ -2760,23 +2768,24 @@ fn upload_territory(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let Some(image) = images.get_mut(&fog.territory_image) else {
+    let Some(mut image) = images.get_mut(&fog.territory_image) else {
         return;
     };
-    if image.data.len() != fog.territory.len() * 4 {
+    if pixels(&image).len() != fog.territory.len() * 4 {
         return;
     }
+    let Some(texels) = &mut image.data else { return };
     if fog.territory_repaint {
-        territory_bytes_into(&mut image.data, &fog.territory, fog.sectors.width, fog.sectors.height);
+        territory_bytes_into(texels, &fog.territory, fog.sectors.width, fog.sectors.height);
         fog.territory_repaint = false;
     } else {
         for &(i, _) in &fog.cutoff_texels {
             if let Some(t) = fog.territory.get(i as usize) {
-                image.data[i as usize * 4 + 3] = t[3];
+                texels[i as usize * 4 + 3] = t[3];
             }
         }
     }
-    let _ = materials.get_mut(&fog.territory_material);
+    touch(materials, &fog.territory_material);
 }
 
 /// The territory layer as straight-alpha RGBA8 for its own texture. A clear texel beside
@@ -2847,7 +2856,7 @@ fn sync_territory_mesh(fog: &mut FogShroudState, world: &SimWorld, meshes: &mut 
         fog.playable_width,
         fog.playable_height,
     );
-    if let Some(slot) = meshes.get_mut(&fog.territory_mesh) {
+    if let Some(mut slot) = meshes.get_mut(&fog.territory_mesh) {
         *slot = mesh;
         fog.territory_mesh_key = Some(key);
     }
@@ -3185,7 +3194,7 @@ fn build_shroud_mesh_over(
             let b = a + 1;
             let c = ((iz + 1) * verts_x + ix) as u32;
             let d = c + 1;
-            // Counter-clockwise winding facing +Y, matching the terrain mesh. `fog_shade.wgsl`
+            // Counter-clockwise winding facing +Y, matching the terrain mesh. `fog_shade.wesl`
             // works out the sheet's height from the same split.
             indices.extend_from_slice(&[a, c, b, b, c, d]);
         }
@@ -4358,7 +4367,10 @@ pub(crate) mod tests {
         let sim = flat_sim(map.clone(), FogPov::Team0Blue);
         let (hq_x, hq_z) = (sim.world.players[0].hq_x, sim.world.players[0].hq_z);
 
-        let mut world = World::new();
+        // Bevy's own systems tell of changed materials, after every update.
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<StandardMaterial>();
+        let mut world = std::mem::take(app.world_mut());
         let mut meshes = Assets::<Mesh>::default();
         let mut materials = Assets::<StandardMaterial>::default();
         let mut images = Assets::<Image>::default();
@@ -4387,7 +4399,7 @@ pub(crate) mod tests {
         // Start hidden: the update must show the sheet itself.
         let sheet = world
             .query_filtered::<Entity, With<FogShroudMesh>>()
-            .single(&world);
+            .single(&world).unwrap();
         world.entity_mut(sheet).insert(Visibility::Hidden);
 
         world.insert_resource(sim);
@@ -4396,13 +4408,10 @@ pub(crate) mod tests {
         world.insert_resource(materials);
         world.insert_resource(images);
         world.insert_resource(Time::<()>::default());
-        world.init_resource::<Events<AssetEvent<StandardMaterial>>>();
         // Drop the creation events so only the update's events remain.
+        world.run_schedule(PostUpdate);
         world
-            .run_system_once(Assets::<StandardMaterial>::asset_events)
-            .expect("flush material events");
-        world
-            .resource_mut::<Events<AssetEvent<StandardMaterial>>>()
+            .resource_mut::<Messages<AssetEvent<StandardMaterial>>>()
             .clear();
 
         world
@@ -4425,11 +4434,7 @@ pub(crate) mod tests {
                 fog.height,
             )
             .expect("on the map");
-            world
-                .resource::<Assets<Image>>()
-                .get(&image)
-                .expect("shroud image")
-                .data[cell * 4 + 3]
+            pixels(world.resource::<Assets<Image>>().get(&image).expect("shroud image"))[cell * 4 + 3]
         };
         assert_eq!(alpha_at(hq_x, hq_z), 0, "the player's HQ is in clear sight");
         for (x, z) in [(100.0, 100.0), (100.0, -100.0), (0.0, 110.0), (60.0, 0.0)] {
@@ -4442,10 +4447,8 @@ pub(crate) mod tests {
 
         // The upload must also mark the material modified, or Bevy keeps drawing the
         // first texture and the sheet never shows sight holes.
-        world
-            .run_system_once(Assets::<StandardMaterial>::asset_events)
-            .expect("flush material events");
-        let events = world.resource::<Events<AssetEvent<StandardMaterial>>>();
+        world.run_schedule(PostUpdate);
+        let events = world.resource::<Messages<AssetEvent<StandardMaterial>>>();
         let mut reader = events.get_cursor();
         assert!(
             reader
@@ -5401,7 +5404,7 @@ pub(crate) mod tests {
     /// the unexplored shroud, even next to ground a squad can see.
     #[test]
     fn shroud_sheet_covers_the_off_map_skirt_with_unexplored_shroud() {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let mut map = flat_map();
         // A 400 m heightfield around the 256 m playable square.
         map.heightfield = poz2_map::Heightfield {
@@ -5995,7 +5998,7 @@ pub(crate) mod tests {
     }
 
     fn m82_positions(mesh: &Mesh) -> Vec<[f32; 3]> {
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
             panic!("positions");
         };
@@ -6070,7 +6073,7 @@ pub(crate) mod tests {
         // ...and it is a thin strip of ground, not a second map-wide sheet.
         assert!(cells.len() * 6 < 64 * 64, "{} of {} cells", cells.len(), 64 * 64);
         // It reads the line texture over the playable rect.
-        use bevy::render::mesh::VertexAttributeValues;
+        use bevy::mesh::VertexAttributeValues;
         let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
             panic!("uvs");
         };
@@ -6204,11 +6207,11 @@ pub(crate) mod tests {
         queue.apply(&mut world);
         assert_ne!(state.territory_image, state.image_handle);
         assert_ne!(state.territory_material, state.material_handle);
-        let fog = world.query_filtered::<Entity, With<FogShroudMesh>>().single(&world);
-        let lines = world.query_filtered::<Entity, With<TerritoryLineMesh>>().single(&world);
+        let fog = world.query_filtered::<Entity, With<FogShroudMesh>>().single(&world).unwrap();
+        let lines = world.query_filtered::<Entity, With<TerritoryLineMesh>>().single(&world).unwrap();
         assert_ne!(fog, lines);
         for entity in [fog, lines] {
-            assert!(world.get::<bevy::pbr::NotShadowCaster>(entity).is_some(), "no shadow pass");
+            assert!(world.get::<bevy::light::NotShadowCaster>(entity).is_some(), "no shadow pass");
         }
         assert!(world.get::<crate::MapScopedEntity>(lines).is_some(), "removed with the map");
         assert!(world.get::<crate::terrain::TerrainOverlaySurface>(lines).is_some(), "follows shell craters");
@@ -6220,8 +6223,8 @@ pub(crate) mod tests {
         assert_eq!(fog_material.base_color_texture, Some(state.image_handle.clone()));
         assert!(fog_material.depth_bias > line_material.depth_bias);
         let line_image = images.get(&state.territory_image).expect("line image");
-        assert!(line_image.data.iter().all(|b| *b == 0), "clear until the first territory paint");
+        assert!(pixels(line_image).iter().all(|b| *b == 0), "clear until the first territory paint");
         let (w, h) = territory_texels(256.0, 256.0);
-        assert_eq!(line_image.data.len(), w * h * 4);
+        assert_eq!(pixels(line_image).len(), w * h * 4);
     }
 }

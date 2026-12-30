@@ -11,30 +11,31 @@
 //!
 //! It reads the sheet's own texture, so the two always agree, and does nothing for an observer.
 
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
-use bevy::core_pipeline::fullscreen_vertex_shader::fullscreen_shader_vertex_state;
-use bevy::ecs::query::QueryItem;
+use bevy::asset::RenderAssetUsages;
+use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
+use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::pbr::main_transmissive_pass_3d;
 use bevy::prelude::*;
 use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
 };
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_asset::{RenderAssetUsages, RenderAssets};
-use bevy::render::render_graph::{NodeRunError, RenderGraphApp, RenderGraphContext, RenderLabel, ViewNode, ViewNodeRunner};
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
 };
 use bevy::render::render_resource::*;
-use bevy::render::renderer::{RenderContext, RenderDevice};
+use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ViewDepthTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
-use bevy::render::{Render, RenderApp, RenderSet};
+use bevy::render::view::{ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::camera::RtsCamera;
+use crate::engine_helpers::add_shader;
 use crate::fog::FogShroudState;
 
-const SHADER: Handle<Shader> = Handle::weak_from_u128(0x6f0c_52b1_9a7e_4d38_b2d4_0e61_77c3_518a);
-const WGSL: &str = include_str!("fog_shade.wgsl");
+const SHADER: Handle<Shader> = crate::handle_from_u128(0x6f0c_52b1_9a7e_4d38_b2d4_0e61_77c3_518a);
+const WESL: &str = include_str!("fog_shade.wesl");
 
 /// Share of the sheet's opacity on what stands over it: the same as the ground's.
 const OBJECT_SHARE: f32 = 1.0;
@@ -48,10 +49,11 @@ pub(crate) use layout::FogShade;
 // `ShaderType` writes checks of its own that rustc takes for dead code.
 #[allow(dead_code)]
 mod layout {
-    use super::{Component, ExtractComponent, ShaderType, Vec2};
+    use super::{Component, ExtractComponent, RenderApp, ShaderType, Vec2};
 
     /// On the camera whose picture gets the shade: what the shader needs to know of the map.
     #[derive(Component, ExtractComponent, ShaderType, Clone, Copy, Debug, PartialEq)]
+    #[extract_app(RenderApp)]
     pub(crate) struct FogShade {
         /// Metres the sheet covers, centred on the origin.
         pub size: Vec2,
@@ -64,6 +66,7 @@ mod layout {
 
 /// The fog sheet's texture, and its height over a grid of the map ([`height_image`]).
 #[derive(Resource, ExtractResource, Clone, Default, PartialEq)]
+#[extract_app(RenderApp)]
 pub(crate) struct FogShadeSheet {
     pub mask: Handle<Image>,
     pub heights: Handle<Image>,
@@ -71,16 +74,13 @@ pub(crate) struct FogShadeSheet {
 
 pub(crate) struct FogShadePlugin;
 
-#[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
-struct FogShadeLabel;
-
 impl Plugin for FogShadePlugin {
     fn build(&self, app: &mut App) {
         if app.get_sub_app(RenderApp).is_none() {
             return;
         }
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            shaders.insert(SHADER.id(), Shader::from_wgsl(WGSL, "fog_shade.wgsl"));
+            add_shader(&mut shaders, &SHADER, WESL, "fog_shade.wesl");
         }
         app.init_resource::<FogShadeSheet>().add_plugins((
             ExtractComponentPlugin::<FogShade>::default(),
@@ -91,15 +91,16 @@ impl Plugin for FogShadePlugin {
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
             .init_resource::<SpecializedRenderPipelines<FogShadePipeline>>()
-            .add_systems(Render, prepare_pipelines.in_set(RenderSet::Prepare))
-            .add_render_graph_node::<ViewNodeRunner<FogShadeNode>>(Core3d, FogShadeLabel)
-            .add_render_graph_edges(Core3d, (Node3d::MainOpaquePass, FogShadeLabel, Node3d::MainTransmissivePass));
-    }
-
-    fn finish(&self, app: &mut App) {
-        if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.init_resource::<FogShadePipeline>();
-        }
+            .add_systems(RenderStartup, make_pipeline)
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(
+                Core3d,
+                shade_the_fog
+                    .after(main_opaque_pass_3d)
+                    .before(main_transmissive_pass_3d)
+                    .before(main_transparent_pass_3d)
+                    .in_set(Core3dSystems::MainPass),
+            );
     }
 }
 
@@ -146,31 +147,32 @@ fn reads_depth(lens: &mut Camera3d) {
 #[derive(Resource)]
 struct FogShadePipeline {
     /// For one sample a pixel, and for several.
-    layouts: [BindGroupLayout; 2],
+    layouts: [BindGroupLayoutDescriptor; 2],
+    fullscreen: FullscreenShader,
 }
 
-impl FromWorld for FogShadePipeline {
-    fn from_world(world: &mut World) -> Self {
-        let device = world.resource::<RenderDevice>();
-        let layout = |several: bool| {
-            let depth = if several { texture_depth_2d_multisampled() } else { texture_depth_2d() };
-            device.create_bind_group_layout(
-                "fog_shade_layout",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        uniform_buffer::<ViewUniform>(true),
-                        depth,
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: false }),
-                        uniform_buffer::<FogShade>(true),
-                    ),
+fn make_pipeline(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
+    let layout = |several: bool| {
+        let depth = if several { texture_depth_2d_multisampled() } else { texture_depth_2d() };
+        BindGroupLayoutDescriptor::new(
+            "fog_shade_layout",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    uniform_buffer::<ViewUniform>(true),
+                    depth,
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    uniform_buffer::<FogShade>(true),
                 ),
-            )
-        };
-        Self { layouts: [layout(false), layout(true)] }
-    }
+            ),
+        )
+    };
+    commands.insert_resource(FogShadePipeline {
+        layouts: [layout(false), layout(true)],
+        fullscreen: fullscreen.clone(),
+    });
 }
 
 impl SpecializedRenderPipeline for FogShadePipeline {
@@ -182,22 +184,20 @@ impl SpecializedRenderPipeline for FogShadePipeline {
         RenderPipelineDescriptor {
             label: Some("fog_shade_pipeline".into()),
             layout: vec![self.layouts[usize::from(several)].clone()],
-            push_constant_ranges: Vec::new(),
-            vertex: fullscreen_shader_vertex_state(),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
+            vertex: self.fullscreen.to_vertex_state(),
             multisample: MultisampleState { count: samples, ..default() },
             fragment: Some(FragmentState {
                 shader: SHADER,
                 shader_defs: if several { vec!["MULTISAMPLED".into()] } else { Vec::new() },
-                entry_point: "fragment".into(),
+                entry_point: Some("fragment".into()),
                 targets: vec![Some(ColorTargetState {
                     format,
                     blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::COLOR,
                 })],
+                ..default()
             }),
-            zero_initialize_workgroup_memory: false,
+            ..default()
         }
     }
 }
@@ -222,54 +222,51 @@ fn prepare_pipelines(
     }
 }
 
-#[derive(Default)]
-struct FogShadeNode;
-
-impl ViewNode for FogShadeNode {
-    type ViewQuery = (
-        &'static ViewTarget,
-        &'static ViewDepthTexture,
-        &'static ViewUniformOffset,
-        &'static DynamicUniformIndex<FogShade>,
-        &'static ViewFogShade,
+#[allow(clippy::type_complexity)]
+fn shade_the_fog(
+    view: ViewQuery<(
+        &ViewTarget,
+        &ViewDepthStencilTexture,
+        &ViewUniformOffset,
+        &DynamicUniformIndex<FogShade>,
+        &ViewFogShade,
+    )>,
+    sheet: Res<FogShadeSheet>,
+    images: Res<RenderAssets<GpuImage>>,
+    cache: Res<PipelineCache>,
+    pipeline: Res<FogShadePipeline>,
+    views: Res<ViewUniforms>,
+    shades: Res<ComponentUniforms<FogShade>>,
+    mut context: RenderContext,
+) {
+    let (target, depth, view_offset, shade_offset, ready) = view.into_inner();
+    let (Some(drawn_by), Some(mask), Some(heights), Some(view), Some(shade)) = (
+        cache.get_render_pipeline(ready.pipeline),
+        images.get(&sheet.mask),
+        images.get(&sheet.heights),
+        views.uniforms.binding(),
+        shades.uniforms().binding(),
+    ) else {
+        return;
+    };
+    let depth = depth.texture().create_view(&TextureViewDescriptor { aspect: TextureAspect::DepthOnly, ..default() });
+    // Made anew every frame: the mask is another texture after each upload.
+    let bindings = context.render_device().create_bind_group(
+        "fog_shade_bindings",
+        &cache.get_bind_group_layout(&pipeline.layouts[usize::from(ready.several)]),
+        &BindGroupEntries::sequential((view, &depth, &mask.texture_view, &mask.sampler, &heights.texture_view, shade)),
     );
-
-    fn run(
-        &self,
-        _graph: &mut RenderGraphContext,
-        context: &mut RenderContext,
-        (target, depth, view_offset, shade_offset, ready): QueryItem<Self::ViewQuery>,
-        world: &World,
-    ) -> Result<(), NodeRunError> {
-        let sheet = world.resource::<FogShadeSheet>();
-        let images = world.resource::<RenderAssets<GpuImage>>();
-        let (Some(pipeline), Some(mask), Some(heights), Some(view), Some(shade)) = (
-            world.resource::<PipelineCache>().get_render_pipeline(ready.pipeline),
-            images.get(&sheet.mask),
-            images.get(&sheet.heights),
-            world.resource::<ViewUniforms>().uniforms.binding(),
-            world.resource::<ComponentUniforms<FogShade>>().uniforms().binding(),
-        ) else {
-            return Ok(());
-        };
-        // Made anew every frame: the mask is another texture after each upload.
-        let bindings = context.render_device().create_bind_group(
-            "fog_shade_bindings",
-            &world.resource::<FogShadePipeline>().layouts[usize::from(ready.several)],
-            &BindGroupEntries::sequential((view, depth.view(), &mask.texture_view, &mask.sampler, &heights.texture_view, shade)),
-        );
-        let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("fog_shade_pass"),
-            color_attachments: &[Some(target.get_color_attachment())],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        pass.set_render_pipeline(pipeline);
-        pass.set_bind_group(0, &bindings, &[view_offset.offset, shade_offset.index()]);
-        pass.draw(0..3, 0..1);
-        Ok(())
-    }
+    let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("fog_shade_pass"),
+        color_attachments: &[Some(target.get_color_attachment())],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_render_pipeline(drawn_by);
+    pass.set_bind_group(0, &bindings, &[view_offset.offset, shade_offset.index()]);
+    pass.draw(0..3, 0..1);
 }
 
 #[cfg(test)]

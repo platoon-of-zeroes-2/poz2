@@ -58,7 +58,7 @@ impl Page<'_> {
         Pane { side, id, unit, load, fielded: field(self.catalog, unit, &load) }
     }
 
-    pub(super) fn unit(&self, card: &mut ChildBuilder, pane: &Pane) {
+    pub(super) fn unit(&self, card: &mut ChildSpawnerCommands, pane: &Pane) {
         let words = unit_card(&pane.unit.unit, &pane.fielded, &self.catalog.targets);
         self.banner(card, pane, &words, false);
         hairline(card);
@@ -79,7 +79,7 @@ impl Page<'_> {
     }
 
     /// Who it is: portrait, name, stars to click, and the price in the game's own pictures.
-    fn banner(&self, p: &mut ChildBuilder, pane: &Pane, words: &UnitCard, narrow: bool) {
+    fn banner(&self, p: &mut ChildSpawnerCommands, pane: &Pane, words: &UnitCard, narrow: bool) {
         let small = narrow || self.book.floats;
         p.spawn(Node { align_items: AlignItems::FlexStart, ..row(if small { 14.0 } else { 26.0 }) }).with_children(|r| {
             // The portraits are three wide to four high.
@@ -116,14 +116,14 @@ impl Page<'_> {
     }
 
     /// The game draws them in white, which paper swallows.
-    fn symbol(&self, p: &mut ChildBuilder, name: &str, px: f32) {
+    fn symbol(&self, p: &mut ChildSpawnerCommands, name: &str, px: f32) {
         let Some(image) = self.icons.filter(|_| !name.is_empty()).and_then(|bank| bank.get(name)) else { return };
         let node = Node { width: Val::Px(px), height: Val::Px(px), flex_shrink: 0.0, ..default() };
-        p.spawn((ImageNode::new(image), Ink::Soft, node, PickingBehavior::IGNORE));
+        p.spawn((ImageNode::new(image), Ink::Soft, node, Pickable::IGNORE));
     }
 
     /// Its veterancy, a star for every rank. A click on the last one it has takes that away.
-    fn stars(&self, p: &mut ChildBuilder, pane: &Pane, px: f32) {
+    fn stars(&self, p: &mut ChildSpawnerCommands, pane: &Pane, px: f32) {
         if pane.unit.max_vet == 0 {
             return;
         }
@@ -138,7 +138,7 @@ impl Page<'_> {
                         Some(image) => {
                             let color = if on { Color::WHITE } else { Color::srgba(0.55, 0.55, 0.55, 0.42) };
                             let node = Node { width: Val::Px(px), height: Val::Px(px), ..default() };
-                            b.spawn((ImageNode { image, color, ..default() }, node, PickingBehavior::IGNORE));
+                            b.spawn((ImageNode { image, color, ..default() }, node, Pickable::IGNORE));
                         }
                         None => line(b, &rank.to_string(), px * 0.8, if on { GO_EDGE } else { MUTED }, Face::Display),
                     }
@@ -148,7 +148,7 @@ impl Page<'_> {
     }
 
     /// Every figure on a line of its own, behind a bar that says how it stands among its kind.
-    fn figures(&self, card: &mut ChildBuilder, pane: &Pane, words: &UnitCard) {
+    fn figures(&self, card: &mut ChildSpawnerCommands, pane: &Pane, words: &UnitCard) {
         card.spawn(halves(self.size(44.0, 24.0))).with_children(|r| {
             for (title, labels) in FIGURES {
                 r.spawn(Node { row_gap: Val::Px(self.size(5.0, 3.0)), ..wrapping() }).with_children(|c| {
@@ -173,7 +173,7 @@ impl Page<'_> {
     }
 
     /// Damage a second: the curve over the whole range, and the figures of the three bands.
-    fn fire(&self, card: &mut ChildBuilder, unit: &UnitCard) {
+    fn fire(&self, card: &mut ChildSpawnerCommands, unit: &UnitCard) {
         heading(card, "DAMAGE A SECOND OVER RANGE");
         if let Some(area) = &unit.area {
             text(card, area, 16.0, PAPER, None, Face::Body);
@@ -235,8 +235,8 @@ impl Page<'_> {
 
     // ------------------------------------------------------------------------- comparison
 
-    pub(super) fn comparison(&self, card: &mut ChildBuilder, held: &Pane, shown: &Pane) {
-        let both = |card: &mut ChildBuilder, draw: &dyn Fn(&mut ChildBuilder, &Pane)| {
+    pub(super) fn comparison(&self, card: &mut ChildSpawnerCommands, held: &Pane, shown: &Pane) {
+        let both = |card: &mut ChildSpawnerCommands, draw: &dyn Fn(&mut ChildSpawnerCommands, &Pane)| {
             card.spawn(halves(self.size(36.0, 18.0))).with_children(|r| {
                 for pane in [held, shown] {
                     r.spawn(Node { row_gap: Val::Px(8.0), ..wrapping() }).with_children(|c| draw(c, pane));
@@ -268,7 +268,7 @@ impl Page<'_> {
     }
 
     /// A stat of both units: its name in the middle, and a bar out to either side.
-    fn weigh(&self, table: &mut ChildBuilder, stat: &StatRow) {
+    fn weigh(&self, table: &mut ChildSpawnerCommands, stat: &StatRow) {
         let most = stat.raw[0].max(stat.raw[1]).max(f32::EPSILON);
         let look = |side: Side| match stat.better {
             None => (PAPER, Ink::Soft),
@@ -277,7 +277,7 @@ impl Page<'_> {
         };
         let size = self.size(18.0, 16.0);
         table.spawn(row(self.size(12.0, 8.0))).with_children(|r| {
-            let half = |r: &mut ChildBuilder, at: usize, side: Side| {
+            let half = |r: &mut ChildSpawnerCommands, at: usize, side: Side| {
                 let left = side == Side::Pinned;
                 let node = Node {
                     flex_direction: if left { FlexDirection::Row } else { FlexDirection::RowReverse },
@@ -317,7 +317,7 @@ impl Page<'_> {
     }
 
     /// `label  [-] 3/4 [+]`.
-    fn stepper(&self, p: &mut ChildBuilder, pane: &Pane, label: &str, value: String, less: (LoadChange, bool), more: (LoadChange, bool)) {
+    fn stepper(&self, p: &mut ChildSpawnerCommands, pane: &Pane, label: &str, value: String, less: (LoadChange, bool), more: (LoadChange, bool)) {
         p.spawn(row(8.0)).with_children(|r| {
             line_in(r, label, 14.0, MUTED, 150.0, Face::Strong);
             for (sign, (change, open)) in [("-", less), ("+", more)] {
@@ -338,14 +338,14 @@ impl Page<'_> {
     #[allow(clippy::too_many_arguments)]
     fn fitting(
         &self,
-        p: &mut ChildBuilder,
+        p: &mut ChildSpawnerCommands,
         kind: CardButton,
         mark: &str,
         (icon, px): (&str, f32),
         name: &str,
         barred: bool,
         width: Val,
-        under: impl FnOnce(&mut ChildBuilder),
+        under: impl FnOnce(&mut ChildSpawnerCommands),
     ) {
         let look = match (mark.is_empty(), barred) {
             (false, _) => LIT,
@@ -365,7 +365,7 @@ impl Page<'_> {
         });
     }
 
-    fn loadout(&self, card: &mut ChildBuilder, pane: &Pane, narrow: bool) {
+    fn loadout(&self, card: &mut ChildSpawnerCommands, pane: &Pane, narrow: bool) {
         let (unit, load) = (pane.unit, &pane.load);
         heading(card, "LOADOUT");
         let (models, most) = (pane.fielded.models, pane.fielded.max_models);
@@ -437,7 +437,7 @@ impl Page<'_> {
     }
 
     /// Who mans a team weapon: its own crew, or a squad that took it over.
-    fn crew(&self, card: &mut ChildBuilder, pane: &Pane, narrow: bool) {
+    fn crew(&self, card: &mut ChildSpawnerCommands, pane: &Pane, narrow: bool) {
         let load = &pane.load;
         subheading(card, "CREW");
         card.spawn(grid()).with_children(|r| {
@@ -462,7 +462,7 @@ impl Page<'_> {
         });
     }
 
-    fn veterancy(&self, card: &mut ChildBuilder, pane: &Pane) {
+    fn veterancy(&self, card: &mut ChildSpawnerCommands, pane: &Pane) {
         heading(card, "VETERANCY");
         if pane.unit.max_vet == 0 {
             text(card, "This unit gains no veterancy.", 15.0, MUTED, None, Face::Body);
@@ -491,7 +491,7 @@ impl Page<'_> {
     }
 
     /// A line that leads to `id`, with a second one under its name.
-    fn way(&self, p: &mut ChildBuilder, id: EntryId, icon: &str, name: &str, lit: bool, width: Val, under: impl FnOnce(&mut ChildBuilder)) {
+    fn way(&self, p: &mut ChildSpawnerCommands, id: EntryId, icon: &str, name: &str, lit: bool, width: Val, under: impl FnOnce(&mut ChildSpawnerCommands)) {
         let look = if lit { PLAIN } else { BARRED };
         press_box(p, CardButton(BookButton::Jump(id)), ThemedButton::Entry, look, list_line(width, 46.0), |b| {
             self.icon(b, icon, 34.0);
@@ -502,7 +502,7 @@ impl Page<'_> {
         });
     }
 
-    fn abilities(&self, card: &mut ChildBuilder, pane: &Pane, narrow: bool) {
+    fn abilities(&self, card: &mut ChildSpawnerCommands, pane: &Pane, narrow: bool) {
         let unit = pane.unit;
         if unit.abilities.is_empty() {
             return;
@@ -528,7 +528,7 @@ impl Page<'_> {
     }
 
     /// The build menu of a squad, each thing a link to its own page.
-    fn builds(&self, card: &mut ChildBuilder, pane: &Pane, narrow: bool) {
+    fn builds(&self, card: &mut ChildSpawnerCommands, pane: &Pane, narrow: bool) {
         let unit = pane.unit;
         if unit.builds.is_empty() {
             return;
@@ -553,7 +553,7 @@ impl Page<'_> {
 }
 
 /// The chance to go through each class of armor, at each band.
-fn spawn_penetration(card: &mut ChildBuilder, unit: &UnitCard) {
+fn spawn_penetration(card: &mut ChildSpawnerCommands, unit: &UnitCard) {
     heading(card, "PENETRATION AGAINST ARMOR");
     let cell = || Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..row(10.0) };
     card.spawn(row(18.0)).with_children(|r| {

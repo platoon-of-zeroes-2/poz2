@@ -84,7 +84,7 @@ cargo run --release -p poz2-render --bin poz2-client
 | `crates/poz2-sim` | Pure-Rust deterministic battle simulation, unit stats, combat physics & AI (zero Bevy dependency) |
 | `crates/poz2-map` | Map loader, navgrid/cover solids & portable cross-OS math (`portable_math`) |
 | `crates/poz2-net` | Lockstep multiplayer protocol, LAN/P2P host, session server, matchmaker, friends & ladder |
-| `crates/poz2-render` | Bevy 0.15 3D renderer, HUD, Lobby, War Room, audio & input (`poz2-client`) |
+| `crates/poz2-render` | Bevy 0.20 3D renderer, HUD, Lobby, War Room, audio & input (`poz2-client`) |
 | `crates/poz2-replay` | `.pz2rec` replay format, scrubbing, highlights & fair-play auditing |
 | `crates/poz2-web` | Public website (`poz2.org`), Steam OpenID linking, ladder & release manifest service |
 | `crates/poz2-cli` | Headless soak tests, AI benchmarks, replay tools & local retail parity audits |

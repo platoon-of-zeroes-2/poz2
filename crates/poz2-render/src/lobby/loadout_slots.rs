@@ -2,6 +2,7 @@
 //! look like the tiles on a seat, what empties one of them, and the flat frame and scroll rail
 //! of the window round it all. [`super::loadout_drag`] carries cards between them.
 
+use crate::ui_button::{Button, Interaction};
 use super::*;
 use bevy::ui::RelativeCursorPosition;
 
@@ -94,7 +95,7 @@ pub(super) fn scrim_node() -> Node {
 /// Matte slate in a one-pixel line. No plate: the retail one has a second frame baked into it,
 /// which ran through the first and last words of every row. A flat theme has no box here at all.
 pub(super) fn frame() -> impl Bundle {
-    (loadout_modal_frame_node(), SteelBox::plain(), ThemeRoot, DarkGround, BackgroundColor(crate::gui::OPTIONS_SLATE), BorderColor(WEATHERED_STEEL))
+    (loadout_modal_frame_node(), SteelBox::plain(), ThemeRoot, DarkGround, BackgroundColor(crate::gui::OPTIONS_SLATE), BorderColor::all(WEATHERED_STEEL))
 }
 
 /// Modal column. The percent height is the bound; `min_height: 0` lets the
@@ -117,7 +118,7 @@ pub(super) fn loadout_modal_frame_node() -> Node {
 }
 
 /// The title, the two lists, what the open one holds, and the way out.
-pub(super) fn spawn_header(modal: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_header(modal: &mut ChildSpawnerCommands<'_>) {
     modal.spawn(Node { flex_shrink: 0.0, ..row_node(20.0) }).with_children(|line| {
         label(line, "LOADOUTS", 30.0, PAPER);
         line.spawn(Node { column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() }).with_children(|tabs| {
@@ -131,7 +132,7 @@ pub(super) fn spawn_header(modal: &mut ChildBuilder<'_>) {
 }
 
 /// Whose loadout it is, and the profile it is kept in.
-pub(super) fn spawn_army_bar(modal: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_army_bar(modal: &mut ChildSpawnerCommands<'_>) {
     modal.spawn(Node { flex_shrink: 0.0, ..row_node(8.0) }).with_children(|line| {
         line.spawn(Node { column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() }).with_children(|armies| {
             for (index, faction) in Faction::all().into_iter().enumerate() {
@@ -146,9 +147,9 @@ pub(super) fn spawn_army_bar(modal: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_profile_pick(line: &mut ChildBuilder<'_>, button: LobbyButton, label: &str, role: LobbyTextRole, width: f32) {
+fn spawn_profile_pick(line: &mut ChildSpawnerCommands<'_>, button: LobbyButton, label: &str, role: LobbyTextRole, width: f32) {
     let node = Node { overflow: Overflow::clip(), ..pick_node(Val::Px(width), 4.0) };
-    line.spawn((Button, button, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block))
+    line.spawn((Button, button, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block))
         .with_children(|b| pick_label(b, label, PICK_FONT, role));
 }
 
@@ -159,7 +160,7 @@ pub(crate) enum ArmyBadge {
     Name,
 }
 
-fn spawn_army_badge(armies: &mut ChildBuilder<'_>, index: u8, name: &str) {
+fn spawn_army_badge(armies: &mut ChildSpawnerCommands<'_>, index: u8, name: &str) {
     let node = Node {
         min_width: Val::Px(64.0),
         height: Val::Px(50.0),
@@ -170,19 +171,19 @@ fn spawn_army_badge(armies: &mut ChildBuilder<'_>, index: u8, name: &str) {
         flex_shrink: 0.0,
         ..default()
     };
-    let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
+    let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
     armies.spawn((Button, LobbyButton::LoadoutArmy(index), ThemedButton::Crest, Hint::line(name), node, flat)).with_children(|army| {
         let picture = Node { width: Val::Px(BADGE), height: Val::Px(BADGE), flex_shrink: 0.0, display: Display::None, ..default() };
-        army.spawn((ArmyBadge::Picture(index), ImageNode::default(), picture, FocusPolicy::Pass, PickingBehavior::IGNORE));
+        army.spawn((ArmyBadge::Picture(index), ImageNode::default(), picture, FocusPolicy::Pass, Pickable::IGNORE));
         army.spawn((
             ArmyBadge::Name,
             Text::new(name),
-            TextFont { font_size: 17.0, ..default() },
+            TextFont { font_size: FontSize::Px(17.0), ..default() },
             TextColor(PAPER),
             Face::Strong,
             Node::default(),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
@@ -192,7 +193,7 @@ pub(crate) fn dress_army_badges(
     state: Res<LobbyState>,
     icons: Option<Res<UiIconBank>>,
     armies: Query<&Interaction, With<LobbyButton>>,
-    mut badges: Query<(&ArmyBadge, &Parent, &mut Node, Option<&mut ImageNode>)>,
+    mut badges: Query<(&ArmyBadge, &ChildOf, &mut Node, Option<&mut ImageNode>)>,
 ) {
     if !state.loadout_open {
         return;
@@ -204,7 +205,7 @@ pub(crate) fn dress_army_badges(
         let (&ArmyBadge::Picture(index), Some(icons), Some(mut image)) = (part, icons, image) else { continue };
         let Some(&faction) = Faction::all().get(usize::from(index)) else { continue };
         apply_icon_symbol(&mut image, icons, Some(badge(faction)));
-        let over = armies.get(army.get()).is_ok_and(|pointer| *pointer != Interaction::None);
+        let over = armies.get(army.parent()).is_ok_and(|pointer| *pointer != Interaction::None);
         let tint = Color::WHITE.with_alpha(if faction == local_faction(&state) { 1.0 } else if over { 0.8 } else { 0.42 });
         if image.color != tint {
             image.color = tint;
@@ -213,7 +214,7 @@ pub(crate) fn dress_army_badges(
 }
 
 /// The last thing that happened, or how it is done.
-pub(super) fn spawn_footer(modal: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_footer(modal: &mut ChildSpawnerCommands<'_>) {
     let node = Node { width: Val::Percent(100.0), height: Val::Px(20.0), flex_shrink: 0.0, overflow: Overflow::clip(), ..default() };
     modal.spawn(node).with_children(|foot| plain_text(foot, LOADOUT_HINT, 14.0, MUTED, LobbyTextRole::LoadoutHint));
 }
@@ -230,7 +231,7 @@ pub(crate) struct SlotBar;
 #[derive(Component)]
 pub(crate) struct DropMark(pub u8);
 
-pub(super) fn spawn_slot_bar(modal: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_slot_bar(modal: &mut ChildSpawnerCommands<'_>) {
     modal
         .spawn((SlotBar, Node { flex_shrink: 0.0, align_items: AlignItems::Stretch, ..row_node(20.0) }))
         .with_children(|bar| {
@@ -243,7 +244,7 @@ pub(super) fn spawn_slot_bar(modal: &mut ChildBuilder<'_>) {
         });
 }
 
-fn spawn_slot_group(bar: &mut ChildBuilder<'_>, title: &str, first: u8) {
+fn spawn_slot_group(bar: &mut ChildSpawnerCommands<'_>, title: &str, first: u8) {
     bar.spawn(Node {
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
@@ -262,7 +263,7 @@ fn spawn_slot_group(bar: &mut ChildBuilder<'_>, title: &str, first: u8) {
     });
 }
 
-fn spawn_slot(row: &mut ChildBuilder<'_>, which: u8) {
+fn spawn_slot(row: &mut ChildSpawnerCommands<'_>, which: u8) {
     let picture = if which < 3 { PORTRAIT } else { ICON };
     row.spawn((
         Button,
@@ -282,7 +283,7 @@ fn spawn_slot(row: &mut ChildBuilder<'_>, which: u8) {
             ..default()
         },
         BackgroundColor(FIELD_BG),
-        BorderColor(BRASS_DIM),
+        BorderColor::all(BRASS_DIM),
         FocusPolicy::Block,
     ))
     .with_children(|tile| {
@@ -302,15 +303,15 @@ fn spawn_slot(row: &mut ChildBuilder<'_>, which: u8) {
             label(lines, &format!("SLOT {}", which % 3 + 1), 12.0, MUTED);
             lines.spawn((
                 Text::new(""),
-                TextFont { font_size: 15.0, ..default() },
-                TextLayout::new(JustifyText::Left, LineBreak::WordBoundary),
+                TextFont { font_size: FontSize::Px(15.0), ..default() },
+                TextLayout::new(Justify::Left, LineBreak::WordBoundary),
                 TextColor(PAPER),
                 Face::Strong,
                 LobbyTextRole::EquippedSlotText(which),
                 BodyText,
                 Node { width: Val::Percent(100.0), flex_shrink: 0.0, ..default() },
                 FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
+                Pickable::IGNORE,
             ));
         });
         tile.spawn((
@@ -327,9 +328,9 @@ fn spawn_slot(row: &mut ChildBuilder<'_>, which: u8) {
                 ..default()
             },
             BackgroundColor(Color::NONE),
-            BorderColor(GO_EDGE),
+            BorderColor::all(GO_EDGE),
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
@@ -414,7 +415,7 @@ pub(crate) struct RailThumb;
 
 /// Where in the list the cards on show are, for a mouse without a wheel too: a press or a drag on
 /// it goes there. Hidden while every card is in view.
-pub(super) fn spawn_rail(parent: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_rail(parent: &mut ChildSpawnerCommands<'_>) {
     let place = Node { width: Val::Px(RAIL_W), height: Val::Percent(100.0), flex_shrink: 0.0, ..default() };
     parent.spawn(place).with_children(|place| {
         // The line is thin; what answers the pointer is as wide as the rail's place.
@@ -425,7 +426,7 @@ pub(super) fn spawn_rail(parent: &mut ChildBuilder<'_>) {
             display: Display::None,
             ..default()
         };
-        let flat = (BackgroundColor(Color::NONE), BorderColor(Color::NONE), FocusPolicy::Block);
+        let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), FocusPolicy::Block);
         place
             .spawn((Button, LobbyButton::LoadoutRail, ThemedButton::Bare, RelativeCursorPosition::default(), node, flat))
             .with_children(|rail| {
@@ -443,7 +444,7 @@ pub(crate) fn drag_loadout_rail(mut state: ResMut<LobbyState>, rails: Query<(&Lo
     let held = |(button, pointer, _): &(&LobbyButton, &Interaction, &RelativeCursorPosition)| {
         **button == LobbyButton::LoadoutRail && **pointer == Interaction::Pressed
     };
-    let Some(at) = rails.iter().find(held).and_then(|(.., at)| at.normalized).filter(|at| at.y.is_finite()) else { return };
+    let Some(at) = rails.iter().find(held).and_then(|(.., at)| crate::engine_helpers::cursor_share(at)).filter(|at| at.y.is_finite()) else { return };
     if !state.loadout_open {
         return;
     }
@@ -464,17 +465,20 @@ pub(super) fn scroll_cards(state: &mut LobbyState, panes: &mut LobbyPaneUi, by: 
     for (mut scroll, computed, children) in loadout_scroll.iter_mut() {
         let sections = children.into_iter().flatten().filter_map(|&section| scroll_nodes.get(section).ok());
         let height = computed.map_or(0.0, logical_height);
-        let limit = measured_scroll_limit(height, sections.map(logical_height));
+        // A pixel of the screen more: the layout drops the part of one, and holds the list to its
+        // true end.
+        let pixel = computed.map_or(0.0, ComputedNode::inverse_scale_factor);
+        let limit = measured_scroll_limit(height, sections.map(logical_height)).map(|l| if l > 0.0 { l + pixel } else { l });
         // The layout holds the list to an end of its own, a rounding away from this one.
-        if scroll.offset_y < picker.view.offset {
+        if scroll.y < picker.view.offset {
             picker.scroll_to = None;
         }
-        let goal = clamp_scroll_offset(picker.scroll_to.unwrap_or(scroll.offset_y) + by, limit);
-        let left = goal - scroll.offset_y;
+        let goal = clamp_scroll_offset(picker.scroll_to.unwrap_or(scroll.y) + by, limit);
+        let left = goal - scroll.y;
         let step = left * (1.0 - (-GLIDE * dt).exp());
-        let offset = if (left - step).abs() < 0.5 { goal } else { scroll.offset_y + step };
-        if scroll.offset_y != offset {
-            scroll.offset_y = offset;
+        let offset = if (left - step).abs() < 0.5 { goal } else { scroll.y + step };
+        if scroll.y != offset {
+            scroll.y = offset;
         }
         picker.scroll_to = (offset != goal).then_some(goal);
         picker.view = ScrollView { offset, limit: limit.unwrap_or(0.0), height };

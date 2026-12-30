@@ -266,7 +266,7 @@ impl OptionsEdits<'_> {
 /// The game quits with Options or Hotkeys open: what was changed in them is kept, as when
 /// anything else but the player closes the window.
 pub(crate) fn save_edits_on_exit(
-    mut exits: EventReader<AppExit>,
+    mut exits: MessageReader<AppExit>,
     mut edits: OptionsEdits,
     modal: Option<ResMut<OptionsModalState>>,
     keybinds: Option<ResMut<KeybindConfig>>,

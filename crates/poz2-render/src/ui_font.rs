@@ -385,6 +385,22 @@ pub fn sanitize_unsupported_glyphs(
     }
 }
 
+/// Letters a face lacks are drawn from the default font, which has every letter
+/// [`sanitize_unsupported_glyphs`] leaves in a text. The text engine borrows from no font by itself.
+fn lend_the_default_letters(fonts: Res<Assets<Font>>, mut text: ResMut<bevy::text::FontCx>) {
+    use parley::fontique::{Script, ScriptExt};
+    let Some(font) = fonts.get(AssetId::<Font>::default()) else { return };
+    let text = text.bypass_change_detection();
+    let Some(family) = text.collection.family_id(&font.alias) else { return };
+    // All of them are forgotten together, when a font is let go.
+    if text.collection.fallback_families(Script::from_bytes(*b"Latn")).next() == Some(family) {
+        return;
+    }
+    for (script, _) in Script::all_samples() {
+        text.collection.set_fallbacks(*script, std::iter::once(family));
+    }
+}
+
 /// The default font is the game's own, from the player's install.
 #[derive(Resource, Debug, Clone, Copy)]
 pub(crate) struct RetailBody;
@@ -401,11 +417,10 @@ impl Plugin for UiFontPlugin {
     fn build(&self, app: &mut App) {
         let mut coverage = None;
         if let Some(bytes) = &self.choice.bytes
-            && let Ok(font) = Font::try_from_bytes(bytes.clone())
             && let Some(mut fonts) = app.world_mut().get_resource_mut::<Assets<Font>>()
         {
             coverage = GlyphCoverage::from_font(bytes);
-            fonts.insert(AssetId::<Font>::default(), font);
+            crate::engine_helpers::put(&mut fonts, &Handle::default(), Font::from_bytes(bytes.clone()));
             if self.choice.source == UiFontSource::Retail {
                 app.insert_resource(RetailBody);
             }
@@ -416,12 +431,17 @@ impl Plugin for UiFontPlugin {
                 .world()
                 .get_resource::<Assets<Font>>()
                 .and_then(|f| f.get(AssetId::<Font>::default()))
-                .and_then(|f| GlyphCoverage::from_font(&f.data));
+                .and_then(|f| GlyphCoverage::from_font(f.data.as_ref()));
         }
         app.insert_resource(coverage.unwrap_or_else(GlyphCoverage::ascii));
         app.add_systems(
             PostUpdate,
-            sanitize_unsupported_glyphs.before(bevy::ui::UiSystem::Prepare),
+            (
+                sanitize_unsupported_glyphs.before(bevy::ui::UiSystems::Prepare),
+                lend_the_default_letters
+                    .after(bevy::text::load_font_assets_into_font_collection)
+                    .before(bevy::ui::UiSystems::Content),
+            ),
         );
     }
 }
@@ -452,6 +472,12 @@ pub(crate) mod tests {
 
     pub(crate) fn width_class(face: &[u8]) -> u16 {
         be_u16(face, table(face, b"OS/2").unwrap() + 6).unwrap()
+    }
+
+    /// Whether Bevy's text engine finds a face in the font file.
+    pub(crate) fn bevy_takes(font: &[u8]) -> bool {
+        let font = Font::from_bytes(font.to_vec());
+        !bevy::text::FontCx::default().collection.register_fonts(font.data, None).is_empty()
     }
 
     #[test]
@@ -486,7 +512,7 @@ pub(crate) mod tests {
                 assert!(cov.covers(ch), "{:?} lacks {ch:?}", sys.source);
             }
             assert!(cov.len() > 200 && !cov.is_empty());
-            assert!(Font::try_from_bytes(bytes.clone()).is_ok());
+            assert!(crate::ui_font::tests::bevy_takes(bytes));
         }
     }
 
@@ -514,6 +540,28 @@ pub(crate) mod tests {
         let def = fonts.get(AssetId::<Font>::default()).expect("default font replaced");
         assert_eq!(def.data.len(), bytes.len());
         assert!(app.world().resource::<GlyphCoverage>().covers('\u{fc}'));
+    }
+
+    /// The menu faces have no star and no Cyrillic. The default font lends them.
+    #[test]
+    fn a_menu_face_borrows_the_letters_it_lacks() {
+        let choice = load_ui_font(retail_vfs().as_ref());
+        let Some(bytes) = &choice.bytes else { return };
+        let lent = GlyphCoverage::from_font(bytes).unwrap();
+        let mut app = crate::ui_chrome_tests::ui_app(800.0, 600.0);
+        app.add_plugins(UiFontPlugin { choice }).init_resource::<crate::ui_theme::UiFonts>();
+        let menu = app.world().resource::<crate::ui_theme::UiFonts>().body.clone();
+        let own = GlyphCoverage::from_font(app.world().resource::<Assets<Font>>().get(&menu).unwrap().data.as_ref()).unwrap();
+        for letter in ['\u{2605}', '\u{448}'].into_iter().filter(|c| lent.covers(*c)) {
+            assert!(!own.covers(letter), "{letter} is lent");
+            let [borrowed, lender] = [menu.clone(), Handle::default()].map(|font| {
+                let e = app.world_mut().spawn((Text::new(letter), TextFont { font: font.into(), ..default() })).id();
+                (0..3).for_each(|_| app.update());
+                let glyph = app.world().get::<bevy::text::TextLayoutInfo>(e).unwrap().glyphs[0].clone();
+                (glyph.atlas_info.texture, glyph.atlas_info.rect)
+            });
+            assert_eq!(borrowed, lender, "{letter} is the default font's own");
+        }
     }
 
     #[test]

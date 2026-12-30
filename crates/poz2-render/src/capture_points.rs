@@ -15,8 +15,8 @@ use std::f32::consts::TAU;
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use poz2_art::{RgbaIcon, RgmModel, RgmSubmesh};
@@ -1529,7 +1529,7 @@ mod tests {
         assert_eq!(image.texture_descriptor.format, TextureFormat::Rg8Unorm);
         assert_eq!((image.texture_descriptor.size.width, image.texture_descriptor.size.height), BANNER_PX);
         assert!(image.texture_descriptor.mip_level_count > 4, "mipmapped");
-        let material = banner_material(Handle::default(), Some(Handle::weak_from_u128(81)), &whole);
+        let material = banner_material(Handle::default(), Some(crate::handle_from_u128(81)), &whole);
         assert!(material.normal_map_texture.is_some(), "the cloth's normal map is bound");
         assert!(!material.flip_normal_map_y, "the map is made for the mesh's own tangents");
         assert_eq!(material.perceptual_roughness, 0.92);
@@ -1662,7 +1662,7 @@ mod tests {
                     assert_eq!((image.texture_descriptor.size.width, image.texture_descriptor.size.height), BANNER_PX);
                     // Real relief: the live cloth's folds and threads tilt the map.
                     let n = (BANNER_PX.0 * BANNER_PX.1) as usize;
-                    let tilted = image.data[..n * 2].as_chunks::<2>().0.iter().filter(|p| p[0].abs_diff(128) > 8 || p[1].abs_diff(128) > 8).count();
+                    let tilted = crate::engine_helpers::pixels(image)[..n * 2].as_chunks::<2>().0.iter().filter(|p| p[0].abs_diff(128) > 8 || p[1].abs_diff(128) > 8).count();
                     assert!(tilted as f32 > 0.4 * n as f32, "{side:?} {victory}: {tilted} tilted texels");
                     let (w, h, atlas) = art.cloth_atlas(side, victory);
                     let banner = cloth_banner_rgba(atlas, *w, *h, &art.cloth_uv(side, victory), [40, 90, 200], crate::FlagEmblem::UsStar);

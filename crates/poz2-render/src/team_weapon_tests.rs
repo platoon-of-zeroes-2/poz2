@@ -310,7 +310,7 @@ fn bug295_banners_draw_one_docked_tray_and_no_loose_badge() {
     world.init_resource::<Time>();
     let mut handles = HashMap::new();
     for (_, _, _, icon) in reported_weapons() {
-        handles.insert(weapon_silhouettes::banner_icon_key(icon), Handle::weak_from_u128(handles.len() as u128 + 1));
+        handles.insert(weapon_silhouettes::banner_icon_key(icon), crate::handle_from_u128(handles.len() as u128 + 1));
     }
     world.insert_resource(UiIconBank { handles });
     world.spawn((Camera::default(), GlobalTransform::default(), RtsCamera { focus: Vec3::ZERO, distance: 40.0, yaw: 0.0, pitch: 0.9, bounds_half_x: 128.0, bounds_half_z: 128.0, base_elevation: 0.0 }));
@@ -320,14 +320,14 @@ fn bug295_banners_draw_one_docked_tray_and_no_loose_badge() {
     schedule.run(&mut world);
 
     let trays: Vec<(SquadId, Display, Entity)> = world
-        .query::<(&OverheadWeaponTray, &Node, &Parent)>()
+        .query::<(&OverheadWeaponTray, &Node, &ChildOf)>()
         .iter(&world)
-        .map(|(t, n, p)| (t.squad_id, n.display, p.get()))
+        .map(|(t, n, p)| (t.squad_id, n.display, p.parent()))
         .collect();
     let pips: HashMap<SquadId, Entity> = world
-        .query::<(&OverheadModelPip, &Parent)>()
+        .query::<(&OverheadModelPip, &ChildOf)>()
         .iter(&world)
-        .map(|(p, parent)| (p.squad_id, parent.get()))
+        .map(|(p, parent)| (p.squad_id, parent.parent()))
         .collect();
     for id in armed.iter().chain([&plain]) {
         let mine: Vec<_> = trays.iter().filter(|t| t.0 == *id).collect();
@@ -335,7 +335,7 @@ fn bug295_banners_draw_one_docked_tray_and_no_loose_badge() {
         let want = if *id == plain { Display::None } else { Display::Flex };
         assert_eq!(mine[0].1, want);
         // The HP bar's track and the tray hang from the same shield node.
-        let shield = world.get::<Parent>(pips[id]).unwrap().get();
+        let shield = world.get::<ChildOf>(pips[id]).unwrap().parent();
         assert_eq!(mine[0].2, shield, "the tray is part of the shield");
     }
     let mut lit: HashMap<SquadId, usize> = HashMap::new();
@@ -502,12 +502,12 @@ fn m70_systems_have_disjoint_queries() {
 /// What one frame of the battlefield overlays draws: the colours of the ground fills on show
 /// and of the thin lines, for `ctrl` under "Selected Only" arcs or with every own arc shown.
 fn arcs_drawn(sim: SimResource, ctrl: PlayerControlState, weapon_arcs_always: bool) -> (Vec<Color>, Vec<LinearRgba>, World) {
-    use bevy::gizmos::{AppGizmoBuilder, LineGizmo, config::DefaultGizmoConfigGroup};
+    use bevy::gizmos::{AppGizmoBuilder, GizmoAsset, config::DefaultGizmoConfigGroup};
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
-        .init_asset::<LineGizmo>()
+        .init_asset::<GizmoAsset>()
         .init_gizmo_group::<DefaultGizmoConfigGroup>()
         .insert_resource(sim)
         .insert_resource(ctrl)
@@ -524,7 +524,7 @@ fn arcs_drawn(sim: SimResource, ctrl: PlayerControlState, weapon_arcs_always: bo
         .filter(|(_, v)| **v == Visibility::Visible)
         .map(|(m, _)| materials.get(&m.0).unwrap().base_color)
         .collect();
-    let lines = world.resource::<Assets<LineGizmo>>().iter().flat_map(|(_, g)| g.colors.clone()).collect();
+    let lines = world.resource::<Assets<GizmoAsset>>().iter().flat_map(|(_, g)| [g.buffer().list_colors.clone(), g.buffer().strip_colors.clone()].concat()).collect();
     (fills, lines, world)
 }
 

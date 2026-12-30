@@ -31,6 +31,7 @@ use crate::lobby::{GameOptions, LobbyState, set_display};
 use crate::observer_hud::{ObserverHud, ViewerMode, bare_key, in_match, key_is_free};
 use crate::ordnance_flight::falls_from_offmap;
 use crate::postgame::{clip_chars, mmss_from_tick};
+use crate::ui_button::{Button, Interaction};
 use crate::{SimResource, handle_player_rts_input, pov_team};
 
 const LOG_KEY: KeyCode = KeyCode::KeyJ;
@@ -430,21 +431,21 @@ const HOVER_BG: Color = Color::srgba(0.24, 0.28, 0.32, 0.95);
 const GOLD: Color = Color::srgb(0.93, 0.80, 0.48);
 const TIME: Color = Color::srgb(0.66, 0.68, 0.64);
 
-fn spawn_label(parent: &mut ChildBuilder, text: &str, size: f32, color: Color, width: Option<f32>, role: impl Bundle) {
+fn spawn_label(parent: &mut ChildSpawnerCommands, text: &str, size: f32, color: Color, width: Option<f32>, role: impl Bundle) {
     let width = width.map_or(Val::Auto, Val::Px);
     parent.spawn((
         Text::new(text),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        TextLayout::new_with_no_wrap(),
+        TextLayout::no_wrap(),
         Node { width, flex_shrink: 0.0, ..default() },
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         role,
     ));
 }
 
-fn spawn_small_button(parent: &mut ChildBuilder, button: LogButton, label: &str, width: f32) {
+fn spawn_small_button(parent: &mut ChildSpawnerCommands, button: LogButton, label: &str, width: f32) {
     parent
         .spawn((
             Button,
@@ -485,7 +486,7 @@ fn spawn_callout_log(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(PANEL_BG),
-            BorderColor(EDGE),
+            BorderColor::all(EDGE),
             FollowsMinimap::StandsOn,
             Interaction::default(),
             FocusPolicy::Block,
@@ -530,7 +531,7 @@ fn spawn_callout_log(mut commands: Commands) {
                                 ..default()
                             },
                             BackgroundColor(Color::NONE),
-                            BorderColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
                         ))
                         .with_children(|entry| {
                             spawn_label(entry, "", 10.0, TIME, Some(30.0), LogText::Time(row));
@@ -557,7 +558,7 @@ fn spawn_callout_log(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(HEADER_BG),
-            BorderColor(EDGE),
+            BorderColor::all(EDGE),
             FollowsMinimap::StandsOn,
         ))
         .with_children(|b| spawn_label(b, "LOG", 10.5, GOLD, None, OpenLabel));
@@ -605,11 +606,11 @@ fn drive_callout_log(
     keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
     chat: Option<Res<crate::chat_ping::ChatState>>,
     lobby: Option<Res<LobbyState>>,
-    mut wheel: EventReader<MouseWheel>,
+    mut wheel: MessageReader<MouseWheel>,
     mut log: ResMut<CalloutLog>,
     mut ctrl: ResMut<PlayerControlState>,
     mut camera: Query<&mut RtsCamera>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     pressed: Query<(&LogButton, &Interaction), Changed<Interaction>>,
     hovered: Query<&Interaction, Or<(With<LogButton>, With<LogPanel>)>>,
 ) {
@@ -626,14 +627,14 @@ fn drive_callout_log(
         log.scroll_by(turned.signum() as i32 * turned.abs().ceil() as i32);
     }
     for (button, _) in pressed.iter().filter(|(_, i)| **i == Interaction::Pressed) {
-        sfx.send(GameSfx::UiClick);
+        sfx.write(GameSfx::UiClick);
         match *button {
             LogButton::Open => log.open = true,
             LogButton::Close => log.open = false,
             LogButton::Older => log.scroll_by(ROWS as i32),
             LogButton::Newer => log.scroll_by(-(ROWS as i32)),
             LogButton::Entry(row) => {
-                if let (Some(entry), Ok(mut camera)) = (log.row(row), camera.get_single_mut()) {
+                if let (Some(entry), Ok(mut camera)) = (log.row(row), camera.single_mut()) {
                     jump_to(&mut camera, entry);
                 }
             }
@@ -677,7 +678,7 @@ fn paint_callout_log(
         let plain = if matches!(button, LogButton::Entry(_)) { Color::NONE } else { HEADER_BG };
         fill.set_if_neq(BackgroundColor(if *interaction == Interaction::None { plain } else { HOVER_BG }));
         if let (Some(entry), Some(mut edge)) = (entry, edge) {
-            edge.set_if_neq(BorderColor(entry.kind.color()));
+            edge.set_if_neq(BorderColor::all(entry.kind.color()));
         }
     }
     if !open {
@@ -721,6 +722,7 @@ mod tests {
     use super::*;
     use crate::FogPov;
     use crate::gui::m31_lane_c_hud_tests::sim_resource;
+    use crate::ui_button::{Button, Interaction};
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, spawn_screen, ui_app, with};
 
     const PLAYER: Viewer = Viewer { team: Some(0), player: 0 };
@@ -1102,7 +1104,7 @@ mod tests {
             .insert_resource(crate::lobby::ReplayPlaybackState { active: watching_a_replay, ..default() })
             .init_resource::<PlayerControlState>()
             .insert_resource(GameOptions { battle_log_open: true, ..GameOptions::default() })
-            .add_event::<GameSfx>()
+            .add_message::<GameSfx>()
             .add_plugins((CalloutLogPlugin, crate::observer_hud::ObserverHudPlugin));
         app.world_mut().spawn(RtsCamera {
             focus: Vec3::ZERO,
@@ -1153,8 +1155,8 @@ mod tests {
 
     fn under(world: &World, mut entity: Entity, root: Entity) -> bool {
         while entity != root {
-            let Some(parent) = world.get::<Parent>(entity) else { return false };
-            entity = parent.get();
+            let Some(parent) = world.get::<ChildOf>(entity) else { return false };
+            entity = parent.parent();
         }
         true
     }
@@ -1164,7 +1166,7 @@ mod tests {
         let mut app = hud(1920.0, 1080.0, false);
         fill(&mut app);
         click(&mut app, LogButton::Entry(2));
-        let focus = |app: &mut App| app.world_mut().query::<&RtsCamera>().single(app.world()).focus;
+        let focus = |app: &mut App| app.world_mut().query::<&RtsCamera>().single(app.world()).unwrap().focus;
         assert_eq!((focus(&mut app).x, focus(&mut app).z), (90.0, -9.0));
         click(&mut app, LogButton::Entry(0));
         assert_eq!(focus(&mut app).x, 100.0, "no further than the camera may go");
@@ -1177,7 +1179,7 @@ mod tests {
     fn the_log_and_the_event_feed_take_turns() {
         let mut app = hud(1920.0, 1080.0, false);
         let feed = |app: &mut App| {
-            app.world_mut().query_filtered::<&Node, With<EventFeedContainer>>().single(app.world()).display != Display::None
+            app.world_mut().query_filtered::<&Node, With<EventFeedContainer>>().single(app.world()).unwrap().display != Display::None
         };
         assert!(panel(&mut app).is_some() && !feed(&mut app));
         crate::observer_hud::tests::press(&mut app, &[LOG_KEY]);
@@ -1241,7 +1243,7 @@ mod tests {
     fn the_option_says_what_a_match_begins_with() {
         assert!(!GameOptions::default().battle_log_open, "popups, until the player asks for the list");
         let feed = |app: &mut App| {
-            app.world_mut().query_filtered::<&Node, With<EventFeedContainer>>().single(app.world()).display != Display::None
+            app.world_mut().query_filtered::<&Node, With<EventFeedContainer>>().single(app.world()).unwrap().display != Display::None
         };
         // The list, and not the popups.
         let shown = |app: &mut App| {

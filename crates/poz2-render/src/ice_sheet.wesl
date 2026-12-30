@@ -5,7 +5,7 @@
 // pressure cracks and clouded pockets of air, a hand under the surface: they shift against it
 // as the camera moves. Thin snow is blown over it in long streaks down the wind.
 
-#import bevy_pbr::{
+import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
     pbr_bindings::{
@@ -15,7 +15,7 @@
     },
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-}
+};
 
 struct IceSheetParams {
     // Metres to the tile of each layer; w is how far the wind is turned from +X.
@@ -24,7 +24,7 @@ struct IceSheetParams {
     turns: vec4<f32>,
 }
 
-@group(2) @binding(100) var<uniform> ice: IceSheetParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> ice: IceSheetParams;
 
 // How deep under the surface the cracks and the air lie (m).
 const CRACKS_AT: f32 = 0.16;
@@ -97,11 +97,10 @@ fn air(p: vec2<f32>, size: f32) -> f32 {
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let p = in.world_position.xz;
-#ifdef VERTEX_COLORS
+    @if(VERTEX_COLORS)
     let tint = in.color;
-#else
+    @else
     let tint = vec4<f32>(1.0);
-#endif
 
     // Which layer shows wanders over the river; where two meet they blend over a metre or two.
     var share = vec3<f32>(noise2(p * 0.11 + 5.0), noise2(p * 0.13 + 47.0), noise2(p * 0.12 + 91.0)) + 0.15;

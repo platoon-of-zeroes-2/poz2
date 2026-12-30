@@ -18,13 +18,14 @@
 //!
 //! No retail pixel is stored in git: everything is decoded at run time.
 
+use crate::ui_button::{Button, Interaction};
 use std::collections::HashMap;
 
 use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::ui::UiSystem;
+use bevy::ui::UiSystems;
 use bevy::ui::widget::NodeImageMode;
 use poz2_art::{GfxIconAtlas, RgbaIcon};
 use poz2_vfs::Vfs;
@@ -358,7 +359,7 @@ fn procedural_plate(plate: Plate) -> RgbaIcon {
 /// another aspect: `insets` are the left, top, right and bottom borders in picture pixels.
 pub fn nine_slice([left, top, right, bottom]: [f32; 4]) -> NodeImageMode {
     NodeImageMode::Sliced(TextureSlicer {
-        border: BorderRect { left, right, top, bottom },
+        border: BorderRect { min_inset: Vec2::new(left, top), max_inset: Vec2::new(right, bottom) },
         ..default()
     })
 }
@@ -387,7 +388,7 @@ pub fn ui_texture(width: u32, height: u32, mut rgba: Vec<u8>, mips: bool) -> Ima
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
-    image.data = rgba;
+    image.data = Some(rgba);
     image.texture_descriptor.mip_level_count = levels;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         mag_filter: ImageFilterMode::Linear,
@@ -544,7 +545,7 @@ impl ChromeBank {
                 fits: Vec2::new(icon.width as f32, icon.height as f32) / texels_per_px,
                 image: images.add(ui_texture(icon.width, icon.height, icon.rgba, false)),
                 slicer: TextureSlicer {
-                    border: BorderRect { left, right, top, bottom },
+                    border: BorderRect { min_inset: Vec2::new(left, top), max_inset: Vec2::new(right, bottom) },
                     center_scale_mode: SliceScaleMode::Stretch,
                     sides_scale_mode: SliceScaleMode::Stretch,
                     max_corner_scale: 1.0 / texels_per_px,
@@ -689,16 +690,16 @@ const MIN_CHROME_PX: f32 = 13.0;
 pub fn adopt_flat_boxes(
     mut commands: Commands,
     boxes: Query<
-        (Entity, &Node, &BorderRadius, Has<Button>),
+        (Entity, &Node, Has<Button>),
         (Added<Node>, Without<Chrome>, Without<NoChrome>, Without<ImageNode>, Without<Text>),
     >,
 ) {
-    for (entity, node, radius, button) in &boxes {
+    for (entity, node, button) in &boxes {
         let solid = |v: Val| matches!(v, Val::Px(px) if px > 0.0);
         let b = node.border;
         let boxed = solid(b.left) && solid(b.right) && solid(b.top) && solid(b.bottom);
         let fixed_thin = [node.width, node.height].iter().any(|v| matches!(v, Val::Px(px) if *px < MIN_CHROME_PX));
-        if (boxed || button) && *radius == BorderRadius::DEFAULT && !fixed_thin {
+        if (boxed || button) && node.border_radius == BorderRadius::DEFAULT && !fixed_thin {
             commands.entity(entity).insert(Chrome::Auto);
         }
     }
@@ -887,9 +888,9 @@ pub fn paint_chrome(
             paint.fill = fill.0;
             fill.0 = HIDDEN;
         }
-        if edge.0 != HIDDEN {
-            paint.edge = edge.0;
-            edge.0 = HIDDEN;
+        if edge.top != HIDDEN {
+            paint.edge = edge.top;
+            *edge = BorderColor::all(HIDDEN);
         }
         let size = computed.size() * computed.inverse_scale_factor();
         if size.min_element() <= 0.0 {
@@ -939,13 +940,13 @@ pub fn paint_chrome(
                 });
                 // Windows float above the screen on a soft shadow.
                 if matches!(look.plate, Plate::Window | Plate::Dialog | Plate::Tooltip) {
-                    node.insert(BoxShadow {
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.6),
-                        x_offset: Val::Px(0.0),
-                        y_offset: Val::Px(5.0),
-                        spread_radius: Val::Px(0.0),
-                        blur_radius: Val::Px(12.0),
-                    });
+                    node.insert(BoxShadow::new(
+                        Color::srgba(0.0, 0.0, 0.0, 0.6),
+                        Val::Px(0.0),
+                        Val::Px(5.0),
+                        Val::Px(0.0),
+                        Val::Px(12.0),
+                    ));
                 }
             }
         }
@@ -972,13 +973,14 @@ impl Plugin for UiChromePlugin {
         }
         app.add_systems(
             PostUpdate,
-            ((adopt_flat_boxes, paint_vignettes, paint_ticks, crop_portraits).before(UiSystem::Prepare), paint_chrome.after(UiSystem::Layout)),
+            ((adopt_flat_boxes, paint_vignettes, paint_ticks, crop_portraits).before(UiSystems::Prepare), paint_chrome.after(UiSystems::Layout)),
         );
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::ui_button::{Button, Interaction};
     use super::*;
 
     const STEEL: Color = Color::srgba(0.137, 0.165, 0.204, 0.94);
@@ -1033,8 +1035,9 @@ mod tests {
         let image = ui_texture(64, 64, rgba, true);
         assert_eq!(image.texture_descriptor.mip_level_count, 5);
         let texels: usize = [64, 32, 16, 8, 4].iter().map(|n| n * n).sum();
-        assert_eq!(image.data.len(), texels * 4);
-        let last = &image.data[image.data.len() - 4 * 4 * 4..];
+        let data = crate::engine_helpers::pixels(&image);
+        assert_eq!(data.len(), texels * 4);
+        let last = &data[data.len() - 4 * 4 * 4..];
         assert!(last.as_chunks::<4>().0.iter().all(|px| px[3] == 255 && px[1].abs_diff(120) <= 2), "{last:?}");
         // Slice plates carry the sprite only.
         assert_eq!(ui_texture(64, 64, vec![9; 64 * 64 * 4], false).texture_descriptor.mip_level_count, 1);
@@ -1068,7 +1071,7 @@ mod tests {
         let panel = app.world_mut().spawn(boxed(200.0)).id();
         let button = app.world_mut().spawn((Button, Node::default())).id();
         let bar = app.world_mut().spawn(boxed(6.0)).id();
-        let round = app.world_mut().spawn((boxed(40.0), BorderRadius::MAX)).id();
+        let round = app.world_mut().spawn(Node { border_radius: BorderRadius::MAX, ..boxed(40.0) }).id();
         let opted = app.world_mut().spawn((boxed(200.0), NoChrome)).id();
         app.update();
         let has = |e| app.world().get::<Chrome>(e).copied();

@@ -13,6 +13,7 @@ use crate::lobby::session_room::SessionRoom;
 use crate::lobby::session_room::tests::{automatch, join, pump};
 use crate::party_and_ladder::tests::SIZES;
 use crate::player_cards::{MatchFoundAlert, PlayerCardRegistry};
+use crate::ui_button::Interaction;
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, lobby_app, overlap, rect_of, with};
 
 /// A map this player has.
@@ -72,7 +73,7 @@ fn online_app(w: f32, h: f32) -> App {
         .init_resource::<MatchFoundAlert>()
         .insert_resource(online)
         .insert_resource(MainMenu { shown: true })
-        .add_event::<KeyboardInput>()
+        .add_message::<KeyboardInput>()
         .add_systems(
             Update,
             (
@@ -746,8 +747,8 @@ fn the_switch_fits_the_title_bar_of_every_window() {
             app.world_mut().resource_mut::<OnlineState>().switch.say(HostMode::VsAi, line, true);
             settle(&mut app);
             let words = with::<HostSwitchLine>(&mut app)[0];
-            let cell = app.world().get::<Parent>(words).unwrap().get();
-            let banner = rect_of(app.world(), app.world().get::<Parent>(cell).unwrap().get()).unwrap();
+            let cell = app.world().get::<ChildOf>(words).unwrap().parent();
+            let banner = rect_of(app.world(), app.world().get::<ChildOf>(cell).unwrap().parent()).unwrap();
             let title = with::<Text>(&mut app)
                 .into_iter()
                 .find(|e| app.world().get::<Text>(*e).unwrap().0 == TITLE && rect_of(app.world(), *e).is_some());

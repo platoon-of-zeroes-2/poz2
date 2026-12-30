@@ -12,6 +12,7 @@ use crate::gui::UiIconBank;
 use crate::lobby::widgets::{row, text};
 use crate::lobby::{BRASS, BRASS_DIM, GO_EDGE, PAPER, ROW_BG, STEEL_EDGE};
 use crate::lobby::online::OFF_BG;
+use crate::ui_button::Button;
 use crate::ui_theme::{Face, Ink, Skin, ThemedButton};
 
 use super::{Look, column};
@@ -31,13 +32,13 @@ pub(super) fn poor() -> Color {
 }
 
 /// The title of a part of a page.
-pub(super) fn heading(p: &mut ChildBuilder, label: &str) {
+pub(super) fn heading(p: &mut ChildSpawnerCommands, label: &str) {
     p.spawn(Node { padding: UiRect::top(Val::Px(14.0)), flex_shrink: 0.0, ..default() })
         .with_children(|line| text(line, label, 21.0, GO_EDGE, None, ()));
 }
 
 /// The title of a group within one.
-pub(super) fn subheading(p: &mut ChildBuilder, label: &str) {
+pub(super) fn subheading(p: &mut ChildSpawnerCommands, label: &str) {
     text(p, label, 14.0, crate::lobby::MUTED, None, Face::Strong);
 }
 
@@ -75,32 +76,32 @@ pub(super) fn clip_words(words: &str, most: usize) -> String {
 }
 
 /// One line of text that does not wrap.
-pub(super) fn line(p: &mut ChildBuilder, words: &str, size: f32, color: Color, face: Face) {
+pub(super) fn line(p: &mut ChildSpawnerCommands, words: &str, size: f32, color: Color, face: Face) {
     p.spawn((
         Text::new(words),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        TextLayout::new_with_linebreak(LineBreak::NoWrap),
+        TextLayout::linebreak(LineBreak::NoWrap),
         Node { flex_shrink: 0.0, ..default() },
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         face,
     ));
 }
 
 /// [`line`] in a column `width` wide.
-pub(super) fn line_in(p: &mut ChildBuilder, words: &str, size: f32, color: Color, width: f32, face: Face) {
+pub(super) fn line_in(p: &mut ChildSpawnerCommands, words: &str, size: f32, color: Color, width: f32, face: Face) {
     text(p, words, size, color, Some(width), face);
 }
 
 /// A button whose content `fill` draws, left to right.
 pub(super) fn press_box(
-    p: &mut ChildBuilder,
+    p: &mut ChildSpawnerCommands,
     kind: impl Bundle,
     style: ThemedButton,
     look: Look,
     node: Node,
-    fill: impl FnOnce(&mut ChildBuilder),
+    fill: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     p.spawn((
         Button,
@@ -112,12 +113,12 @@ pub(super) fn press_box(
             column_gap: Val::Px(10.0),
             flex_shrink: 0.0,
             overflow: Overflow::clip(),
-            // Whole pixels can leave a caption a hair over the content box.
-            overflow_clip_margin: OverflowClipMargin::padding_box(),
             ..node
         },
+        // Whole pixels can leave a caption a hair over the content box.
+        crate::ui_layout_fixes::FillsThePadding,
         BackgroundColor(look.0),
-        BorderColor(look.1),
+        BorderColor::all(look.1),
         FocusPolicy::Block,
     ))
     .with_children(fill);
@@ -135,7 +136,7 @@ pub(super) fn list_line(width: Val, height: f32) -> Node {
 }
 
 /// One of several choices beside each other, over a bar that is brass while it is chosen.
-pub(super) fn tab(p: &mut ChildBuilder, kind: impl Bundle, on: bool, label: &str, height: f32, size: f32) {
+pub(super) fn tab(p: &mut ChildSpawnerCommands, kind: impl Bundle, on: bool, label: &str, height: f32, size: f32) {
     let node = Node {
         height: Val::Px(height),
         justify_content: JustifyContent::Center,
@@ -147,13 +148,13 @@ pub(super) fn tab(p: &mut ChildBuilder, kind: impl Bundle, on: bool, label: &str
 }
 
 /// Letters that lead somewhere.
-pub(super) fn link(p: &mut ChildBuilder, kind: impl Bundle, label: &str, height: f32, size: f32) {
+pub(super) fn link(p: &mut ChildSpawnerCommands, kind: impl Bundle, label: &str, height: f32, size: f32) {
     let node = Node { height: Val::Px(height), justify_content: JustifyContent::Center, padding: UiRect::horizontal(Val::Px(6.0)), ..default() };
     press_box(p, kind, ThemedButton::Link, PLAIN, node, |b| line(b, label, size, PAPER, Face::Display));
 }
 
 /// A bar `share` full in the width its row leaves it. `mark` goes on the full part.
-pub(super) fn bar(p: &mut ChildBuilder, share: f32, ink: Ink, node: Node, mark: impl Bundle) {
+pub(super) fn bar(p: &mut ChildSpawnerCommands, share: f32, ink: Ink, node: Node, mark: impl Bundle) {
     p.spawn((Skin::Track, node, BackgroundColor(Color::NONE))).with_children(|track| {
         let full = Node { width: Val::Percent(share.clamp(0.0, 1.0) * 100.0), height: Val::Percent(100.0), ..default() };
         track.spawn((Skin::Bar(ink), full, BackgroundColor(Color::NONE), mark));
@@ -164,12 +165,12 @@ pub(super) fn bar(p: &mut ChildBuilder, share: f32, ink: Ink, node: Node, mark: 
 pub(super) const BAR_H: f32 = 6.0;
 
 /// A picture from the game, `None` where it is not installed.
-pub(super) fn picture(p: &mut ChildBuilder, icons: Option<&UiIconBank>, name: &str, width: f32, height: f32) -> Option<()> {
+pub(super) fn picture(p: &mut ChildSpawnerCommands, icons: Option<&UiIconBank>, name: &str, width: f32, height: f32) -> Option<()> {
     let image = icons.filter(|_| !name.is_empty())?.get(name)?;
     p.spawn((
         ImageNode::new(image),
         Node { width: Val::Px(width), height: Val::Px(height), flex_shrink: 0.0, ..default() },
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
     ));
     Some(())
 }
@@ -183,9 +184,9 @@ const RESOURCES: [(&str, &str); 3] = [
 const POPCAP: (&str, &str) = ("ResourceDisplay_Resource_Popcap_56x56", "POP");
 
 /// `amount` behind the picture of what it is an amount of.
-fn amount(p: &mut ChildBuilder, icons: Option<&UiIconBank>, (icon, unit): (&str, &str), amount: &str, size: f32, color: Color) {
+fn amount(p: &mut ChildSpawnerCommands, icons: Option<&UiIconBank>, (icon, unit): (&str, &str), amount: &str, size: f32, color: Color) {
     let node = Node { align_items: AlignItems::Center, column_gap: Val::Px(size * 0.2), flex_shrink: 0.0, ..default() };
-    p.spawn((node, FocusPolicy::Pass, PickingBehavior::IGNORE)).with_children(|pair| {
+    p.spawn((node, FocusPolicy::Pass, Pickable::IGNORE)).with_children(|pair| {
         let px = (size * 1.35).round();
         match picture(pair, icons, icon, px, px) {
             Some(()) => line(pair, amount, size, color, Face::Strong),
@@ -195,9 +196,9 @@ fn amount(p: &mut ChildBuilder, icons: Option<&UiIconBank>, (icon, unit): (&str,
 }
 
 /// What something costs, in the game's own pictures.
-pub(super) fn price(p: &mut ChildBuilder, icons: Option<&UiIconBank>, cost: [f32; 3], size: f32, color: Color) {
+pub(super) fn price(p: &mut ChildSpawnerCommands, icons: Option<&UiIconBank>, cost: [f32; 3], size: f32, color: Color) {
     let node = Node { align_items: AlignItems::Center, column_gap: Val::Px(size * 0.7), flex_shrink: 0.0, ..default() };
-    p.spawn((node, FocusPolicy::Pass, PickingBehavior::IGNORE)).with_children(|r| {
+    p.spawn((node, FocusPolicy::Pass, Pickable::IGNORE)).with_children(|r| {
         for (cost, kind) in cost.into_iter().zip(RESOURCES).filter(|(cost, _)| *cost > 0.0) {
             amount(r, icons, kind, &format!("{cost:.0}"), size, color);
         }
@@ -207,12 +208,12 @@ pub(super) fn price(p: &mut ChildBuilder, icons: Option<&UiIconBank>, cost: [f32
     });
 }
 
-pub(super) fn population(p: &mut ChildBuilder, icons: Option<&UiIconBank>, popcap: u32, size: f32) {
+pub(super) fn population(p: &mut ChildSpawnerCommands, icons: Option<&UiIconBank>, popcap: u32, size: f32) {
     amount(p, icons, POPCAP, &popcap.to_string(), size, PAPER);
 }
 
 /// A figure. An amount of a resource, `30 MP / man`, wears the game's picture of it.
-pub(super) fn worth(p: &mut ChildBuilder, icons: Option<&UiIconBank>, words: &str, size: f32, color: Color) {
+pub(super) fn worth(p: &mut ChildSpawnerCommands, icons: Option<&UiIconBank>, words: &str, size: f32, color: Color) {
     let mut parts = words.splitn(3, ' ');
     let (number, unit, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next());
     let known = RESOURCES.into_iter().find(|(icon, its)| *its == unit && icons.is_some_and(|bank| bank.get(icon).is_some()));
@@ -269,7 +270,7 @@ pub(super) fn curve_picture(values: &[f32], most: f32) -> Image {
 }
 
 /// A curve over all of its parent.
-pub(super) fn curve(p: &mut ChildBuilder, image: Handle<Image>, ink: Ink) {
+pub(super) fn curve(p: &mut ChildSpawnerCommands, image: Handle<Image>, ink: Ink) {
     let node = Node {
         position_type: PositionType::Absolute,
         left: Val::Px(0.0),
@@ -279,5 +280,5 @@ pub(super) fn curve(p: &mut ChildBuilder, image: Handle<Image>, ink: Ink) {
         ..default()
     };
     let picture = ImageNode { image, image_mode: NodeImageMode::Stretch, color: Color::NONE, ..default() };
-    p.spawn((ink, picture, node, FocusPolicy::Pass, PickingBehavior::IGNORE));
+    p.spawn((ink, picture, node, FocusPolicy::Pass, Pickable::IGNORE));
 }

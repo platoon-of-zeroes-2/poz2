@@ -2,82 +2,84 @@
 //!
 //! Bevy times some of its passes and leaves others out (ambient occlusion, tone mapping, FXAA,
 //! the interface), so its numbers do not add up to a frame. Here the battlefield's render
-//! graph is cut into stages by marks that write the card's own clock, from the first pass to
+//! schedule is cut into stages by marks that write the card's own clock, from the first pass to
 //! the last. Only the benchmark adds this; the game carries none of it.
 
 use std::collections::BTreeMap;
 
-use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
+use std::time::Instant;
+
+use bevy::core_pipeline::deferred::node::late_deferred_prepass;
+use bevy::core_pipeline::prepass::node::early_prepass;
+use bevy::core_pipeline::tonemapping::tonemapping;
+use bevy::core_pipeline::upscaling::upscaling;
+use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
+use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::diagnostic::DiagnosticsStore;
-use bevy::pbr::graph::NodePbr;
+use bevy::ecs::schedule::ScheduleConfigs;
+use bevy::ecs::system::ScheduleSystem;
+use bevy::pbr::{
+    EARLY_SHADOW_PASS, allocate_uniforms, main_transmissive_pass_3d, per_view_shadow_pass,
+    shared_shadow_pass,
+};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
-use bevy::render::diagnostic::{RecordDiagnostics, RenderDiagnosticsPlugin};
-use bevy::render::render_graph::{
-    InternedRenderLabel, Node, NodeRunError, RenderGraph, RenderGraphContext, RenderLabel,
-};
-use bevy::render::renderer::RenderContext;
-use bevy::ui::graph::NodeUi;
+use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics, RenderDiagnosticsPlugin};
+use bevy::render::renderer::{PendingCommandBuffers, RenderDevice};
+use bevy::ui_render::ui_pass;
 
 /// The whole of the battlefield camera's work.
 const FRAME: &str = "gpu_frame";
 /// The stages in the order they run; mark `i` begins stage `i`.
-const STAGES: [&str; 8] = [
-    "gpu_1_prepass",
-    "gpu_2_shadows",
-    "gpu_3_ssao",
-    "gpu_4_opaque",
-    "gpu_5_transparent",
-    "gpu_6_bloom_tonemap_fxaa",
-    "gpu_7_ui",
-    "gpu_8_upscale",
+const STAGES: [&str; 7] = [
+    "gpu_1_shadows",
+    "gpu_2_prepass",
+    "gpu_3_ssao_opaque",
+    "gpu_4_transparent",
+    "gpu_5_bloom_tonemap_fxaa",
+    "gpu_6_ui",
+    "gpu_7_upscale",
 ];
+/// Bevy's own time for ambient occlusion, a part of the third stage: no mark can stand behind it,
+/// since Bevy does not give its system away.
+const OCCLUSION: &str = "ssao";
 
-#[derive(RenderLabel, Debug, Clone, PartialEq, Eq, Hash)]
-struct MarkLabel(usize);
-
-/// Ends the stage before it and begins its own.
-struct Mark(usize);
-
-impl Node for Mark {
-    fn run<'w>(
-        &self,
-        _graph: &mut RenderGraphContext,
-        context: &mut RenderContext<'w>,
-        _world: &'w World,
-    ) -> Result<(), NodeRunError> {
-        let recorder = context.diagnostic_recorder();
-        let encoder = context.command_encoder();
-        if self.0 == 0 {
-            recorder.begin_time_span(encoder, FRAME.into());
-        } else {
-            recorder.end_time_span(encoder);
-        }
-        match STAGES.get(self.0) {
-            Some(stage) => recorder.begin_time_span(encoder, (*stage).into()),
-            None => recorder.end_time_span(encoder),
-        }
-        Ok(())
+/// Ends the stage before it and begins its own. The recorder pairs a beginning with its end by
+/// the thread it is on, so a mark has the world to itself: such systems all run on the render
+/// thread, where a pass may run on any.
+fn mark<const I: usize>(world: &mut World) {
+    let Some(recorder) = world.get_resource::<DiagnosticsRecorder>() else { return };
+    let mut encoder = world.resource::<RenderDevice>().create_command_encoder(&default());
+    if I == 0 {
+        recorder.begin_time_span(&mut encoder, FRAME.into());
+    } else {
+        recorder.end_time_span(&mut encoder);
     }
+    match STAGES.get(I) {
+        Some(stage) => recorder.begin_time_span(&mut encoder, (*stage).into()),
+        None => recorder.end_time_span(&mut encoder),
+    }
+    world.resource_mut::<PendingCommandBuffers>().push_encoder(encoder, "gpu_mark");
 }
 
-/// What runs right before and right after each mark.
-fn between() -> [(Option<InternedRenderLabel>, Option<InternedRenderLabel>); STAGES.len() + 1] {
-    let l = |label: Node3d| Some(label.intern());
-    let shadows = Some(NodePbr::ShadowPass.intern());
-    let ssao = Some(NodePbr::ScreenSpaceAmbientOcclusion.intern());
-    let ui = Some(NodeUi::UiPass.intern());
-    [
-        (None, l(Node3d::Prepass)),
-        (l(Node3d::EndPrepasses), shadows),
-        (shadows, ssao),
-        (ssao, l(Node3d::StartMainPass)),
-        (l(Node3d::MainOpaquePass), l(Node3d::MainTransmissivePass)),
-        (l(Node3d::EndMainPass), l(Node3d::Bloom)),
-        (l(Node3d::EndMainPassPostProcessing), ui),
-        (ui, l(Node3d::Upscaling)),
-        (l(Node3d::Upscaling), None),
-    ]
+/// The marks, each with what runs right before and right after it.
+fn marks() -> ScheduleConfigs<ScheduleSystem> {
+    (
+        mark::<0>.before(allocate_uniforms),
+        // A shadow map is drawn before the prepass or beside it; here it goes first, so that
+        // each has its own time.
+        mark::<1>
+            .after(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
+            .after(shared_shadow_pass::<EARLY_SHADOW_PASS>)
+            .before(early_prepass),
+        mark::<2>.after(late_deferred_prepass).in_set(Core3dSystems::Prepass),
+        mark::<3>.after(main_opaque_pass_3d).before(main_transmissive_pass_3d).before(main_transparent_pass_3d),
+        mark::<4>.after(Core3dSystems::MainPass).before(Core3dSystems::EarlyPostProcess).before(tonemapping),
+        mark::<5>.after(Core3dSystems::PostProcess).before(ui_pass),
+        mark::<6>.after(ui_pass).before(upscaling),
+        mark::<7>.after(upscaling),
+    )
+        .chain()
 }
 
 pub(crate) struct GpuProfilePlugin;
@@ -85,37 +87,15 @@ pub(crate) struct GpuProfilePlugin;
 impl Plugin for GpuProfilePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(RenderDiagnosticsPlugin).init_resource::<GpuTimes>().add_systems(Update, add_up);
-    }
-
-    fn finish(&self, app: &mut App) {
-        // By now every plugin has put its passes in the graph.
-        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
-        let mut graph = render.world_mut().resource_mut::<RenderGraph>();
-        let Some(core) = graph.get_sub_graph_mut(Core3d) else { return };
-        let there = |core: &RenderGraph, label: &Option<InternedRenderLabel>| {
-            label.is_none_or(|l| core.get_node_state(l).is_ok())
-        };
-        if between().iter().any(|(a, b)| !there(core, a) || !there(core, b)) {
-            return;
-        }
-        for (i, (after, before)) in between().into_iter().enumerate() {
-            core.add_node(MarkLabel(i), Mark(i));
-            if let Some(after) = after {
-                core.add_node_edge(after, MarkLabel(i));
-            }
-            if let Some(before) = before {
-                core.add_node_edge(MarkLabel(i), before);
-            }
-            if i > 0 {
-                core.add_node_edge(MarkLabel(i - 1), MarkLabel(i));
-            }
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(Core3d, marks());
         }
     }
 }
 
 /// Milliseconds of each stage so far, and over how many frames.
 #[derive(Resource, Default)]
-pub(crate) struct GpuTimes(BTreeMap<String, (f64, u32, Option<bevy::utils::Instant>)>);
+pub(crate) struct GpuTimes(BTreeMap<String, (f64, u32, Option<Instant>)>);
 
 impl GpuTimes {
     /// Forget the warm-up.
@@ -136,9 +116,10 @@ fn add_up(store: Res<DiagnosticsStore>, mut times: ResMut<GpuTimes>) {
         let Some(name) = d.path().as_str().strip_prefix("render/").and_then(|n| n.strip_suffix("/elapsed_gpu")) else {
             continue;
         };
-        // Bevy's own per-cascade and per-pass spans nest in the stages: only the stages count.
+        // Bevy's own per-cascade and per-pass spans nest in the stages: only the stages count, and
+        // ambient occlusion.
         let stage = name.rsplit('/').next().unwrap_or(name);
-        if stage != FRAME && !STAGES.contains(&stage) {
+        if stage != FRAME && stage != OCCLUSION && !STAGES.contains(&stage) {
             continue;
         }
         let Some(measured) = d.measurement() else { continue };

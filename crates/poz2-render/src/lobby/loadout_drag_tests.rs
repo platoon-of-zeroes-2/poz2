@@ -1,6 +1,6 @@
 use bevy::input::ButtonState;
 use bevy::input::mouse::MouseButtonInput;
-use bevy::ui::UiSystem;
+use bevy::ui::UiSystems;
 
 use super::*;
 use crate::lobby::escape_stack::dismiss_escape;
@@ -16,7 +16,7 @@ pub(crate) fn picker(w: f32, h: f32, army: Faction, tab: u8) -> App {
     let mut app = lobby_app(w, h);
     app.add_plugins(LoadoutPickerPlugin)
         .add_systems(Update, loadout_cards::dress_loadout_cards.after(handle_lobby_ui_and_network))
-        .add_systems(PreUpdate, see_everything.before(UiSystem::Focus))
+        .add_systems(PreUpdate, see_everything.before(UiSystems::Focus))
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(16)));
     {
         let mut state = app.world_mut().resource_mut::<LobbyState>();
@@ -30,8 +30,8 @@ pub(crate) fn picker(w: f32, h: f32, army: Faction, tab: u8) -> App {
 }
 
 /// The windowless app has no renderer to say what is seen, and Bevy's focus pass asks.
-fn see_everything(mut nodes: Query<&mut ViewVisibility, With<Node>>) {
-    nodes.iter_mut().for_each(|mut seen| seen.set());
+fn see_everything(mut nodes: Query<&mut InheritedVisibility, With<Node>>) {
+    nodes.iter_mut().for_each(|mut seen| *seen = InheritedVisibility::VISIBLE);
 }
 
 pub(crate) fn settle(app: &mut App) {
@@ -58,7 +58,7 @@ pub(crate) fn point(app: &mut App, at: Vec2) {
 
 pub(crate) fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
     let window = with::<PrimaryWindow>(app)[0];
-    app.world_mut().send_event(MouseButtonInput { button, state, window });
+    app.world_mut().write_message(MouseButtonInput { button, state, window });
     app.update();
 }
 

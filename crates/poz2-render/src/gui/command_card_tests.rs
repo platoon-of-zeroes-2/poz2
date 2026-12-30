@@ -3,6 +3,7 @@
 //! upgrades (R3, BUG-115 / BUG-151), the passenger line (R4, BUG-148), retail training
 //! times (R13, BUG-145) and the white-phosphorus weapons-off badge (R12, BUG-070).
 
+use crate::ui_button::Button;
 use super::bunker_card_tests::{hud_app, world};
 use super::m9_w3_lane_b_hud_tests::world_with_faction;
 use super::*;

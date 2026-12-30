@@ -17,7 +17,7 @@
 use bevy::app::AppExit;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::render::camera::RenderTarget;
+use bevy::camera::RenderTarget;
 use bevy::window::{Monitor, PrimaryMonitor, PrimaryWindow, WindowLevel, WindowMode, WindowRef, WindowResolution};
 use bevy::winit::WinitWindows;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,7 @@ use crate::minimap::{
     MinimapState, SecondMonitorTacMapBtn, SecondMonitorTacMapCamera, SecondMonitorTacMapRoot, SecondMonitorTacMapWindow,
 };
 use crate::second_monitor_hud::{spawn_second_monitor_hint, spawn_second_monitor_hud, spawn_second_monitor_map};
+use crate::ui_button::Interaction;
 use crate::set_neq;
 
 /// The window as it opens the first time, in logical pixels.
@@ -382,7 +383,7 @@ pub(crate) fn run_second_monitor_window(
     let started = state.outing.starts(busy, in_match, secs);
     let by_hand = keys.just_pressed(KeyCode::F9) || button.iter().any(|i| *i == Interaction::Pressed);
     let by_itself = started && options.as_ref().is_some_and(|o| o.auto_second_map);
-    let open = maps.get_single_mut().ok();
+    let open = maps.single_mut().ok();
     state.live = open.is_some() && in_match;
 
     // Closed with its title bar since the last frame.
@@ -393,7 +394,7 @@ pub(crate) fn run_second_monitor_window(
     }
     let Some((id, mut window)) = open else {
         if by_hand || by_itself {
-            let game = games.get_single().ok();
+            let game = games.single().ok();
             let (screens, saved) = (desk.screens(), options.as_ref().and_then(|o| o.second_map_place.clone()));
             let around = game.map_or(Game { on: None, covers: false }, |(id, window)| desk.game(id, window));
             let placeable = game.is_none_or(|(id, _)| desk.placeable(id));
@@ -411,8 +412,8 @@ pub(crate) fn run_second_monitor_window(
         if let Some(mut tended) = state.tended.take() {
             tended.write(options.as_mut());
         }
-        commands.entity(id).despawn_recursive();
-        views.iter().for_each(|view| commands.entity(view).despawn_recursive());
+        commands.entity(id).despawn();
+        views.iter().for_each(|view| commands.entity(view).despawn());
         state.live = false;
         return;
     }
@@ -438,13 +439,13 @@ pub(crate) fn run_second_monitor_window(
         target.focus_window();
     }
 
-    if let Ok((game_id, mut game)) = games.get_single_mut() {
+    if let Ok((game_id, mut game)) = games.single_mut() {
         let over = over_the_game(&screens, desk.game(game_id, &game), desk.point_under(id, &window));
         let level = if over { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
         if window.window_level != level {
             window.window_level = level;
         }
-        if over && matches!(game.mode, WindowMode::Fullscreen(_)) {
+        if over && matches!(game.mode, WindowMode::Fullscreen(..)) {
             warn!("the tactical map shares its monitor with the game: exclusive full screen goes borderless");
             game.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
         }
@@ -482,7 +483,7 @@ impl Tended {
 
 /// The game quits with the window open.
 pub(crate) fn keep_place_on_exit(
-    mut exits: EventReader<AppExit>,
+    mut exits: MessageReader<AppExit>,
     mut state: ResMut<SecondMap>,
     mut options: Option<ResMut<GameOptions>>,
 ) {
@@ -502,7 +503,7 @@ fn open_window(
 ) -> Entity {
     let mut window = Window {
         title: if in_match { LIVE_TITLE } else { STANDBY_TITLE }.to_string(),
-        resolution: WindowResolution::new(place.size.x, place.size.y),
+        resolution: WindowResolution::new(place.size.x as u32, place.size.y as u32),
         position: place.corner.map_or(WindowPosition::Automatic, WindowPosition::At),
         resizable: true,
         ..default()
@@ -515,11 +516,11 @@ fn open_window(
         .spawn((
             Camera2d,
             Camera {
-                target: RenderTarget::Window(WindowRef::Entity(id)),
                 order: 1,
                 clear_color: ClearColorConfig::Custom(GROUND),
                 ..default()
             },
+            RenderTarget::Window(WindowRef::Entity(id)),
             SecondMonitorTacMapCamera,
         ))
         .id();
@@ -536,7 +537,7 @@ fn open_window(
                 ..default()
             },
             BackgroundColor(GROUND),
-            TargetCamera(camera),
+            UiTargetCamera(camera),
             SecondMonitorTacMapRoot,
         ))
         .with_children(|root| {
@@ -549,7 +550,7 @@ fn open_window(
 }
 
 /// Covers the map, the score and the stock: between matches they are the last match's.
-fn spawn_standby(root: &mut ChildBuilder, in_match: bool) {
+fn spawn_standby(root: &mut ChildSpawnerCommands, in_match: bool) {
     root.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -572,9 +573,9 @@ fn spawn_standby(root: &mut ChildBuilder, in_match: bool) {
         let line = |text: &str, size: f32, color: Color| {
             (
                 Text::new(text),
-                TextFont { font_size: size, ..default() },
+                TextFont { font_size: FontSize::Px(size), ..default() },
                 TextColor(color),
-                TextLayout::new_with_justify(JustifyText::Center),
+                TextLayout::justify(Justify::Center),
             )
         };
         panel.spawn(line("TACTICAL MAP", 24.0, Color::srgb(0.90, 0.87, 0.74)));

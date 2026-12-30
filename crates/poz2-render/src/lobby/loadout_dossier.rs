@@ -7,6 +7,7 @@ use crate::gui::{
     CommanderCardHost, CommanderCardParts, CommanderPreview, CommanderPreviewIcon, CommanderPreviewPortrait, CommanderPreviewText,
     commander_preview_of,
 };
+use crate::ui_button::Interaction;
 use crate::ui_theme::{PaperGround, sheet};
 
 const PORTRAIT: f32 = 104.0;
@@ -33,14 +34,14 @@ pub(crate) struct DossierEffect;
 #[derive(Component)]
 pub(crate) struct DossierBlurb;
 
-fn words(parent: &mut ChildBuilder<'_>, size: f32, color: Color, role: CommanderPreviewText, extra: impl Bundle) {
+fn words(parent: &mut ChildSpawnerCommands<'_>, size: f32, color: Color, role: CommanderPreviewText, extra: impl Bundle) {
     parent.spawn((
         Text::new(""),
-        TextFont { font_size: size, ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
         Node::default(),
         FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
+        Pickable::IGNORE,
         CommanderCardHost::Dossier,
         role,
         extra,
@@ -51,13 +52,13 @@ fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() }
 }
 
-fn picture(parent: &mut ChildBuilder<'_>, height: f32, marker: impl Bundle) {
+fn picture(parent: &mut ChildSpawnerCommands<'_>, height: f32, marker: impl Bundle) {
     let node = Node { border: UiRect::all(Val::Px(1.0)), flex_shrink: 0.0, ..default() };
-    let flat = (BackgroundColor(Color::NONE), BorderColor(Color::NONE), FocusPolicy::Pass);
+    let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), FocusPolicy::Pass);
     parent.spawn((Skin::Frame, node, flat)).with_children(|frame| spawn_picture(frame, (marker, CommanderCardHost::Dossier), height));
 }
 
-pub(super) fn spawn_dossier(body: &mut ChildBuilder<'_>) {
+pub(super) fn spawn_dossier(body: &mut ChildSpawnerCommands<'_>) {
     let node = Node {
         width: Val::Percent(26.0),
         min_width: Val::Px(340.0),
@@ -74,7 +75,7 @@ pub(super) fn spawn_dossier(body: &mut ChildBuilder<'_>) {
     });
 }
 
-fn spawn_page(page: &mut ChildBuilder<'_>) {
+fn spawn_page(page: &mut ChildSpawnerCommands<'_>) {
     page.spawn(Node { flex_shrink: 0.0, ..row_node(14.0) }).with_children(|head| {
         picture(head, PORTRAIT, CommanderPreviewPortrait);
         head.spawn(column(4.0)).with_children(|titles| {
@@ -88,17 +89,17 @@ fn spawn_page(page: &mut ChildBuilder<'_>) {
         about.spawn((
             DossierEffect,
             Text::new(""),
-            TextFont { font_size: 18.0, ..default() },
+            TextFont { font_size: FontSize::Px(18.0), ..default() },
             TextColor(PAPER),
             BodyText,
             Node { width: Val::Percent(100.0), ..default() },
             FocusPolicy::Pass,
-            PickingBehavior::IGNORE,
+            Pickable::IGNORE,
         ));
     });
 }
 
-fn spawn_ability(list: &mut ChildBuilder<'_>, i: usize) {
+fn spawn_ability(list: &mut ChildSpawnerCommands<'_>, i: usize) {
     list.spawn(Node { align_items: AlignItems::FlexStart, flex_shrink: 0.0, ..row_node(12.0) }).with_children(|row| {
         picture(row, ICON, CommanderPreviewIcon(i));
         row.spawn(column(1.0)).with_children(|lines| {

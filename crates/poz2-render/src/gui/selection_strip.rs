@@ -3,6 +3,7 @@
 //! ([`PlayerControlState::focused_squad`]) framed in gold. A click on a portrait gives its squad
 //! the focus and keeps the group; a click on the one that has it selects it alone.
 
+use crate::ui_button::{Button, Interaction};
 use super::*;
 
 /// The portraits the strip has at most. A group with more of them than fit shows those round
@@ -77,7 +78,7 @@ fn spawn_selection_strip(commands: &mut Commands) -> Entity {
                         ..default()
                     },
                     BackgroundColor(CELL_BG),
-                    BorderColor(CELL_BORDER),
+                    BorderColor::all(CELL_BORDER),
                     // The border is the frame of the focus: the buttons' own chrome keeps off it.
                     NoChrome,
                     SelectionStripCell { slot, squad: None },
@@ -86,7 +87,7 @@ fn spawn_selection_strip(commands: &mut Commands) -> Entity {
                     cell.spawn((
                         ImageNode::default(),
                         Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         SelectionStripIcon(slot),
                     ));
                     cell.spawn((
@@ -99,7 +100,7 @@ fn spawn_selection_strip(commands: &mut Commands) -> Entity {
                             ..default()
                         },
                         BackgroundColor(SOLDIER_HP_GREEN),
-                        PickingBehavior::IGNORE,
+                        Pickable::IGNORE,
                         SelectionStripHp(slot),
                     ));
                 });
@@ -115,10 +116,10 @@ pub fn sync_selection_strip(
     sim: Res<SimResource>,
     ctrl: Res<PlayerControlState>,
     bank: Option<Res<UiIconBank>>,
-    title: Query<&Parent, With<SelectedUnitTitleText>>,
-    parents: Query<&Parent>,
+    title: Query<&ChildOf, With<SelectedUnitTitleText>>,
+    parents: Query<&ChildOf>,
     columns: Query<&ComputedNode>,
-    mut rows: Query<(&Parent, &mut Node), (With<SelectionStripRow>, Without<SelectionStripCell>, Without<SelectionStripHp>)>,
+    mut rows: Query<(&ChildOf, &mut Node), (With<SelectionStripRow>, Without<SelectionStripCell>, Without<SelectionStripHp>)>,
     mut cells: Query<
         (&mut SelectionStripCell, &mut Node, &mut BackgroundColor, &mut BorderColor),
         (Without<SelectionStripRow>, Without<SelectionStripHp>),
@@ -129,16 +130,16 @@ pub fn sync_selection_strip(
         (Without<SelectionStripRow>, Without<SelectionStripCell>),
     >,
 ) {
-    let Ok((column, mut row)) = rows.get_single_mut() else {
+    let Ok((column, mut row)) = rows.single_mut() else {
         // The title shares its line with the army's name, and that line stands in the column.
-        if let Some(column) = title.get_single().ok().and_then(|line| parents.get(line.get()).ok()) {
+        if let Some(column) = title.single().ok().and_then(|line| parents.get(line.parent()).ok()) {
             let strip = spawn_selection_strip(&mut commands);
-            commands.entity(column.get()).insert_children(1, &[strip]);
+            commands.entity(column.parent()).insert_children(1, &[strip]);
         }
         return;
     };
     // The column takes the width the card has for it, whatever stands in it.
-    let width = columns.get(column.get()).map_or(0.0, |n| n.size().x * n.inverse_scale_factor());
+    let width = columns.get(column.parent()).map_or(0.0, |n| n.size().x * n.inverse_scale_factor());
     let shown = strip_squads(&ctrl, ((width + CELL_GAP_PX) / (CELL_PX + CELL_GAP_PX)) as usize);
     set_neq!(row.display, if shown.is_empty() { Display::None } else { Display::Flex });
     let focus = ctrl.focused_squad();
@@ -150,7 +151,7 @@ pub fn sync_selection_strip(
         set_neq!(node.display, if squad.is_some() { Display::Flex } else { Display::None });
         let focused = squad.is_some() && squad == focus;
         set_neq!(bg.0, if focused { FOCUS_BG } else { CELL_BG });
-        set_neq!(border.0, if focused { HUD_GOLD_BRIGHT } else { CELL_BORDER });
+        border.set_if_neq(BorderColor::all(if focused { HUD_GOLD_BRIGHT } else { CELL_BORDER }));
     }
     let world = &sim.world;
     let squad_in = |slot: usize| shown.get(slot).and_then(|id| world.squads.get(id));
@@ -176,7 +177,7 @@ pub fn sync_selection_strip(
 /// press never also starts a drag box or drops the group on the battlefield.
 pub fn handle_selection_strip_clicks(
     mut ctrl: ResMut<PlayerControlState>,
-    mut sfx: EventWriter<GameSfx>,
+    mut sfx: MessageWriter<GameSfx>,
     cells: Query<(&Interaction, &SelectionStripCell, &Node)>,
     pressed: Query<(&Interaction, &SelectionStripCell), Changed<Interaction>>,
 ) {
@@ -192,7 +193,7 @@ pub fn handle_selection_strip_clicks(
     } else {
         ctrl.focus_on(id);
     }
-    sfx.send(GameSfx::UiClick);
+    sfx.write(GameSfx::UiClick);
 }
 
 #[cfg(test)]

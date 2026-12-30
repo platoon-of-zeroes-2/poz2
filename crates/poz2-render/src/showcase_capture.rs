@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use bevy::render::view::VisibilitySystems;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::time::TimeUpdateStrategy;
 use poz2_map::ScenarioMap;
@@ -444,7 +444,7 @@ fn choose(notes: &[Notes], end: u64) -> Vec<Shot> {
 fn clear_the_view(
     showcase: Option<ResMut<Showcase>>,
     // A closed panel is parked under a parent (`ui_park`), and must still get its due back.
-    mut boxes: Query<(Entity, &mut Visibility, Has<Parent>), With<Node>>,
+    mut boxes: Query<(Entity, &mut Visibility, Has<ChildOf>), With<Node>>,
 ) {
     let Some(mut showcase) = showcase else { return };
     let bare = matches!(showcase.phase, Phase::Settling { .. } | Phase::Rolling | Phase::Burst { .. })
@@ -476,14 +476,14 @@ struct Stage<'w, 's> {
     camera: Query<'w, 's, (&'static mut RtsCamera, &'static mut Transform, &'static Camera, &'static GlobalTransform)>,
     windows: Query<'w, 's, &'static mut Window, With<bevy::window::PrimaryWindow>>,
     texts: Query<'w, 's, (&'static Text, &'static InheritedVisibility, &'static ComputedNode)>,
-    exit: EventWriter<'w, AppExit>,
+    exit: MessageWriter<'w, AppExit>,
 }
 
 /// One frame of the capture: watch the phase, move on when it is over.
 fn direct(mut commands: Commands, showcase: Option<ResMut<Showcase>>, mut stage: Stage) {
     let Some(showcase) = showcase else { return };
     let showcase = showcase.into_inner();
-    if let Ok(mut window) = stage.windows.get_single_mut() {
+    if let Ok(mut window) = stage.windows.single_mut() {
         let rest = Vec2::new(window.width() * 0.5, window.height() * 0.36);
         window.set_cursor_position(Some(rest));
     }
@@ -502,14 +502,14 @@ fn direct(mut commands: Commands, showcase: Option<ResMut<Showcase>>, mut stage:
             }
             Err(why) => {
                 eprintln!("Showcase: {why}");
-                stage.exit.send(AppExit::error());
+                stage.exit.write(AppExit::error());
             }
         }
         return;
     }
     let Some(shot) = showcase.shots.get(showcase.at).cloned() else { return };
     let ground = stage.sim.world.surface_at(shot.focus.0, shot.focus.1);
-    if let Ok((mut cam, mut transform, ..)) = stage.camera.get_single_mut() {
+    if let Ok((mut cam, mut transform, ..)) = stage.camera.single_mut() {
         cam.focus = Vec3::new(shot.focus.0, ground, shot.focus.1);
         (cam.distance, cam.yaw, cam.pitch) = (shot.distance, shot.yaw, shot.pitch);
         *transform = cam.compute_transform();
@@ -531,7 +531,7 @@ fn direct(mut commands: Commands, showcase: Option<ResMut<Showcase>>, mut stage:
             }
             if stage.sim.world.state_hash() != shot.hash {
                 eprintln!("Showcase: {} at {}: the client plays another match than was recorded.", shot.file, clock(start));
-                stage.exit.send(AppExit::error());
+                stage.exit.write(AppExit::error());
                 return;
             }
             set_the_scene(&shot, &mut stage);
@@ -600,7 +600,7 @@ fn direct(mut commands: Commands, showcase: Option<ResMut<Showcase>>, mut stage:
                 Ok((w, h)) => println!("Showcase: wrote {} ({w}x{h}).", shot.file),
                 Err(why) => {
                     eprintln!("Showcase: {}: {why}", shot.file);
-                    stage.exit.send(AppExit::error());
+                    stage.exit.write(AppExit::error());
                     return;
                 }
             }
@@ -608,7 +608,7 @@ fn direct(mut commands: Commands, showcase: Option<ResMut<Showcase>>, mut stage:
             let Some(next) = showcase.shots.get(showcase.at) else {
                 let done = put_the_livelier_first(showcase)
                     .and_then(|()| std::fs::write(showcase.out.join("shots.tsv"), showcase.lines.join("\n") + "\n"));
-                stage.exit.send(if done.is_ok() { AppExit::Success } else { AppExit::error() });
+                stage.exit.write(if done.is_ok() { AppExit::Success } else { AppExit::error() });
                 return;
             };
             stage.replay.paused = true;
@@ -687,7 +687,7 @@ fn describe(shot: &Shot, map: &str, stage: &Stage) -> String {
     let world = &stage.sim.world;
     let mut seen: Vec<String> = Vec::new();
     let mut squads = 0;
-    if let Ok((_, _, camera, eye)) = stage.camera.get_single() {
+    if let Ok((_, _, camera, eye)) = stage.camera.single() {
         let size = camera.logical_viewport_size().unwrap_or_default();
         for squad in world.squads.values() {
             let at = Vec3::new(squad.x, world.surface_at(squad.x, squad.z) + 1.0, squad.z);
@@ -719,8 +719,8 @@ fn describe(shot: &Shot, map: &str, stage: &Stage) -> String {
 
 /// Photograph this frame. The one with the most fire in it stays; `keep` saves all of them.
 fn take(commands: &mut Commands, takes: Arc<Mutex<Takes>>, keep: Option<PathBuf>) {
-    commands.spawn(Screenshot::primary_window()).observe(move |shot: Trigger<ScreenshotCaptured>| {
-        let image = &shot.event().0;
+    commands.spawn(Screenshot::primary_window()).observe(move |shot: On<ScreenshotCaptured>| {
+        let image = &shot.image;
         if let Some(path) = &keep
             && let Err(err) = crate::write_screenshot_png(image, path)
         {
@@ -728,10 +728,10 @@ fn take(commands: &mut Commands, takes: Arc<Mutex<Takes>>, keep: Option<PathBuf>
         }
         let mut takes = takes.lock().unwrap_or_else(|err| err.into_inner());
         if takes.arrived == 0 {
-            takes.first = image.data.clone();
+            takes.first = crate::engine_helpers::pixels(image).to_vec();
         }
         takes.arrived += 1;
-        let action = action_in(&image.data, &takes.first);
+        let action = action_in(crate::engine_helpers::pixels(image), &takes.first);
         if takes.best.as_ref().is_none_or(|(most, _)| action > *most) {
             takes.best = Some((action, image.clone()));
         }
