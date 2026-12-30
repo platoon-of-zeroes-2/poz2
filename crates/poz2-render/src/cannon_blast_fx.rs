@@ -62,6 +62,7 @@ pub(crate) fn spawn_cannon_blast(
     let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
     let [(cone, cone_secs), (jet, jet_secs)] = blast_flames(k);
     let (smoke, billows) = match blast.quality {
+        GraphicsQuality::UltraLow => (1, 0),
         GraphicsQuality::Low => (2, 0),
         GraphicsQuality::Medium => (3, 4),
         GraphicsQuality::High => (4, 6),

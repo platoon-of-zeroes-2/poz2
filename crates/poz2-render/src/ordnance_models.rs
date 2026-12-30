@@ -371,7 +371,7 @@ fn load_texture(vfs: &Vfs, tex_ref: &str, images: &mut Assets<Image>) -> Option<
     if rgt.width == 0 || rgt.height == 0 || !crate::props::texture_is_gpu_safe(&rgt) {
         return None;
     }
-    Some(images.add(crate::props::image_from_rgt(&path, rgt)))
+    Some(images.add(crate::props::image_from_rgt(&path, &rgt)))
 }
 
 /// A retail projectile's textured material: its own diffuse and normal map, a painted

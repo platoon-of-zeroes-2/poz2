@@ -189,8 +189,7 @@ fn a_quality_never_has_more_fire_than_its_budget() {
             assert!(r.ecs.resource::<LooseFire>().bits.len() <= most, "{quality:?}");
         }
     }
-    let [low, mid, high] = GraphicsQuality::ALL.map(fire_budget);
-    assert!(low.1 < mid.1 && mid.1 < high.1);
+    assert!(GraphicsQuality::ALL.map(fire_budget).is_sorted_by(|less, more| less.1 < more.1));
 }
 
 #[test]

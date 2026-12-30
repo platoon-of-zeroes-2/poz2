@@ -45,6 +45,21 @@ Each screen should have one immediately recognizable tactical signature:
 - **Loadouts (Commanders & Bulletins):** Tight CoH2-style portrait grid paired with a dedicated right-side detail dossier (keeping real CoH2 commander artwork). The dossier is aged paper in both flat themes; armies are picked by their badges, with the name as a tooltip.
 - **Interactive Encyclopedia:** Compact dark left roster + hero unit banner (clickable Vet stars + resource icons) + icon-and-bar stat rows + live DPS curve + clean `Dossier | Duel Sim` tab switch (`#69`), scrolling smoothly for dense units.
 - **Options:** Five stencil tabs, `UI | Graphics | Gameplay | Audio | Hotkeys`, with a clean separation between **`Options → UI`** (Theme, HUD Layout, UI Scale, Minimap & Icon Scale, 2nd-Monitor TacMap, Colorblind, Battle Log, Wallpaper) and **`Options → Graphics`** (Resolution, Window Mode, Quality Presets including Low/Potato `#149`, Render Scale, Shadows, SSAO, Smoke, Weather, VSync/FPS).
+  - What each **Graphics Quality** draws (`graphics_presets.rs`). Shadows, Weather Effects and Smoke & FX follow the preset until they are set by hand, and follow it again when the preset is changed. Everything changes at once except textures, clutter and which props cast shadows: those come with the next map.
+
+    | | Ultra Low / Potato | Low | Medium | High |
+    |---|---|---|---|---|
+    | Textures of things / of the ground, longest side | 256 / 256 | 512 / 512 | 1024 / 512 | as they are |
+    | Ground | two layers, matte | two layers, matte | full | full |
+    | Edges (with SSAO off) | FXAA | FXAA | FXAA | MSAA 4x |
+    | Glow | off | off | on | on |
+    | Shadows | off | off | 2 cascades | 3 cascades |
+    | Weather Effects | off | low | medium | high |
+    | Smoke & FX | fewest | low | medium | all |
+    | Clutter that is only there to look at | 25 % | 60 % | all | all |
+    | Minimap | 256 | 256 | 512 | 1024 |
+
+  - **Render Scale** (50, 60, 70, 75, 85, 100 %) shrinks only the battlefield. The HUD, the minimap, text and every click stay at the window's own resolution (`render_scale.rs`).
 
 ---
 

@@ -119,6 +119,7 @@ pub(crate) struct ArmorFxLimits {
 
 pub(crate) fn armor_fx_limits(quality: GraphicsQuality) -> ArmorFxLimits {
     match quality {
+        GraphicsQuality::UltraLow => ArmorFxLimits { sparks: 24, slugs: 2, puffs: 32, full_strikes: 1, lights: 0 },
         GraphicsQuality::Low => ArmorFxLimits { sparks: 48, slugs: 3, puffs: 60, full_strikes: 2, lights: 0 },
         GraphicsQuality::Medium => ArmorFxLimits { sparks: 160, slugs: 6, puffs: 160, full_strikes: 5, lights: 1 },
         GraphicsQuality::High => ArmorFxLimits { sparks: 420, slugs: 12, puffs: 280, full_strikes: 10, lights: 2 },
@@ -131,6 +132,7 @@ pub(crate) fn strike_spark_count(quality: GraphicsQuality, bore_mm: f32, through
     let big = ((bore_mm - 20.0) / 102.0).clamp(0.0, 1.0);
     let full = if through { 20.0 } else { 24.0 } + 16.0 * big;
     let share = match quality {
+        GraphicsQuality::UltraLow => 0.15,
         GraphicsQuality::Low => 0.25,
         GraphicsQuality::Medium => 0.55,
         GraphicsQuality::High => 1.0,
@@ -636,7 +638,7 @@ fn spawn_deflection(commands: &mut Commands, shared: &SharedAssets, hot: &HotFxA
         return;
     }
     let trail_gap = match hit.quality {
-        GraphicsQuality::Low => None,
+        GraphicsQuality::UltraLow | GraphicsQuality::Low => None,
         GraphicsQuality::Medium => Some(1.8),
         GraphicsQuality::High => Some(1.0),
     };
@@ -678,6 +680,7 @@ fn spawn_penetration(
         return;
     }
     let (tongues, puffs) = match hit.quality {
+        GraphicsQuality::UltraLow => (1, 1),
         GraphicsQuality::Low => (1, 2),
         GraphicsQuality::Medium => (2, 3),
         GraphicsQuality::High => (3, 4),
@@ -692,7 +695,7 @@ fn spawn_penetration(
     if let Some(fx) = fx {
         let flash = ExplosionFxSprite::puff(ExplosionFxLayer::Flash, 0.11, 1.7 * k, 1.5);
         battle_fx::spawn_fx_sprite(commands, fx, hit.at, flash, hit.rand(4));
-        let balls = if hit.quality == GraphicsQuality::Low { 1 } else { 2 } + usize::from(hit.heavy);
+        let balls = if hit.quality <= GraphicsQuality::Low { 1 } else { 2 } + usize::from(hit.heavy);
         for i in 0..balls as u32 {
             let r = |n: u32| hit.rand(340 + i * 3 + n);
             let mut ball = ExplosionFxSprite::puff(ExplosionFxLayer::Fireball, 0.32 + 0.16 * r(0), 0.95 * k, 2.1);

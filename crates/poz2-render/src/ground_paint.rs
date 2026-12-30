@@ -329,7 +329,9 @@ impl Canvas {
 
     pub fn over(ground: Rect, per_m: f32) -> Self {
         let per_m = per_m.min(Self::MAX_SIDE / ground.size().max_element().max(1.0));
-        let texels = (ground.size() * per_m).ceil().clamp(Vec2::ONE, Vec2::splat(Self::MAX_SIDE));
+        // In whole blocks of four by four, as the card packs them ([`crate::texture_pack`]).
+        let blocks = (ground.size() * per_m / 4.0).ceil();
+        let texels = (blocks * 4.0).clamp(Vec2::splat(4.0), Vec2::splat(Self::MAX_SIDE));
         Self { corner: ground.min, per_m, texels: texels.as_uvec2() }
     }
 

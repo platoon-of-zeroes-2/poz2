@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.98.0";
+const RELEASE: &str = "v0.98.1";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Bevy 0.20.1 & wgpu 30 Engine", "Upgraded the 3D renderer from Bevy 0.15 to 0.20.1 with wgpu/naga 30 and WESL shaders."),
-    ("GPU Memory Leak Fix", "Dynamic mesh updates now release old GPU buffers natively without workarounds."),
-    ("Faster Shaders & Stability", "Loading prewarms battlefield pipelines and logs graphics device errors cleanly."),
-    ("Modern UI & Text Engine", "Upgraded layout and typography to Taffy 0.14 and Parley/Fontique 0.11."),
-    ("100% Match & Replay Compatible", "Same v0.97.0 simulation hash, netcode, UI themes, and multiplayer crossplay."),
+    ("5x Lower GPU VRAM Usage", "Native BC1/BC3/BC5/BC7 GPU textures & lazy faction loading cut Hamburg VRAM 80%."),
+    ("Ultra Low / Potato Preset", "New Ultra Low preset runs 8p Hamburg in ~542 MiB VRAM for 2 GB & integrated GPUs."),
+    ("Render Scale (50% - 100%)", "Scale 3D resolution down for huge iGPU FPS gains while keeping HUD and text native."),
+    ("New Graphics Controls", "Tune Shadows, Smoke & FX, and Weather Effects independently in Options -> Graphics."),
+    ("3x - 6x Integrated GPU FPS", "Intel iGPU jumps from ~12-15 FPS to 48-86+ FPS, plus +42% FPS on discrete High."),
 ];
 
 /// One button of the link strip.

@@ -2143,6 +2143,7 @@ pub(crate) fn spawn_tank_cookoff(
             ..default()
         },
         Transform::from_translation(ground + Vec3::Y * 1.8),
+        crate::graphics_presets::FireLight,
         TankFireLight { age: 0.0, life: TANK_FIRE_LIGHT_SECS.max(ammo_secs), peak_lumens: 900_000.0 * if heavy { 1.4 } else { 1.0 } },
         MapScopedEntity,
     ));
@@ -3395,8 +3396,9 @@ impl Plugin for BattleFxPlugin {
     }
 }
 
+/// The preset whose smoke and effects are drawn.
 pub(crate) fn quality_of(options: Option<&GameOptions>) -> GraphicsQuality {
-    options.map_or(GraphicsQuality::High, |o| o.graphics_quality)
+    options.map_or(GraphicsQuality::High, GameOptions::effects_quality)
 }
 
 /// Bore (mm) of the cannon that fired `shot`: from the weapon's name, else from the gun
@@ -3427,7 +3429,7 @@ pub(crate) fn tune_flash_lights(
     nests: Option<Res<crate::gunners::Muzzles>>,
     mut last_tick: Local<u64>,
 ) {
-    if quality_of(options.as_deref()) == GraphicsQuality::Low {
+    if quality_of(options.as_deref()) <= GraphicsQuality::Low {
         if pool.slots.iter().any(Option::is_some) {
             pool.slots = Default::default();
         }

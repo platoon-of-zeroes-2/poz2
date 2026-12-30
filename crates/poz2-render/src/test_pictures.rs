@@ -69,6 +69,7 @@ impl Stage {
                 .set(RenderPlugin { synchronous_pipeline_compilation: true, ..default() }),
         );
         more(&mut app);
+        app.add_plugins(crate::on_first_use::OnFirstUsePlugin);
         app.finish();
         app.cleanup();
         let world = app.world_mut();

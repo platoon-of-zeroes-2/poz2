@@ -34,7 +34,7 @@ use poz2_sim::{
     SIM_TICK_HZ, SimCommand, StanceUnitClass, TeamId,
 };
 
-use crate::graphics_presets::{FpsCap, GraphicsQuality};
+use crate::graphics_presets::{DetailLevel, FpsCap, GraphicsQuality};
 use crate::gui::UiIconBank;
 use crate::hud_layout::HudLayout;
 use crate::hud_scale::{HudScale, MinimapSize, step_choice};
@@ -994,7 +994,22 @@ pub struct GameOptions {
     #[serde(deserialize_with = "crate::hud_scale::icon_size_on_file")]
     pub minimap_icon_size: f32,
     /// How much a slow computer leaves out ([`crate::graphics_presets`]).
+    #[serde(flatten, with = "crate::graphics_presets::quality_on_file")]
     pub graphics_quality: GraphicsQuality,
+    /// The sun's shadows, set by hand. `None` is as the graphics quality has them, and so it is
+    /// for the two below.
+    #[serde(deserialize_with = "crate::graphics_presets::level_on_file")]
+    pub shadow_level: Option<DetailLevel>,
+    /// Falling snow and rain.
+    #[serde(deserialize_with = "crate::graphics_presets::level_on_file")]
+    pub weather_level: Option<DetailLevel>,
+    /// Smoke, dust, sparks and flying stones.
+    #[serde(deserialize_with = "crate::graphics_presets::level_on_file")]
+    pub effects_level: Option<DetailLevel>,
+    /// The share of the window's width and height the battlefield is drawn at
+    /// ([`crate::render_scale`]). The interface is always drawn at full size.
+    #[serde(deserialize_with = "crate::render_scale::scale_on_file")]
+    pub render_scale: f32,
     /// The most frames drawn in a second.
     pub fps_cap: FpsCap,
     /// Retail "Mouse Scroll Speed" (`mouseScrollSpeed`): screen-edge panning.
@@ -1177,6 +1192,10 @@ impl Default for GameOptions {
             minimap_size: MinimapSize::ExtraLarge,
             minimap_icon_size: 1.0,
             graphics_quality: GraphicsQuality::High,
+            shadow_level: None,
+            weather_level: None,
+            effects_level: None,
+            render_scale: 1.0,
             fps_cap: FpsCap::Unlimited,
             mouse_scroll_speed: 1.0,
             key_scroll_speed: 1.0,
@@ -1312,8 +1331,16 @@ pub enum OptionsRow {
     MinimapSize,
     /// Squads and planes on the maps, 70% to 200%.
     MinimapIconSize,
-    /// Low / Performance, Medium or High.
+    /// Ultra Low / Potato, Low / Performance, Medium or High.
     GraphicsQuality,
+    /// 50% to 100% of the window's resolution, for the battlefield alone.
+    RenderScale,
+    /// Off, or how fine the sun's shadows are.
+    Shadows,
+    /// Falling snow and rain: Off, or how much of it.
+    WeatherEffects,
+    /// Smoke, dust, sparks and debris: Low, Medium or High.
+    SmokeAndFx,
     /// 30 / 60 / 120 / Unlimited frames a second.
     FpsCap,
     MouseScrollSpeed,
@@ -1386,7 +1413,7 @@ pub enum OptionsRow {
 impl OptionsRow {
     /// Every row, tab after tab ([`OptionsRow::tab`]), each tab's rows in the order they are
     /// listed.
-    pub const ALL: [OptionsRow; 47] = [
+    pub const ALL: [OptionsRow; 51] = [
         OptionsRow::UiTheme,
         OptionsRow::HudLayout,
         OptionsRow::HudScale,
@@ -1406,7 +1433,11 @@ impl OptionsRow {
         OptionsRow::DisplayMode,
         OptionsRow::FpsCap,
         OptionsRow::GraphicsQuality,
+        OptionsRow::RenderScale,
+        OptionsRow::Shadows,
         OptionsRow::AmbientOcclusion,
+        OptionsRow::SmokeAndFx,
+        OptionsRow::WeatherEffects,
         OptionsRow::Brightness,
         OptionsRow::Contrast,
         OptionsRow::Saturation,
@@ -1458,6 +1489,10 @@ impl OptionsRow {
             OptionsRow::DisplayMode
             | OptionsRow::FpsCap
             | OptionsRow::GraphicsQuality
+            | OptionsRow::RenderScale
+            | OptionsRow::Shadows
+            | OptionsRow::WeatherEffects
+            | OptionsRow::SmokeAndFx
             | OptionsRow::AmbientOcclusion
             | OptionsRow::Brightness
             | OptionsRow::Contrast
@@ -1492,6 +1527,10 @@ impl OptionsRow {
             OptionsRow::MinimapSize => "Minimap Size",
             OptionsRow::MinimapIconSize => "Minimap Icon Size",
             OptionsRow::GraphicsQuality => "Graphics Quality",
+            OptionsRow::RenderScale => "Render Scale",
+            OptionsRow::Shadows => "Shadows",
+            OptionsRow::WeatherEffects => "Weather Effects",
+            OptionsRow::SmokeAndFx => "Smoke & FX",
             OptionsRow::FpsCap => "FPS Cap",
             OptionsRow::MouseScrollSpeed => "Mouse Scroll Speed",
             OptionsRow::KeyScrollSpeed => "Key Scroll Speed",
@@ -1656,6 +1695,8 @@ impl GameOptions {
             *value = fix(*value, 1.0 - reach, 1.0 + reach, 1.0);
         }
         self.minimap_icon_size = fix(self.minimap_icon_size, Self::ICON_SIZE_MIN, Self::ICON_SIZE_MAX, 1.0);
+        self.render_scale = crate::render_scale::nearest(self.render_scale);
+        self.effects_level = self.effects_level.map(|level| level.max(DetailLevel::Low));
         self.afk_ai_takeover_secs = Self::clamp_afk_secs(self.afk_ai_takeover_secs);
         self.menu_theme = crate::menu_themes::valid_choice(&self.menu_theme);
         // There is no stance for all units at once any more: an older file's goes to every
@@ -1773,11 +1814,67 @@ impl GameOptions {
             OptionsRow::HudScale => self.hud_scale = step_choice(&HudScale::ALL, self.hud_scale, 1, true),
             OptionsRow::MinimapSize => self.minimap_size = step_choice(&MinimapSize::ALL, self.minimap_size, 1, true),
             OptionsRow::GraphicsQuality => {
-                self.graphics_quality = step_choice(&GraphicsQuality::ALL, self.graphics_quality, 1, true);
+                self.set_graphics_quality(step_choice(&GraphicsQuality::ALL, self.graphics_quality, 1, true));
             }
+            OptionsRow::RenderScale => self.render_scale = crate::render_scale::step(self.render_scale, 1, true),
+            OptionsRow::Shadows | OptionsRow::WeatherEffects | OptionsRow::SmokeAndFx => self.step_detail(row, 1, true),
             OptionsRow::FpsCap => self.fps_cap = step_choice(&FpsCap::ALL, self.fps_cap, 1, true),
             OptionsRow::ClassAttackStance(class) => self.step_class_stance(class, 1, true),
             _ => {}
+        }
+    }
+
+    /// Take a preset whole: what was set by hand goes with the old one. Render Scale stays, as
+    /// it belongs to the screen and not to the preset.
+    pub fn set_graphics_quality(&mut self, quality: GraphicsQuality) {
+        if self.graphics_quality == quality {
+            // The arrow at the end of its way: nothing was chosen.
+            return;
+        }
+        self.graphics_quality = quality;
+        (self.shadow_level, self.weather_level, self.effects_level) = (None, None, None);
+    }
+
+    /// The sun's shadows in force.
+    pub fn shadows(&self) -> DetailLevel {
+        self.shadow_level.unwrap_or_else(|| self.graphics_quality.shadows())
+    }
+
+    /// The falling snow and rain in force.
+    pub fn weather(&self) -> DetailLevel {
+        self.weather_level.unwrap_or_else(|| self.graphics_quality.weather())
+    }
+
+    /// The smoke and effects in force, as the options show them.
+    pub fn effects(&self) -> DetailLevel {
+        self.effects_level.unwrap_or_else(|| self.graphics_quality.effects())
+    }
+
+    /// The preset whose smoke and effects are drawn.
+    pub fn effects_quality(&self) -> GraphicsQuality {
+        match self.effects_level {
+            None => self.graphics_quality,
+            Some(DetailLevel::Off | DetailLevel::Low) => GraphicsQuality::Low,
+            Some(DetailLevel::Medium) => GraphicsQuality::Medium,
+            Some(DetailLevel::High) => GraphicsQuality::High,
+        }
+    }
+
+    /// Step one of the levels the preset sets. Back at the preset's own, it follows it again.
+    fn step_detail(&mut self, row: OptionsRow, steps: i32, wrap: bool) {
+        let quality = self.graphics_quality;
+        let (now, preset, all) = match row {
+            OptionsRow::Shadows => (self.shadows(), quality.shadows(), &DetailLevel::ALL[..]),
+            OptionsRow::WeatherEffects => (self.weather(), quality.weather(), &DetailLevel::ALL[..]),
+            // Smoke hides units, so there is always some.
+            _ => (self.effects(), quality.effects(), &DetailLevel::ALL[1..]),
+        };
+        let next = step_choice(all, now, steps, wrap);
+        let chosen = (next != preset).then_some(next);
+        match row {
+            OptionsRow::Shadows => self.shadow_level = chosen,
+            OptionsRow::WeatherEffects => self.weather_level = chosen,
+            _ => self.effects_level = chosen,
         }
     }
 
@@ -1836,7 +1933,11 @@ impl GameOptions {
             }
             OptionsRow::MinimapIconSize => self.minimap_icon_size += Self::ICON_SIZE_STEP * s,
             OptionsRow::GraphicsQuality => {
-                self.graphics_quality = step_choice(&GraphicsQuality::ALL, self.graphics_quality, steps, false);
+                self.set_graphics_quality(step_choice(&GraphicsQuality::ALL, self.graphics_quality, steps, false));
+            }
+            OptionsRow::RenderScale => self.render_scale = crate::render_scale::step(self.render_scale, steps, false),
+            OptionsRow::Shadows | OptionsRow::WeatherEffects | OptionsRow::SmokeAndFx => {
+                self.step_detail(row, steps, false);
             }
             OptionsRow::FpsCap => self.fps_cap = step_choice(&FpsCap::ALL, self.fps_cap, steps, false),
             OptionsRow::MouseScrollSpeed => self.mouse_scroll_speed += 0.1 * s,
@@ -1889,6 +1990,10 @@ impl GameOptions {
             OptionsRow::MinimapSize => self.minimap_size.label().to_string(),
             OptionsRow::MinimapIconSize => percent(self.minimap_icon_size),
             OptionsRow::GraphicsQuality => self.graphics_quality.label().to_string(),
+            OptionsRow::RenderScale => percent(self.render_scale),
+            OptionsRow::Shadows => self.shadows().label().to_string(),
+            OptionsRow::WeatherEffects => self.weather().label().to_string(),
+            OptionsRow::SmokeAndFx => self.effects().label().to_string(),
             OptionsRow::FpsCap => self.fps_cap.label().to_string(),
             OptionsRow::MouseScrollSpeed => format!("{:.1}x", self.mouse_scroll_speed),
             OptionsRow::KeyScrollSpeed => format!("{:.1}x", self.key_scroll_speed),
@@ -3099,6 +3204,12 @@ impl LobbyState {
     /// stands there is the match before it.
     pub(crate) fn hides_the_battlefield(&self) -> bool {
         self.open || self.loading_held.is_some()
+    }
+
+    /// A menu is open and there is no match to go back to from it: nothing of the battlefield is
+    /// needed until the next one is read.
+    pub(crate) fn leaves_no_match(&self) -> bool {
+        self.open && !self.match_behind && matches!(self.net, NetMode::Offline)
     }
 
     /// The name of the map at `path`; the path itself for one the catalog lacks.
@@ -7463,6 +7574,16 @@ fn select_map(state: &mut LobbyState, path: String, max_players: usize, display_
     }
     reveal_selected(state);
     state.status_text = format!("Map set to {display_name}.");
+}
+
+/// Starts a skirmish against the computer on the first map whose path holds `name`; `false` when
+/// there is none.
+pub(crate) fn play_map(state: &mut LobbyState, name: &str) -> bool {
+    let Some(map) = state.catalog.iter().find(|map| map.scenario_path.contains(name)).cloned() else { return false };
+    select_map(state, map.scenario_path, map.max_players as usize, &map.display_name);
+    let lobby = state.lobby.clone();
+    arm_launch(state, lobby, Vec::new(), false, None);
+    true
 }
 
 enum SlotEdit {
@@ -15683,7 +15804,11 @@ mod m25_options_tests {
             hud_scale: HudScale::P150,
             minimap_size: MinimapSize::Compact,
             minimap_icon_size: 1.4,
-            graphics_quality: GraphicsQuality::Low,
+            graphics_quality: GraphicsQuality::UltraLow,
+            shadow_level: Some(DetailLevel::Low),
+            weather_level: Some(DetailLevel::High),
+            effects_level: Some(DetailLevel::Medium),
+            render_scale: 0.7,
             fps_cap: FpsCap::Fps60,
             mouse_scroll_speed: 1.7,
             key_scroll_speed: 0.6,
@@ -15763,6 +15888,8 @@ mod m25_options_tests {
             assert_eq!((read.minimap_icon_size, read.master_volume), (want, 0.25), "{saved}");
         }
         assert_eq!((partial.graphics_quality, partial.fps_cap), (GraphicsQuality::High, FpsCap::Unlimited));
+        assert_eq!((partial.shadow_level, partial.weather_level, partial.effects_level), (None, None, None));
+        assert_eq!(partial.render_scale, 1.0);
         assert!(partial.xp_kickers);
         assert!(partial.class_attack_stances.is_empty());
         assert!(partial.face_battlefield_camera, "older files face the battlefield");
@@ -15779,6 +15906,91 @@ mod m25_options_tests {
         assert_eq!((wild.music_volume, wild.voice_volume, wild.sfx_volume), (1.0, 1.0, 0.0));
         assert_eq!((wild.brightness_gamma, wild.color_contrast, wild.color_saturation), (0.8, 1.2, 0.7));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Ultra Low is new, and a build before it drops a whole file over a name it does not know:
+    /// it must find its own lowest preset there. Files of those builds, and odd ones, must still
+    /// be read here.
+    #[test]
+    fn older_builds_read_ultra_low_as_low_and_their_files_are_read_here() {
+        /// What v0.98 takes the quality for.
+        #[derive(Debug, PartialEq, Deserialize)]
+        enum Old {
+            Low,
+            Medium,
+            High,
+        }
+        #[derive(Deserialize)]
+        struct OldFile {
+            graphics_quality: Old,
+            master_volume: f32,
+        }
+        let path = temp_options("ultra_low");
+        for (quality, old) in GraphicsQuality::ALL.into_iter().zip([Old::Low, Old::Low, Old::Medium, Old::High]) {
+            let mut mine = GameOptions { master_volume: 0.25, ..Default::default() };
+            mine.set_graphics_quality(quality);
+            mine.save_to(&path).unwrap();
+            let theirs: OldFile = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!((theirs.graphics_quality, theirs.master_volume), (old, 0.25), "{quality:?}");
+            assert_eq!(GameOptions::load_from(&path), mine, "{quality:?}");
+        }
+        for (file, want) in [
+            (r#""graphics_quality": "Low""#, GraphicsQuality::Low),
+            (r#""graphics_quality": "Medium""#, GraphicsQuality::Medium),
+            (r#""graphics_quality": "Medium", "ultra_low": true"#, GraphicsQuality::Medium),
+            (r#""graphics_quality": "Low", "ultra_low": "yes""#, GraphicsQuality::Low),
+            (r#""graphics_quality": "Extreme""#, GraphicsQuality::High),
+            (r#""graphics_quality": 7"#, GraphicsQuality::High),
+            (r#""ultra_low": true"#, GraphicsQuality::High),
+        ] {
+            std::fs::write(&path, format!(r#"{{{file}, "master_volume": 0.25}}"#)).unwrap();
+            let read = GameOptions::load_from(&path);
+            assert_eq!((read.graphics_quality, read.master_volume), (want, 0.25), "{file}");
+        }
+        for (file, scale, shadows, effects) in [
+            (r#""render_scale": 0.6, "shadow_level": "Off""#, 0.6, Some(DetailLevel::Off), None),
+            (r#""render_scale": 0.68, "shadow_level": "Huge""#, 0.7, None, None),
+            (r#""render_scale": "half", "effects_level": "Off""#, 1.0, None, Some(DetailLevel::Low)),
+            (r#""render_scale": -3, "effects_level": 2"#, 0.5, None, None),
+        ] {
+            std::fs::write(&path, format!(r#"{{{file}, "master_volume": 0.25}}"#)).unwrap();
+            let read = GameOptions::load_from(&path);
+            assert_eq!((read.render_scale, read.shadow_level, read.effects_level), (scale, shadows, effects), "{file}");
+            assert_eq!(read.master_volume, 0.25, "{file}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The preset sets shadows, weather and smoke until the player does, and choosing a preset
+    /// takes them back. There and back again is no change at all.
+    #[test]
+    fn shadows_weather_and_smoke_follow_the_preset_until_set_by_hand() {
+        let shown = |o: &GameOptions| {
+            [OptionsRow::Shadows, OptionsRow::WeatherEffects, OptionsRow::SmokeAndFx].map(|row| o.value_text(row))
+        };
+        let mut o = GameOptions::default();
+        assert_eq!(shown(&o), ["High"; 3]);
+        for (steps, want) in [(-1, ["Medium"; 3]), (-1, ["Off", "Low", "Low"]), (-1, ["Off", "Off", "Low"])] {
+            o.nudge(OptionsRow::GraphicsQuality, steps);
+            assert_eq!(shown(&o), want, "{:?}", o.graphics_quality);
+        }
+        let ultra = o.clone();
+        o.nudge(OptionsRow::Shadows, 1);
+        o.nudge(OptionsRow::WeatherEffects, 3);
+        o.nudge(OptionsRow::SmokeAndFx, 1);
+        assert_eq!(shown(&o), ["Low", "High", "Medium"]);
+        assert_eq!(o.effects_quality(), GraphicsQuality::Medium);
+        assert_eq!(o.graphics_quality, GraphicsQuality::UltraLow, "the preset is still the preset");
+        o.nudge(OptionsRow::Shadows, -1);
+        o.nudge(OptionsRow::WeatherEffects, -3);
+        o.nudge(OptionsRow::SmokeAndFx, -5);
+        assert_eq!(o, ultra);
+        assert_eq!(o.effects_quality(), GraphicsQuality::UltraLow);
+        o.nudge(OptionsRow::Shadows, 2);
+        o.nudge(OptionsRow::RenderScale, -2);
+        o.nudge(OptionsRow::GraphicsQuality, 3);
+        assert_eq!(o, GameOptions { render_scale: 0.75, ..Default::default() }, "the scale belongs to the screen");
+        assert_eq!(o.value_text(OptionsRow::RenderScale), "75%");
     }
 
     #[test]

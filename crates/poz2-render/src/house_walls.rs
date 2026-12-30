@@ -20,6 +20,7 @@ use poz2_art::{RgmDecalSheet, RgmModel, RgtTexture};
 
 use crate::engine_helpers::add_shader;
 use crate::props::{self, MipMode};
+use crate::texture_pack::Sheet;
 use crate::texture_upload::{TextureStore, make_each};
 
 const HOUSE_WALL_SHADER: Handle<Shader> = crate::handle_from_u128(0x850A_11D0_0525_4C3E_9B7F_61D2_A4E8_330C);
@@ -119,11 +120,16 @@ pub(crate) fn upload_sheets(
     // Two sheets are up to 2048 × 4096 texels each: decode and filter them side by side.
     let shared: &HashMap<String, RgtTexture> = textures;
     let mut out = HashMap::new();
+    let finish = images.finish();
     make_each(
         wanted.iter().collect(),
         |(sheet, [dif, alp], nrm)| {
             let normals = nrm.as_ref().map(|n| sheet_normals(&shared[n]));
-            Some((sheet, sheet_image(&shared[dif], &shared[alp])?, normals.unwrap_or_else(flat_normals)))
+            Some((
+                sheet,
+                finish.finish(sheet_image(&shared[dif], &shared[alp])?, Sheet::Alpha(None)),
+                finish.finish(normals.unwrap_or_else(flat_normals), Sheet::Pair),
+            ))
         },
         |(sheet, colour, normals)| {
             out.insert((*sheet).clone(), SheetImages { sheet: images.put(colour), normals: images.put(normals) });
@@ -395,7 +401,11 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             ..default()
         });
         world.spawn((Mesh3d(card), MeshMaterial3d(red), Transform::from_xyz(0.0, 0.0, -1.0)));
-        crate::ambient_occlusion::set_ambient_occlusion(&mut world.commands().entity(camera), true);
+        crate::ambient_occlusion::set_ambient_occlusion(
+            &mut world.commands().entity(camera),
+            true,
+            crate::graphics_presets::Smoothing::Samples,
+        );
         world.flush();
         let picture = stage.shoot();
         let (window, paint) = (picture.at(8, 8), picture.at(3 * 16 + 8, 8));
@@ -561,7 +571,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             &mut Assets::default(),
             &mut walls,
             &mut images,
-            false,
+            crate::props::PropLook::full(false),
         );
         queue.apply(&mut world);
         let mut parts: HashMap<u32, usize> = HashMap::new();

@@ -15,9 +15,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::camera::visibility::NoFrustumCulling;
 
-use crate::battle_fx::quality_of;
 use crate::debris_fx::chance;
-use crate::graphics_presets::GraphicsQuality;
+use crate::graphics_presets::DetailLevel;
 use crate::sky_ibl::{MapWeather, SoldierFillLight, WeatherHints, WeatherKind};
 use crate::{
     GameOptions, MapAtmosphere, RETAIL_HAZE_MIN_RAMP_M, RetailAtmosphere, RetailHaze, RtsCamera, WeatherParticle,
@@ -137,31 +136,37 @@ fn set_the_mood(
 // Flakes and drops
 // ---------------------------------------------------------------------------------------
 
+/// How much of the weather the options show.
+fn level_of(options: Option<&GameOptions>) -> DetailLevel {
+    options.map_or(DetailLevel::High, GameOptions::weather)
+}
+
 /// Of the `full` flakes or drops a map has, how many are drawn.
-pub(crate) fn drawn_particles(full: usize, quality: GraphicsQuality) -> usize {
-    match quality {
-        GraphicsQuality::Low => full / 4,
-        GraphicsQuality::Medium => full * 7 / 10,
-        GraphicsQuality::High => full,
+pub(crate) fn drawn_particles(full: usize, level: DetailLevel) -> usize {
+    match level {
+        DetailLevel::Off => 0,
+        DetailLevel::Low => full / 4,
+        DetailLevel::Medium => full * 7 / 10,
+        DetailLevel::High => full,
     }
 }
 
-/// Thin the cloud round the camera to what the graphics quality draws; when that goes up,
+/// Thin the cloud round the camera to what the options draw; when that goes up,
 /// have the whole cloud made again.
 fn thin_weather_particles(
     mut commands: Commands,
     options: Option<Res<GameOptions>>,
     mut pool: ResMut<WeatherPoolState>,
-    mut drawn: Local<Option<GraphicsQuality>>,
+    mut drawn: Local<Option<DetailLevel>>,
     particles: Query<Entity, With<WeatherParticle>>,
 ) {
-    let quality = quality_of(options.as_deref());
-    let before = drawn.replace(quality);
-    if before.is_some_and(|b| drawn_particles(100, b) < drawn_particles(100, quality)) {
+    let level = level_of(options.as_deref());
+    let before = drawn.replace(level);
+    if before.is_some_and(|b| drawn_particles(100, b) < drawn_particles(100, level)) {
         pool.kind = None;
         return;
     }
-    for flake in particles.iter().skip(drawn_particles(pool.count, quality)) {
+    for flake in particles.iter().skip(drawn_particles(pool.count, level)) {
         commands.entity(flake).despawn();
     }
 }
@@ -182,11 +187,11 @@ const RAIN_SHEET_PX: usize = 512;
 const SHEET_TILE_M: f32 = 5.0;
 
 /// Sheets hung in front of the camera.
-pub(crate) fn sheet_count(quality: GraphicsQuality) -> usize {
-    match quality {
-        GraphicsQuality::Low => 0,
-        GraphicsQuality::Medium => 1,
-        GraphicsQuality::High => 3,
+pub(crate) fn sheet_count(level: DetailLevel) -> usize {
+    match level {
+        DetailLevel::Off | DetailLevel::Low => 0,
+        DetailLevel::Medium => 1,
+        DetailLevel::High => 3,
     }
 }
 
@@ -298,7 +303,7 @@ fn fly_weather_sheets(
     let hints = weather.as_ref().map_or(&calm, |w| &w.0);
     let kind = weather_particle_kind(hints);
     let alpha = sheet_alpha(hints);
-    let count = if alpha > 0.0 { sheet_count(quality_of(options.as_deref())) } else { 0 };
+    let count = if alpha > 0.0 { sheet_count(level_of(options.as_deref())) } else { 0 };
     let rain = kind == WeatherKind::LightRain;
     if state.hung != Some((kind, count)) {
         state.hung = Some((kind, count));
@@ -374,6 +379,7 @@ fn fly_weather_sheets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphics_presets::GraphicsQuality;
 
     fn weather(kind: WeatherKind, intensity: f32) -> WeatherHints {
         WeatherHints { kind, intensity, ..default() }
@@ -448,9 +454,13 @@ mod tests {
 
     #[test]
     fn low_graphics_thin_the_flakes_and_hang_no_sheets() {
-        use GraphicsQuality as Q;
-        assert_eq!([Q::Low, Q::Medium, Q::High].map(|q| drawn_particles(180, q)), [45, 126, 180]);
-        assert_eq!([Q::Low, Q::Medium, Q::High].map(sheet_count), [0, 1, 3]);
+        assert_eq!(DetailLevel::ALL.map(|l| drawn_particles(180, l)), [0, 45, 126, 180]);
+        assert_eq!(DetailLevel::ALL.map(sheet_count), [0, 0, 1, 3]);
+        let of = |options: GameOptions| level_of(Some(&options));
+        assert_eq!(GraphicsQuality::ALL.map(|graphics_quality| of(GameOptions { graphics_quality, ..default() })), DetailLevel::ALL);
+        // Set by hand, it is what it was set to under any preset.
+        let snow = GameOptions { graphics_quality: GraphicsQuality::UltraLow, weather_level: Some(DetailLevel::High), ..default() };
+        assert_eq!(of(snow), DetailLevel::High);
         assert_eq!(sheet_alpha(&WeatherHints::default()), 0.0);
         let snow = sheet_alpha(&weather(WeatherKind::Snowfall, 1.0));
         let blown = sheet_alpha(&WeatherHints { ground_snow: 0.3, ..default() });

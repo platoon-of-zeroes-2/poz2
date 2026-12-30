@@ -10,15 +10,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
-use bevy::image::ImageSampler;
+use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_asset::{RenderAssets, prepare_assets};
-use bevy::render::render_resource::{PollType, TextureViewDescriptor};
+use bevy::render::render_resource::{PollType, TextureFormat, TextureViewDescriptor};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::engine_helpers::pixels;
+use crate::texture_pack::{Finish, takes_blocks};
 
 /// Most that waits in staging memory before it is copied over and freed.
 pub(crate) const FLUSH_BYTES: usize = 64 << 20;
@@ -29,6 +30,11 @@ const MADE_AHEAD: usize = 4;
 /// Where a loader puts a finished texture.
 pub(crate) trait TextureStore {
     fn put(&mut self, image: Image) -> Handle<Image>;
+
+    /// What is to be done to a picture first.
+    fn finish(&self) -> Finish {
+        Finish::default()
+    }
 }
 
 impl TextureStore for Assets<Image> {
@@ -52,6 +58,13 @@ impl TextureStore for Mut<'_, Assets<Image>> {
 /// Textures that are on the card and that the renderer does not know of yet.
 #[derive(Resource, Clone, Default)]
 pub(crate) struct ReadyTextures(Arc<Mutex<Vec<(AssetId<Image>, GpuImage)>>>);
+
+impl ReadyTextures {
+    /// Gives the renderer `images`, new ones or in place of others.
+    pub fn push(&self, images: impl IntoIterator<Item = (AssetId<Image>, GpuImage)>) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(images);
+    }
+}
 
 pub(crate) struct TextureUploadPlugin;
 
@@ -83,12 +96,25 @@ pub(crate) struct TextureUpload<'w> {
 impl TextureUpload<'_> {
     /// Fills the card, and `images` with whatever the card alone cannot hold. Everything goes
     /// to `images` where there is no card (tests).
-    pub fn to_card<'a>(&'a self, images: &'a mut Assets<Image>) -> DirectTextures<'a> {
+    /// `kind` is what [`crate::card_ledger`] books them under.
+    pub fn to_card<'a>(&'a self, images: &'a mut Assets<Image>, kind: &'static str) -> DirectTextures<'a> {
         let card = match (&self.device, &self.queue, &self.ready) {
             (Some(device), Some(queue), Some(ready)) => Some(Card { device, queue, ready }),
             _ => None,
         };
-        DirectTextures { images, card, waiting: 0 }
+        DirectTextures { images, card, kind, waiting: 0 }
+    }
+}
+
+impl TextureUpload<'_> {
+    /// The card itself, for who fills it on his own.
+    pub fn card(&self) -> Option<(RenderDevice, RenderQueue, ReadyTextures)> {
+        Some((self.device.as_deref()?.clone(), self.queue.as_deref()?.clone(), self.ready.as_deref()?.clone()))
+    }
+
+    /// What is to be done to a picture that will be put on the card.
+    pub fn finish(&self, max_px: Option<u32>) -> Finish {
+        Finish { blocks: self.device.as_deref().is_some_and(takes_blocks), max_px }
     }
 }
 
@@ -102,8 +128,25 @@ struct Card<'a> {
 pub(crate) struct DirectTextures<'a> {
     images: &'a mut Assets<Image>,
     card: Option<Card<'a>>,
+    kind: &'static str,
     /// Bytes in staging memory.
     waiting: usize,
+}
+
+/// What a texture of `kind` is booked under: colours, normals and the rest apart for the kinds that
+/// have all three.
+fn booked_as(kind: &'static str, format: TextureFormat) -> &'static str {
+    use TextureFormat as F;
+    let part = match format {
+        F::Rgba8UnormSrgb | F::Bc1RgbaUnormSrgb | F::Bc3RgbaUnormSrgb => 0,
+        F::Rg8Unorm | F::Bc5RgUnorm => 1,
+        _ => 2,
+    };
+    match kind {
+        "units" => ["unit colours", "unit normals", "unit occlusion, roughness, metal"][part],
+        "props" => ["prop colours", "prop normals", "prop occlusion, roughness, metal"][part],
+        _ => kind,
+    }
 }
 
 /// Whether nothing but the renderer ever looks at `image`.
@@ -113,28 +156,41 @@ pub(crate) fn is_for_the_card_alone(image: &Image) -> bool {
         && matches!(image.sampler, ImageSampler::Descriptor(_))
 }
 
+/// `image` as the renderer keeps it, made as `GpuImage::prepare_asset` makes it.
+pub(crate) fn on_card(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    image: &Image,
+    sampler: &ImageSamplerDescriptor,
+) -> GpuImage {
+    let texture = device.create_texture_with_data(queue, &image.texture_descriptor, image.data_order, pixels(image));
+    let view = image.texture_view_descriptor.as_ref();
+    GpuImage {
+        texture_view: texture.create_view(view.unwrap_or(&TextureViewDescriptor::default())),
+        sampler: device.create_sampler(&sampler.as_wgpu()),
+        texture_descriptor: image.texture_descriptor.clone(),
+        texture_view_descriptor: image.texture_view_descriptor.clone(),
+        had_data: true,
+        texture,
+    }
+}
+
 impl TextureStore for DirectTextures<'_> {
-    fn put(&mut self, image: Image) -> Handle<Image> {
+    fn finish(&self) -> Finish {
+        Finish { blocks: self.card.as_ref().is_some_and(|card| takes_blocks(card.device)), max_px: None }
+    }
+
+    fn put(&mut self, mut image: Image) -> Handle<Image> {
+        image.texture_descriptor.label.get_or_insert(booked_as(self.kind, image.texture_descriptor.format));
         let (Some(card), true, ImageSampler::Descriptor(sampler)) =
             (&self.card, is_for_the_card_alone(&image), &image.sampler)
         else {
             return self.images.add(image);
         };
-        // As `GpuImage::prepare_asset` does it.
-        let texture =
-            card.device.create_texture_with_data(card.queue, &image.texture_descriptor, image.data_order, pixels(&image));
-        let view = image.texture_view_descriptor.as_ref();
-        let made = GpuImage {
-            texture_view: texture.create_view(view.unwrap_or(&TextureViewDescriptor::default())),
-            sampler: card.device.create_sampler(&sampler.as_wgpu()),
-            texture_descriptor: image.texture_descriptor.clone(),
-            texture_view_descriptor: image.texture_view_descriptor.clone(),
-            had_data: true,
-            texture,
-        };
+        let made = on_card(card.device, card.queue, &image, sampler);
         // Bevy tells the renderer when the last of these handles is dropped, as with any other.
         let handle = self.images.reserve_handle();
-        card.ready.0.lock().unwrap_or_else(PoisonError::into_inner).push((handle.id(), made));
+        card.ready.push([(handle.id(), made)]);
         self.waiting += pixels(&image).len();
         drop(image);
         if self.waiting >= FLUSH_BYTES {
@@ -202,8 +258,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use bevy::ecs::system::SystemState;
-    use bevy::image::ImageSamplerDescriptor;
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    use bevy::render::render_resource::{Extent3d, TextureDimension};
 
     use super::*;
     use crate::test_pictures::Stage;
@@ -226,7 +281,7 @@ mod tests {
     fn put(world: &mut World, image: Image) -> Handle<Image> {
         let mut state = SystemState::<(ResMut<Assets<Image>>, TextureUpload)>::new(world);
         let (mut images, upload) = state.get_mut(world).unwrap();
-        upload.to_card(&mut images).put(image)
+        upload.to_card(&mut images, "test").put(image)
     }
 
     #[test]

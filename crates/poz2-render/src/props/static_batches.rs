@@ -100,6 +100,10 @@ pub(super) fn join_placed(world: &mut World, parts: &[PlacedPart]) {
         return;
     };
     let report = join_still(world, parts, &changing);
+    // Nobody reads their corners after that.
+    let mut drawn = world.query_filtered::<&Mesh3d, Or<(With<PropBatch>, With<super::MapPropVisual>)>>();
+    let drawn: Vec<AssetId<Mesh>> = drawn.iter(world).map(|mesh| mesh.0.id()).collect();
+    crate::mesh_pack::make_all_small(&mut world.resource_mut::<Assets<Mesh>>(), drawn);
     println!(
         "Map props joined: {} parts into {} meshes of {} vertices; entities {} -> {}, draw batches {} -> {}, shadow casters {} -> {}.",
         report.joined,
@@ -570,7 +574,7 @@ mod tests {
                 &mut materials,
                 &mut Assets::default(),
                 &mut Assets::<Image>::default(),
-                false,
+                props::PropLook::full(false),
             );
             world.insert_resource(meshes);
             world.insert_resource(materials);

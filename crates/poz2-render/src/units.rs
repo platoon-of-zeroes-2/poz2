@@ -11,6 +11,7 @@ use poz2_art::{BlueprintArtIndex, MeshPartKind, RgmBone, RgmModel, RgmSubmesh, R
 use poz2_sim::{AttendantKind, BuildingKind, Faction, FieldDefenseKind, SquadRole, TeamId};
 use poz2_vfs::Vfs;
 
+use crate::texture_pack::{Finish, Sheet};
 use crate::texture_upload::{TextureStore, make_each};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -3319,6 +3320,9 @@ pub struct PreloadedUnitArt {
     /// without its Quad .50 mount. Shares the full model's textures.
     pub stock_models: HashMap<UnitArtKind, RgmModel>,
     pub textures: HashMap<String, RgtTexture>,
+    /// What there is to know of a texture whose texels are read later ([`Self::load_models`]);
+    /// it is not in `textures`.
+    pub(crate) sheets: HashMap<String, SheetFacts>,
     /// Retail `.rgo` mesh sets of each ground vehicle hull: which strips each vet,
     /// upgrade or pintle state shows (Milestone 37).
     pub mesh_sets: HashMap<UnitArtKind, Vec<poz2_art::RgoMeshSet>>,
@@ -3335,9 +3339,50 @@ pub struct PreloadedUnitArt {
     hulls: HashMap<UnitArtKind, String>,
 }
 
+/// What the materials of a unit have to know of a texture before anybody sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SheetFacts {
+    /// Whether its alpha cuts holes.
+    cutout: bool,
+    /// [`paint_luminance`], of the sheets that are a coat of paint.
+    paint: Option<f32>,
+}
+
+/// Whether the alpha of a unit's diffuse map cuts holes. Retail `_dif` maps are BC1; punch-through
+/// alpha marks real cutouts (straps, grilles, netting). Other formats keep alpha for shader
+/// masks, not coverage.
+fn sheet_is_cutout(rgt: &RgtTexture) -> bool {
+    rgt.format == poz2_art::RgtPixelFormat::Bc1 && crate::props::texture_has_cutout_alpha(rgt)
+}
+
 impl PreloadedUnitArt {
+    #[cfg(test)]
     pub fn load(vfs: &Vfs) -> Self {
         Self::load_targets(vfs, Self::retail_targets())
+    }
+
+    /// Every unit kind, with the facts of its textures only: `unit_sheets` reads a texture when
+    /// something that wears it is on the field.
+    pub(crate) fn load_models(vfs: &Vfs) -> Self {
+        let (mut art, wanted) = Self::read_models(vfs, Self::retail_targets());
+        let hulls: std::collections::HashSet<String> = art
+            .hulls
+            .iter()
+            .filter_map(|(kind, name)| art.models.get(kind)?.materials.get(name)?.diffuse_tex.as_deref())
+            .filter_map(|tex| BlueprintArtIndex::resolve_rgt_path(vfs, tex))
+            .collect();
+        make_each(
+            wanted,
+            |path| {
+                let rgt = RgtTexture::parse(&vfs.read(&path).ok()?).ok().filter(crate::props::texture_is_gpu_safe)?;
+                let paint = hulls.contains(&path).then(|| paint_luminance(&rgt.decode_rgba8()));
+                Some((path, SheetFacts { cutout: sheet_is_cutout(&rgt), paint }))
+            },
+            |(path, facts)| {
+                art.sheets.insert(path, facts);
+            },
+        );
+        art
     }
 
     /// Every unit kind's retail `.rgm`, in load order.
@@ -4026,10 +4071,23 @@ impl PreloadedUnitArt {
         vfs: &Vfs,
         targets: impl IntoIterator<Item = (UnitArtKind, &'a str)>,
     ) -> Self {
+        let (mut art, wanted) = Self::read_models(vfs, targets);
+        let read = |path: String| Some((RgtTexture::parse(&vfs.read(&path).ok()?).ok()?, path));
+        make_each(wanted, read, |(tex, path)| {
+            art.textures.insert(path, tex);
+        });
+        art
+    }
+
+    /// All but the textures, and the paths of those.
+    fn read_models<'a>(
+        vfs: &Vfs,
+        targets: impl IntoIterator<Item = (UnitArtKind, &'a str)>,
+    ) -> (Self, Vec<String>) {
         let mut models = HashMap::new();
         let mut stock_models = HashMap::new();
         let mut folded = HashMap::new();
-        let mut textures = HashMap::new();
+        let mut wanted = std::collections::BTreeSet::new();
         let mut mesh_sets = HashMap::new();
         let mut looks = HashMap::new();
         let mut drills = HashMap::new();
@@ -4133,20 +4191,8 @@ impl PreloadedUnitArt {
                 && let Some(lib) = basehead.as_deref() {
                     attach_basehead(kind, &mut model, lib);
                 }
-            for mat in model.materials.values() {
-                for tex_ref in material_texture_refs(mat) {
-                    let Some(rgt_path) = BlueprintArtIndex::resolve_rgt_path(vfs, &tex_ref) else {
-                        continue;
-                    };
-                    if textures.contains_key(&rgt_path) {
-                        continue;
-                    }
-                    if let Ok(rgt_bytes) = vfs.read(&rgt_path)
-                        && let Ok(tex) = RgtTexture::parse(&rgt_bytes) {
-                            textures.insert(rgt_path, tex);
-                        }
-                }
-            }
+            let refs = model.materials.values().flat_map(material_texture_refs);
+            wanted.extend(refs.filter_map(|tex_ref| BlueprintArtIndex::resolve_rgt_path(vfs, &tex_ref)));
             if let Some(hull) = painted_hull(vfs, kind, path, &model) {
                 hulls.insert(kind, hull);
             }
@@ -4158,17 +4204,19 @@ impl PreloadedUnitArt {
             .flatten()
             .unwrap_or_default();
 
-        Self {
+        let art = Self {
             models,
             stock_models,
-            textures,
+            textures: HashMap::new(),
+            sheets: HashMap::new(),
             mesh_sets,
             looks,
             drills,
             folded,
             folded_tripods,
             hulls,
-        }
+        };
+        (art, wanted.into_iter().collect())
     }
 }
 
@@ -4630,6 +4678,8 @@ pub struct UnitRenderLibrary {
     coming: std::collections::HashSet<UnitArtKind>,
     /// Whether the vehicles wear their coats now.
     winter: bool,
+    /// How often coats were let go of. Who keeps copies of materials drops them with that.
+    pub(crate) hung_up: u32,
 }
 
 /// Whether the map that is loaded has its vehicles in winter paint.
@@ -4659,20 +4709,23 @@ pub(crate) struct NewCoat {
     images: Vec<Image>,
 }
 
-/// Images kept until there is somewhere to put them.
-#[derive(Default)]
-struct Bolt(Vec<Image>);
+/// Images kept until there is somewhere to put them, done as they are wanted there.
+struct Bolt(Vec<Image>, Finish);
 
 impl TextureStore for Bolt {
     fn put(&mut self, image: Image) -> Handle<Image> {
         self.0.push(image);
         crate::handle_from_u128(self.0.len() as u128 - 1)
     }
+
+    fn finish(&self) -> Finish {
+        self.1
+    }
 }
 
 /// Reads and decodes the winter textures the archives have beside those of `src`: some ten
 /// megabytes, too much for one frame of a match.
-pub(crate) fn sew_coat(vfs: &Vfs, kind: UnitArtKind, src: &[CoatSource], max_px: Option<u32>) -> NewCoat {
+pub(crate) fn sew_coat(vfs: &Vfs, kind: UnitArtKind, src: &[CoatSource], finish: Finish) -> NewCoat {
     let materials = src.iter().enumerate().map(|(i, (_, _, m))| (i.to_string(), m.clone())).collect();
     let mut model = RgmModel { materials, submeshes: vec![], bones: vec![], markers: vec![] };
     crate::map_skins::wear(vfs, &mut model, &[WINTER_SKIN.to_string()]);
@@ -4687,15 +4740,15 @@ pub(crate) fn sew_coat(vfs: &Vfs, kind: UnitArtKind, src: &[CoatSource], max_px:
         }
     }
     art.models.insert(kind, model);
-    let mut bolt = crate::graphics_presets::CappedTextures { inner: Bolt::default(), max_px };
+    let mut bolt = Bolt(Vec::new(), finish);
     let gpu = UnitGpuTextures::upload(&mut art, &mut bolt);
     let sets = art.models[&kind].materials.iter().map(|(i, m)| (i.parse().expect("its place in `src`"), gpu.material_set(m)));
-    NewCoat { sets: sets.filter(|(_, set)| set.diffuse.is_some()).collect(), images: bolt.inner.0 }
+    NewCoat { sets: sets.filter(|(_, set)| set.diffuse.is_some()).collect(), images: bolt.0 }
 }
 
 /// The winter coats of the vehicles: their own retail winter textures, on winter maps. A coat is
 /// new materials over the plain ones, so that what is cached by material (burnt, camouflaged,
-/// cloaked) cannot mix the two up, and it is kept for the next winter map once it is made.
+/// cloaked) cannot mix the two up, and it leaves the graphics card with the match.
 impl UnitRenderLibrary {
     /// Whether `kind` is a ground vehicle nobody has looked for a winter coat for yet.
     pub(crate) fn wants_coat(&self, kind: UnitArtKind) -> bool {
@@ -4750,12 +4803,26 @@ impl UnitRenderLibrary {
         self.repaint(kind);
     }
 
-    /// A new map: every vehicle in its winter paint, or back in its plain one.
+    /// A new map: every vehicle is back in its plain paint until its coat for this one is made.
     pub(crate) fn change_season(&mut self, winter: bool) {
+        self.hang_up_the_coats();
         self.winter = winter;
+    }
+
+    pub(crate) fn has_coats(&self) -> bool {
+        !self.coats.is_empty()
+    }
+
+    /// Takes every coat off and lets go of it: the next match has other vehicles, or none.
+    pub(crate) fn hang_up_the_coats(&mut self) {
+        self.winter = false;
         self.coming.clear();
         for kind in self.coats.keys().copied().collect::<Vec<_>>() {
             self.repaint(kind);
+        }
+        self.hung_up += u32::from(self.has_coats());
+        for (_, coat) in self.coats.drain().flat_map(|(_, pairs)| pairs) {
+            self.wreck_skins.remove(&coat.id());
         }
     }
 
@@ -4778,6 +4845,29 @@ impl UnitRenderLibrary {
         inv_bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
     ) -> Self {
         let gpu = UnitGpuTextures::upload(preloaded, images);
+        Self::with_textures(preloaded, &gpu, meshes, materials, inv_bindposes)
+    }
+
+    /// The same with textures that are read when they are first worn: what they are made from,
+    /// and which of them each kind wears.
+    pub(crate) fn upload_bare(
+        preloaded: &mut PreloadedUnitArt,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+        inv_bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+    ) -> (Self, Vec<LateSheet>, HashMap<UnitArtKind, Vec<usize>>) {
+        let (gpu, late, worn_by) = UnitGpuTextures::reserve(preloaded, images);
+        (Self::with_textures(preloaded, &gpu, meshes, materials, inv_bindposes), late, worn_by)
+    }
+
+    fn with_textures(
+        preloaded: &mut PreloadedUnitArt,
+        gpu: &UnitGpuTextures,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        inv_bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+    ) -> Self {
 
         let mut parts = HashMap::new();
         let mut part_roles = HashMap::new();
@@ -5042,7 +5132,7 @@ impl UnitRenderLibrary {
                     if wants_tangents {
                         add_tangents(&mut mesh);
                     }
-                    let mesh_h = meshes.add(mesh);
+                    let mesh_h = meshes.add(crate::on_first_use::mesh(mesh));
                     let ib_h = inv_bindposes.add(SkinnedMeshInverseBindposes::from(mats));
                     uploaded_rifles.push(RiflePartData {
                         mesh: mesh_h,
@@ -5091,13 +5181,13 @@ impl UnitRenderLibrary {
                     add_tangents(&mut mesh);
                 }
 
-                let mesh_h = meshes.add(mesh);
+                let mesh_h = meshes.add(crate::on_first_use::mesh(mesh));
                 if let Some(skirt) = skirt {
                     let mut mesh = crate::seated::skirt_mesh(skirt);
                     if wants_tangents {
                         add_tangents(&mut mesh);
                     }
-                    skirts.insert(mesh_h.id(), meshes.add(mesh));
+                    skirts.insert(mesh_h.id(), meshes.add(crate::on_first_use::mesh(mesh)));
                 }
                 if let Some(looks) = drawn_in.get(i) {
                     look_parts.parts.push(((mesh_h.clone(), mat_h.clone()), *looks));
@@ -5177,6 +5267,7 @@ impl UnitRenderLibrary {
             coats: HashMap::new(),
             coming: Default::default(),
             winter: false,
+            hung_up: 0,
         }
     }
 }
@@ -5249,11 +5340,12 @@ pub(crate) struct UnitMaterialImages {
 struct UnitGpuTextures {
     alias: HashMap<String, String>,
     /// With its cutout flag and how bright its paint is.
-    color: HashMap<String, (Handle<Image>, bool, f32)>,
+    color: HashMap<String, (Handle<Image>, bool, Option<f32>)>,
     normal: HashMap<String, Handle<Image>>,
     orm: HashMap<(String, Option<String>, Option<String>), Handle<Image>>,
 }
 
+#[derive(Debug, Clone)]
 enum UnitTexJob {
     /// Diffuse path and its upload cap.
     Color(String, u32),
@@ -5264,7 +5356,51 @@ enum UnitTexJob {
     },
 }
 
+/// The making of one texture of the units, or of a normal map and what is read out of it, and the
+/// images the materials wait for.
+#[derive(Debug, Clone)]
+pub(crate) struct LateSheet {
+    job: UnitTexJob,
+    pub(crate) colour: Option<AssetId<Image>>,
+    pub(crate) normal: Option<AssetId<Image>>,
+    /// One for each way the normal map is worn.
+    pub(crate) orms: Vec<AssetId<Image>>,
+}
+
+impl LateSheet {
+    pub(crate) fn images(&self) -> impl Iterator<Item = AssetId<Image>> {
+        self.colour.into_iter().chain(self.normal).chain(self.orms.iter().copied())
+    }
+
+    /// Reads the files and makes the pictures. Nothing if one of them is gone.
+    pub(crate) fn make(&self, vfs: &Vfs, finish: Finish) -> Vec<(AssetId<Image>, Image)> {
+        let read = |path: &String| Some((path.clone(), Arc::new(RgtTexture::parse(&vfs.read(path).ok()?).ok()?)));
+        let files = self.job.files().filter_map(read).collect();
+        let labelled = |mut image: Image, kind: &'static str| {
+            image.texture_descriptor.label = Some(kind);
+            image
+        };
+        match run_unit_tex_job(&self.job, &files, finish) {
+            Some(UnitTexOut::Color(_, image, ..)) => {
+                self.colour.into_iter().zip([labelled(image, "unit colours")]).collect()
+            }
+            Some(UnitTexOut::NormalOrm { image, orms, .. }) => {
+                let orms = orms.into_iter().map(|(_, orm)| labelled(orm, "unit occlusion, roughness, metal"));
+                self.normal.into_iter().zip([labelled(image, "unit normals")]).chain(self.orms.iter().copied().zip(orms)).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+}
+
 impl UnitTexJob {
+    /// The file it is there for.
+    fn path(&self) -> &String {
+        match self {
+            Self::Color(path, _) | Self::NormalOrm { normal: path, .. } => path,
+        }
+    }
+
     /// The texture files it reads.
     fn files(&self) -> impl Iterator<Item = &String> {
         let (first, others) = match self {
@@ -5277,7 +5413,7 @@ impl UnitTexJob {
 
 enum UnitTexOut {
     /// Path, image, cutout flag, brightness of the paint, bytes of dropped top mips.
-    Color(String, Image, bool, f32, usize),
+    Color(String, Image, bool, Option<f32>, usize),
     NormalOrm {
         normal: String,
         image: Image,
@@ -5331,7 +5467,7 @@ impl UnitGpuTextures {
         let (diffuse, normal, spec, gloss) = self.material_paths(m);
         let (diffuse, cutout, paint) = diffuse
             .and_then(|d| self.color.get(&d).cloned())
-            .map_or((None, false, None), |(h, c, paint)| (Some(h), c, Some(paint)));
+            .map_or((None, false, None), |(h, c, paint)| (Some(h), c, paint));
         let orm = normal.as_ref().and_then(|n| {
             self.orm
                 .get(&(n.clone(), spec.clone(), gloss.clone()))
@@ -5346,17 +5482,10 @@ impl UnitGpuTextures {
         }
     }
 
-    /// Decode every referenced texture once (in parallel), build mip chains, and add them
-    /// to `images`: sRGB diffuse (BC1 punch-through as cutout), linear unpacked normals, and
-    /// a linear ORM per `(normal, spec, gloss)` combination.
-    fn upload(preloaded: &mut PreloadedUnitArt, images: &mut dyn TextureStore) -> Self {
-        let rgts: HashMap<String, Arc<RgtTexture>> = preloaded
-            .textures
-            .drain()
-            .map(|(p, t)| (p.to_ascii_lowercase(), Arc::new(t)))
-            .collect();
+    /// Nothing yet but the names the files at `paths` go by.
+    fn named<'a>(paths: impl Iterator<Item = &'a String>) -> Self {
         let mut alias = HashMap::new();
-        let mut paths: Vec<&String> = rgts.keys().collect();
+        let mut paths: Vec<&String> = paths.collect();
         paths.sort();
         for p in paths {
             alias.insert(p.clone(), p.clone());
@@ -5367,64 +5496,99 @@ impl UnitGpuTextures {
                 alias.entry(fname.to_string()).or_insert_with(|| p.clone());
             }
         }
-        let mut lib = Self {
-            alias,
-            color: HashMap::new(),
-            normal: HashMap::new(),
-            orm: HashMap::new(),
-        };
+        Self { alias, color: HashMap::new(), normal: HashMap::new(), orm: HashMap::new() }
+    }
 
-        // A texture shared by a soldier and a vehicle keeps the larger cap.
-        let mut caps: HashMap<String, u32> = HashMap::new();
-        let mut colors: Vec<String> = Vec::new();
-        let mut normals: HashMap<String, Vec<(Option<String>, Option<String>)>> = HashMap::new();
-        let mut kinds: Vec<&UnitArtKind> = preloaded.models.keys().collect();
+    /// What there is to make for `models`, and which of it each of them wears.
+    fn jobs(&self, models: &HashMap<UnitArtKind, RgmModel>) -> (Vec<UnitTexJob>, HashMap<UnitArtKind, Vec<usize>>) {
+        let mut jobs: Vec<UnitTexJob> = Vec::new();
+        // The job of each file; one may be read as a colour and as a normal.
+        let mut at: HashMap<(bool, String), usize> = HashMap::new();
+        let mut worn_by: HashMap<UnitArtKind, Vec<usize>> = HashMap::new();
+        let mut kinds: Vec<&UnitArtKind> = models.keys().collect();
         kinds.sort_by_key(|k| format!("{k:?}"));
         for kind in kinds {
-            let model = &preloaded.models[kind];
-            let cap = unit_texture_cap(*kind);
-            for m in model.materials.values() {
-                let (diffuse, normal, spec, gloss) = lib.material_paths(m);
-                if let Some(d) = diffuse {
-                    let c = caps.entry(d.clone()).or_insert(cap);
-                    *c = (*c).max(cap);
-                    if !colors.contains(&d) {
-                        colors.push(d);
+            let its_cap = unit_texture_cap(*kind);
+            let worn = worn_by.entry(*kind).or_default();
+            for m in models[kind].materials.values() {
+                let (diffuse, normal, spec, gloss) = self.material_paths(m);
+                let both = [(false, diffuse), (true, normal)].into_iter().filter_map(|(is, p)| Some((is, p?)));
+                for (is_normal, path) in both {
+                    let job = *at.entry((is_normal, path.clone())).or_insert_with(|| {
+                        jobs.push(if is_normal {
+                            UnitTexJob::NormalOrm { normal: path, variants: Vec::new(), cap: its_cap }
+                        } else {
+                            UnitTexJob::Color(path, its_cap)
+                        });
+                        jobs.len() - 1
+                    });
+                    if !worn.contains(&job) {
+                        worn.push(job);
                     }
-                }
-                if let Some(n) = normal {
-                    let c = caps.entry(n.clone()).or_insert(cap);
-                    *c = (*c).max(cap);
-                    let v = normals.entry(n).or_default();
-                    if !v.contains(&(spec.clone(), gloss.clone())) {
-                        v.push((spec, gloss));
+                    // A texture shared by a soldier and a vehicle keeps the larger cap.
+                    match &mut jobs[job] {
+                        UnitTexJob::Color(_, cap) => *cap = its_cap.max(*cap),
+                        UnitTexJob::NormalOrm { cap, variants, .. } => {
+                            *cap = its_cap.max(*cap);
+                            if !variants.contains(&(spec.clone(), gloss.clone())) {
+                                variants.push((spec.clone(), gloss.clone()));
+                            }
+                        }
                     }
                 }
             }
         }
-        let cap_of = |p: &String| caps.get(p).copied().unwrap_or(UNIT_TEX_MAX_DIM_LARGE);
-        let mut jobs: Vec<UnitTexJob> = colors
-            .into_iter()
-            .map(|p| {
-                let cap = cap_of(&p);
-                UnitTexJob::Color(p, cap)
-            })
-            .collect();
-        jobs.extend(normals.into_iter().map(|(normal, variants)| {
-            let cap = cap_of(&normal);
-            UnitTexJob::NormalOrm {
-                normal,
-                variants,
-                cap,
+        (jobs, worn_by)
+    }
+
+    /// A handle for every texture `preloaded` knows the facts of, with nothing behind it yet.
+    fn reserve(
+        preloaded: &PreloadedUnitArt,
+        images: &mut Assets<Image>,
+    ) -> (Self, Vec<LateSheet>, HashMap<UnitArtKind, Vec<usize>>) {
+        let facts: HashMap<String, SheetFacts> =
+            preloaded.sheets.iter().map(|(p, f)| (p.to_ascii_lowercase(), *f)).collect();
+        let mut lib = Self::named(facts.keys());
+        let (jobs, worn_by) = lib.jobs(&preloaded.models);
+        let mut sheets = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let mut late = LateSheet { job, colour: None, normal: None, orms: Vec::new() };
+            match &late.job {
+                UnitTexJob::Color(path, _) => {
+                    let SheetFacts { cutout, paint } = facts[path];
+                    let image = images.reserve_handle();
+                    late.colour = Some(image.id());
+                    lib.color.insert(path.clone(), (image, cutout, paint));
+                }
+                UnitTexJob::NormalOrm { normal, variants, .. } => {
+                    let image = images.reserve_handle();
+                    late.normal = Some(image.id());
+                    lib.normal.insert(normal.clone(), image);
+                    for (spec, gloss) in variants {
+                        let image = images.reserve_handle();
+                        late.orms.push(image.id());
+                        lib.orm.insert((normal.clone(), spec.clone(), gloss.clone()), image);
+                    }
+                }
             }
-        }));
+            sheets.push(late);
+        }
+        (lib, sheets, worn_by)
+    }
+
+    /// Decode every referenced texture once (in parallel), build mip chains, and add them
+    /// to `images`: sRGB diffuse (BC1 punch-through as cutout), linear unpacked normals, and
+    /// a linear ORM per `(normal, spec, gloss)` combination.
+    fn upload(preloaded: &mut PreloadedUnitArt, images: &mut dyn TextureStore) -> Self {
+        let rgts: HashMap<String, Arc<RgtTexture>> = preloaded
+            .textures
+            .drain()
+            .map(|(p, t)| (p.to_ascii_lowercase(), Arc::new(t)))
+            .collect();
+        let mut lib = Self::named(rgts.keys());
+        let (mut jobs, _) = lib.jobs(&preloaded.models);
         // Biggest first so the worker pool finishes together.
-        jobs.sort_by_key(|j| {
-            let p = match j {
-                UnitTexJob::Color(p, _) | UnitTexJob::NormalOrm { normal: p, .. } => p,
-            };
-            std::cmp::Reverse(rgts.get(p).map_or(0, |t| t.width as u64 * t.height as u64))
-        });
+        jobs.sort_by_key(|j| std::cmp::Reverse(rgts.get(j.path()).map_or(0, |t| t.width as u64 * t.height as u64)));
 
         // Each job holds the files it reads, and a file goes with the last job that reads it.
         let jobs: Vec<_> = jobs
@@ -5438,7 +5602,8 @@ impl UnitGpuTextures {
         // (diffuse, normal, orm) bytes uploaded.
         let mut gpu_bytes = [0usize; 3];
         let mut freed_bytes = 0usize;
-        make_each(jobs, |(job, files)| run_unit_tex_job(&job, &files), |out| {
+        let finish = images.finish();
+        make_each(jobs, |(job, files)| run_unit_tex_job(&job, &files, finish), |out| {
             match out {
                 UnitTexOut::Color(path, img, cutout, paint, freed) => {
                     gpu_bytes[0] += crate::engine_helpers::pixels(&img).len();
@@ -5514,7 +5679,11 @@ fn unit_image(
     img
 }
 
-fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -> Option<UnitTexOut> {
+fn run_unit_tex_job(
+    job: &UnitTexJob,
+    rgts: &HashMap<String, Arc<RgtTexture>>,
+    finish: Finish,
+) -> Option<UnitTexOut> {
     use crate::props::MipMode;
     use poz2_art::pbr;
     match job {
@@ -5523,10 +5692,7 @@ fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -
             if !crate::props::texture_is_gpu_safe(rgt) {
                 return None;
             }
-            // Retail `_dif` maps are BC1; punch-through alpha marks real cutouts (straps,
-            // grilles, netting). Other formats keep alpha for shader masks, not coverage.
-            let cutout = rgt.format == poz2_art::RgtPixelFormat::Bc1
-                && crate::props::texture_has_cutout_alpha(rgt);
+            let cutout = sheet_is_cutout(rgt);
             let mut rgba = rgt.decode_rgba8();
             let paint = paint_luminance(&rgba);
             let mode = if cutout {
@@ -5546,7 +5712,8 @@ fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -
                 mode,
             );
             let freed = crate::props::drop_top_mips(&mut img, *cap);
-            Some(UnitTexOut::Color(path.clone(), img, cutout, paint, freed))
+            let img = finish.finish(img, if cutout { Sheet::Alpha(None) } else { Sheet::Opaque(Some(rgt)) });
+            Some(UnitTexOut::Color(path.clone(), img, cutout, Some(paint), freed))
         }
         UnitTexJob::NormalOrm {
             normal,
@@ -5591,13 +5758,13 @@ fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -
                     TextureFormat::Rgba8Unorm,
                     MipMode::Linear,
                 );
-                orms.push(((spec_p.clone(), gloss_p.clone()), img));
+                orms.push(((spec_p.clone(), gloss_p.clone()), finish.of_shine().finish(img, Sheet::Data)));
             }
             let mut image = crate::props::normal_image_rg8(w, h, un.normal_rgba);
             let freed = crate::props::drop_top_mips(&mut image, *cap);
             Some(UnitTexOut::NormalOrm {
                 normal: normal.clone(),
-                image,
+                image: finish.finish(image, Sheet::Pair),
                 orms,
                 freed,
             })
@@ -7633,7 +7800,7 @@ mod pbr_tests {
             let mut total_tris = 0usize;
             for (mesh_h, mat_h) in parts {
                 let mesh = meshes.get(mesh_h).unwrap();
-                assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD, "no copy stays in memory");
+                assert_eq!(mesh.asset_usage, RenderAssetUsages::MAIN_WORLD, "off the card until it is drawn");
                 let tris = mesh.indices().map_or(0, |i| i.len() / 3);
                 total_tris += tris;
                 let mat = materials.get(mat_h).unwrap();
@@ -13297,7 +13464,7 @@ fn live_a_winter_coat_comes_off_again() {
     lib.change_season(true);
     let src = lib.order_coat(K::SovietTank);
     assert!(lib.awaits_coat(K::SovietTank) && !lib.wants_coat(K::SovietTank));
-    let coat = sew_coat(&vfs, K::SovietTank, &src, None);
+    let coat = sew_coat(&vfs, K::SovietTank, &src, Finish::default());
     lib.put_on(K::SovietTank, coat, &mut materials, &mut images);
     assert!(!lib.awaits_coat(K::SovietTank) && !lib.wants_coat(K::SovietTank));
     let winter = paint(&lib);
@@ -13309,8 +13476,14 @@ fn live_a_winter_coat_comes_off_again() {
         assert_eq!(lib.wreck_skins.get(&plain.id()), lib.wreck_skins.get(&coat.id()), "it burns like the plain one");
     }
 
+    let coats: Vec<_> = winter.iter().filter(|m| !plain.contains(m)).map(|m| m.id()).collect();
+    drop(winter);
     lib.change_season(false);
     assert_eq!(paint(&lib), plain);
+    assert!(coats.iter().all(|id| !lib.wreck_skins.contains_key(id)));
+    assert!(!lib.has_coats(), "a coat is not kept on the graphics card");
+    assert_eq!(lib.hung_up, 1, "who copied it hears of it");
     lib.change_season(true);
-    assert_eq!(paint(&lib), winter, "and the next winter it is there");
+    assert_eq!(paint(&lib), plain);
+    assert!(lib.wants_coat(K::SovietTank), "and the next winter it is made again");
 }

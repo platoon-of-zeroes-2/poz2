@@ -184,6 +184,7 @@ pub(crate) struct LooseFire {
 /// pieces along a jet.
 fn fire_budget(quality: GraphicsQuality) -> (f32, usize, usize) {
     match quality {
+        GraphicsQuality::UltraLow => (0.3, 90, 8),
         GraphicsQuality::Low => (0.4, 140, 10),
         GraphicsQuality::Medium => (0.7, 300, 14),
         GraphicsQuality::High => (1.0, 520, 20),
@@ -477,7 +478,7 @@ pub(crate) fn pour_flame_streams(
             if pouring { 16.0 } else { 0.0 },
             52.0,
             if landing { 9.0 } else { 0.0 },
-            if landing && quality != GraphicsQuality::Low { 2.4 } else { 0.0 },
+            if landing && quality > GraphicsQuality::Low { 2.4 } else { 0.0 },
         ];
         for (kind, rate) in rates.into_iter().enumerate() {
             stream.owed[kind] += dt * rate * share;
@@ -597,7 +598,7 @@ pub(crate) fn pour_flame_streams(
         let hue = fire_tint(0.95 - 0.7 * s.heat);
         canvas.patch(Sheet::Crust, at, s.radius, s.turn, ground, hue, (s.heat * 1.4).min(1.0), 0.25);
         // Light on the ground round about: all there is of it where the quality has no lamps.
-        let spill = if quality == GraphicsQuality::Low { 0.34 } else { 0.13 };
+        let spill = if quality <= GraphicsQuality::Low { 0.34 } else { 0.13 };
         canvas.patch(Sheet::Glow, at, s.radius * 2.9, 0.0, ground, [1.0, 0.36, 0.09], glow * spill, 0.0);
     }
 }

@@ -119,6 +119,7 @@ impl MaterialExtension for SeatedExt {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push(SEATED_SHADER_DEF.into());
         }
+        crate::plain_ground::may_be_plain(descriptor);
         Ok(())
     }
 }
@@ -152,6 +153,10 @@ impl PaintPatches {
         self.last
     }
 
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+
     pub fn remove(&mut self, id: u32) {
         self.list.retain(|p| p.0 != id);
     }
@@ -180,6 +185,14 @@ pub(crate) struct Ground {
     unpainted: Handle<Image>,
     /// One material for each surface on each patch (0: none).
     worn: HashMap<(AssetId<StandardMaterial>, u32), Handle<SeatedMaterial>>,
+}
+
+impl Ground {
+    /// Lets go of the map's ground, and of what wore it.
+    pub fn leave(&mut self) {
+        self.layers = None;
+        self.worn.clear();
+    }
 }
 
 /// A part that has a skirt, and the entity that draws it.

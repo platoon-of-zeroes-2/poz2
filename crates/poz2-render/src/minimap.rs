@@ -5034,7 +5034,7 @@ mod tests {
         use crate::graphics_presets::GraphicsQuality;
         let (map, plate) = plate_map();
         let mut images = Assets::<Image>::default();
-        let sizes = [(GraphicsQuality::Low, 256usize), (GraphicsQuality::Medium, 512), (GraphicsQuality::High, 1024)];
+        let sizes = [(GraphicsQuality::UltraLow, 256usize), (GraphicsQuality::Low, 256), (GraphicsQuality::Medium, 512), (GraphicsQuality::High, 1024)];
         let mut states = Vec::new();
         for (quality, px) in sizes {
             let state = init_minimap_state(&map, Some(&plate), quality.profile().minimap_px, &mut images);

@@ -1303,7 +1303,8 @@ impl UiIconBank {
         pre.icons.extend(rings);
         for (name, rgba) in pre.icons.drain() {
             // M71: mip chain and bled cut-outs, so retail art stays sharp below native size.
-            let img = crate::ui_chrome::ui_texture(rgba.width, rgba.height, rgba.rgba, true);
+            let mut img = crate::ui_chrome::ui_texture(rgba.width, rgba.height, rgba.rgba, true);
+            img.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD;
             handles.insert(name, images.add(img));
         }
         // Authentic CoH2 Swiss-Cross Reinforce emblem (+ white cross on dark olive/crimson badge)
@@ -22412,7 +22413,8 @@ fn options_columns(tab: OptionsTab) -> Vec<Vec<OptionsLine>> {
         OptionsTab::Graphics => vec![
             [
                 vec![Heading("DISPLAY"), Row(DisplayMode), Row(FpsCap), Heading("QUALITY")],
-                vec![Row(GraphicsQuality), Row(AmbientOcclusion), CompactAssets],
+                rows(&[GraphicsQuality, RenderScale, Shadows, AmbientOcclusion, SmokeAndFx, WeatherEffects]),
+                vec![CompactAssets],
             ]
             .concat(),
             [vec![Heading("PICTURE")], rows(&[Brightness, Contrast, Saturation, ScreenShake])].concat(),

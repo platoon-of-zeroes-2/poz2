@@ -29,9 +29,15 @@ use poz2_vfs::Vfs;
 use crate::ground_paint::{Canvas, Finish, Piece, Pose, Shelf, picture};
 use crate::scouted::Known;
 use crate::seated::{PaintPatch, PaintPatches, SkirtMeshes};
+use crate::lobby::GameOptions;
 use crate::terrain::{self, SurfaceGeom, TerrainMeshGrid};
+use crate::texture_pack::{self, Sheet as Texels};
+use crate::texture_upload::TextureUpload;
 use crate::units::{UnitArtKind, UnitRenderLibrary};
 use crate::{MapScopedEntity, MapSurface, SimResource, TerrainSurface, VfsResource};
+
+/// Texels a metre of the ground painted under a structure, and of that painted for its feet.
+pub(crate) const TEXELS_PER_M: (f32, f32) = (40.0, 24.0);
 
 /// Lays what structures stand on. Add after [`crate::seated::SeatedPlugin`].
 pub(crate) struct GroundStampsPlugin;
@@ -303,7 +309,7 @@ fn structures(known: Known, lib: &UnitRenderLibrary) -> Vec<Structure> {
 
 /// Everything laid on the map being played.
 #[derive(Resource)]
-struct Grounds {
+pub(crate) struct Grounds {
     /// Texels to the metre of a sheet, and of a patch. Retail's splats have 32.
     fineness: (f32, f32),
     terrain: Option<Entity>,
@@ -327,7 +333,7 @@ struct Grounds {
 impl Default for Grounds {
     fn default() -> Self {
         Self {
-            fineness: (40.0, 24.0),
+            fineness: TEXELS_PER_M,
             terrain: None,
             tick: 0,
             viewer: None,
@@ -376,7 +382,7 @@ struct Sheet {
 }
 
 /// Paints the yard of `order`.
-fn paint_yard(vfs: &Vfs, shelf: &Shelf, order: &Order, per_m: f32) -> Option<Painted> {
+fn paint_yard(vfs: &Vfs, shelf: &Shelf, order: &Order, per_m: f32, packed: texture_pack::Finish) -> Option<Painted> {
     let path = format!("data/art/stamps/{}.stamp", order.stamp);
     let stamp = Stamp::parse(&vfs.read(&path).ok()?).ok()?;
     let pieces = order.arranged(&stamp);
@@ -388,6 +394,7 @@ fn paint_yard(vfs: &Vfs, shelf: &Shelf, order: &Order, per_m: f32) -> Option<Pai
             let reach = pieces.iter().fold(Rect::EMPTY, |all, p| all.union(p.bounds()));
             let canvas = Canvas::over(reach.inflate(CLEAR_RIM_M), per_m);
             let (colours, bumps) = picture(canvas, &pieces, shelf, Finish::Sheet);
+            let (colours, bumps) = (packed.finish(colours, Texels::Alpha(None)), bumps.map(|b| packed.finish(b, Texels::Pair)));
             (canvas, reach, strips, colours, bumps)
         })
         .collect();
@@ -414,6 +421,7 @@ fn lay_stamps(
     terrain: Query<Entity, With<TerrainSurface>>,
     mut grounds: ResMut<Grounds>,
     mut patches: ResMut<PaintPatches>,
+    (upload, options): (TextureUpload, Option<Res<GameOptions>>),
 ) {
     let (Some(sim), Some(vfs), Some(lib)) = (sim, vfs, lib) else { return };
     let Some(ground) = terrain.iter().last() else { return };
@@ -430,7 +438,7 @@ fn lay_stamps(
             patches.remove(worn);
         }
         *grounds = Grounds {
-            fineness: grounds.fineness,
+            fineness: options.map_or(grounds.fineness, |o| o.graphics_quality.profile().yard_texels_per_m),
             terrain: Some(ground),
             shelf: Some(Arc::new(Shelf::new(vfs.vfs.clone()))),
             map: Arc::new(Piece::of_map(&vfs.vfs, world.map())),
@@ -475,7 +483,8 @@ fn lay_stamps(
         }
         if let (false, Some(shelf)) = (grounds.yards.contains_key(&key), &grounds.shelf) {
             let (vfs, shelf, order, per_m) = (vfs.vfs.clone(), shelf.clone(), order.clone(), grounds.fineness.0);
-            let task = AsyncComputeTaskPool::get().spawn(async move { paint_yard(&vfs, &shelf, &order, per_m) });
+            let finish = upload.finish(None);
+            let task = AsyncComputeTaskPool::get().spawn(async move { paint_yard(&vfs, &shelf, &order, per_m, finish) });
             grounds.yards.insert(key.clone(), Yard::Painting(task));
         }
         grounds.sites.push(Site { of: s.of, order, key, finished: s.finished, sheets: None });
@@ -724,6 +733,7 @@ fn paint_patches(
     mut grounds: ResMut<Grounds>,
     mut patches: ResMut<PaintPatches>,
     mut images: ResMut<Assets<Image>>,
+    upload: TextureUpload,
 ) {
     let grounds = &mut *grounds;
     for patch in &mut grounds.patches {
@@ -785,14 +795,14 @@ fn paint_patches(
         if known.is_some_and(|i| grounds.patches[i].sites == sites) {
             continue;
         }
-        let (map, shelf, per_m) = (grounds.map.clone(), shelf.clone(), grounds.fineness.1);
+        let (map, shelf, per_m, packed) = (grounds.map.clone(), shelf.clone(), grounds.fineness.1, upload.finish(None));
         let painting = AsyncComputeTaskPool::get().spawn(async move {
             let pieces = pieces_on(ground, &map, here.iter().map(|(_, pieces, pose, _)| (pieces.as_slice(), *pose)));
             if pieces.is_empty() {
                 return None;
             }
             let canvas = Canvas::over(ground, per_m);
-            Some((canvas, picture(canvas, &pieces, &shelf, Finish::Mixed).0))
+            Some((canvas, packed.finish(picture(canvas, &pieces, &shelf, Finish::Mixed).0, Texels::Alpha(None))))
         });
         let i = known.unwrap_or_else(|| {
             grounds.patches.push(Patch { of, ground, sites: Vec::new(), painting: None, worn: None });
@@ -917,7 +927,7 @@ mod tests {
             let wanted = format!("art\\stamps\\{name}.stamp");
             assert!(names.windows(wanted.len()).any(|w| w == wanted.as_bytes()), "{blueprint} does not lay {name}");
             let order = Order::of_art(art, Pose { at: Vec2::ZERO, yaw: 0.0 }).unwrap();
-            let painted = paint_yard(&vfs, &shelf, &order, 2.0).expect("it can be read");
+            let painted = paint_yard(&vfs, &shelf, &order, 2.0, texture_pack::Finish::default()).expect("it can be read");
             assert!(painted.pieces.len() >= 8 && painted.sheets.len() == 1, "{name}: {} pieces", painted.pieces.len());
             let (canvas, reach, _, colours, bumps) = &painted.sheets[0];
             let texels = crate::engine_helpers::pixels(colours)[..(canvas.texels.element_product() * 4) as usize].as_chunks::<4>().0;

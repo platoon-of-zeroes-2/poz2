@@ -521,6 +521,9 @@ fn open_window(
                 ..default()
             },
             RenderTarget::Window(WindowRef::Entity(id)),
+            // Pictures and boxes have no edges to smooth, and four samples a pixel of a whole
+            // screen are a lot of a small card.
+            Msaa::Off,
             SecondMonitorTacMapCamera,
         ))
         .id();

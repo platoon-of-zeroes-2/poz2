@@ -340,7 +340,7 @@ impl Draft {
                 if normal_mapped {
                     add_tangents(&mut mesh);
                 }
-                meshes.add(mesh)
+                meshes.add(crate::on_first_use::mesh(mesh))
             };
             let skirt = seated::take_skirt(&mut sub).map(|mut skirt| {
                 let hung = (std::mem::take(&mut skirt.joint_indices), std::mem::take(&mut skirt.joint_weights));

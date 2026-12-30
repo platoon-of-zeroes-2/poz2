@@ -15,6 +15,7 @@
 //! `accessories_eastern_rural`), so the packed channels are the authoritative source.
 //! Panels with a plain BC1 RGB `_nrm` carry their spec/gloss in a separate `_spc`.
 
+use crate::bcn::to_byte;
 use crate::{RgtPixelFormat, RgtTexture};
 
 /// Detect CoH2 BC3 DXT5nm (`R=spec, G=nrmY, B=gloss, A=nrmX`) versus a standard RGB
@@ -76,7 +77,7 @@ pub fn unpack_normal_map(tex: &RgtTexture) -> UnpackedNormalMap {
                 y *= inv;
             }
             let z = (1.0 - x * x - y * y).max(0.0).sqrt();
-            let enc = |v: f32| ((v * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let enc = |v: f32| to_byte((v * 0.5 + 0.5) * 255.0);
             px[0] = enc(x);
             px[1] = enc(y);
             px[2] = enc(z);
@@ -170,7 +171,7 @@ pub fn cavity_occlusion(
         .iter()
         .map(|&d| {
             let occ = (1.0 + d * 6.0).clamp(floor, 1.0);
-            (occ * 255.0).round() as u8
+            to_byte(occ * 255.0)
         })
         .collect()
 }
@@ -224,8 +225,8 @@ pub fn build_orm(
         for (g, cell) in row.iter_mut().enumerate() {
             let (r, m) = spec_gloss_to_roughness_metallic(s as u8, g as u8);
             *cell = (
-                (r * 255.0).round().clamp(0.0, 255.0) as u8,
-                (m * 255.0).round().clamp(0.0, 255.0) as u8,
+                to_byte(r * 255.0),
+                to_byte(m * 255.0),
             );
         }
     }

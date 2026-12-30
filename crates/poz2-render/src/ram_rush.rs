@@ -48,7 +48,7 @@ pub(crate) fn emit_ram_rush(
     }
     let dt = time.delta_secs().clamp(0.0, 0.1);
     let quality = battle_fx::quality_of(options.as_deref());
-    let share = if quality == GraphicsQuality::Low { 0.5 } else { 1.0 };
+    let share = if quality <= GraphicsQuality::Low { 0.5 } else { 1.0 };
     let visible = visible_squad_ids(&sim, fog.as_deref(), &interp);
     for (id, _) in ramming(world).filter(|(id, _)| visible.contains(id)) {
         let sq = &world.squads[&id];
@@ -65,7 +65,7 @@ pub(crate) fn emit_ram_rush(
                 let at = deck + back * 1.0 + side * pipe - Vec3::Y * 0.45;
                 flare(&mut commands, &shared, &mut vfx, at, back);
             }
-            if quality != GraphicsQuality::Low
+            if quality > GraphicsQuality::Low
                 && let Some(pool) = pool.as_deref_mut()
             {
                 pool.flash(deck + back * 1.6, 160_000.0 * (0.7 + 0.6 * vfx.next_f32()), 9.0, 0.09);

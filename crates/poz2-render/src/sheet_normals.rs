@@ -4,6 +4,8 @@
 //! then read theirs back instead of working them out twice. Nothing blended is in that picture:
 //! what it finds there belongs to the ground under it. Bevy 0.20 has it read them all the same,
 //! and the furrows of a ploughed field, the ruts of a road and the ripples of a river lie flat.
+//!
+//! The low presets light the sheets as they light the ground under them (`plain_ground.rs`).
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -71,6 +73,9 @@ fn with_own_normals<M: Material<Data: Clone>>(
     let solid = descriptor.depth_stencil.as_ref().is_none_or(|depth| depth.depth_write_enabled != Some(false));
     if !solid && let Some(fragment) = &mut descriptor.fragment {
         fragment.shader_defs.retain(|def| *def != "LOAD_PREPASS_NORMALS".into());
+    }
+    if !solid && TypeId::of::<M>() == TypeId::of::<StandardMaterial>() {
+        crate::plain_ground::sheet(descriptor);
     }
     let pipeline = pipeline.downcast_ref::<MaterialPipeline>().expect("the pipeline of a material");
     let key = MaterialPipelineKey { mesh_key: key.mesh_key.downcast(), bind_group_data: key.material_key.to_key() };

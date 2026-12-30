@@ -444,7 +444,7 @@ fn choose(notes: &[Notes], end: u64) -> Vec<Shot> {
 fn clear_the_view(
     showcase: Option<ResMut<Showcase>>,
     // A closed panel is parked under a parent (`ui_park`), and must still get its due back.
-    mut boxes: Query<(Entity, &mut Visibility, Has<ChildOf>), With<Node>>,
+    mut boxes: Query<(Entity, &mut Visibility, Has<ChildOf>), (With<Node>, Without<crate::render_scale::ScenePicture>)>,
 ) {
     let Some(mut showcase) = showcase else { return };
     let bare = matches!(showcase.phase, Phase::Settling { .. } | Phase::Rolling | Phase::Burst { .. })

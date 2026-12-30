@@ -9,7 +9,8 @@
 //! it costs nothing then.
 //!
 //! The effect and multisampling exclude each other in Bevy. The battlefield camera goes over
-//! to FXAA with it, and back to 4x MSAA without it.
+//! to FXAA with it. Without it, it goes back to 4x MSAA on High, and stays with FXAA below, as
+//! multisampling takes four times the memory and bandwidth ([`Smoothing`]).
 
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
@@ -17,55 +18,18 @@ use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityL
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
-use bevy::shader::Source;
 
 use crate::RtsCamera;
-use crate::graphics_presets::GraphicsQuality;
+use crate::graphics_presets::{GraphicsQuality, Smoothing, profile_of};
 use crate::lobby::GameOptions;
 
-/// The multisampling the battlefield is drawn with while the effect is off (Bevy's default).
+/// The multisampling High is drawn with while the effect is off (Bevy's default).
 pub(crate) const PLAIN_MSAA: Msaa = Msaa::Sample4;
 /// How deep the effect takes everything it sees to be. Hulls, walls and sandbags are deeper
 /// than Bevy's 0.25 m; much more, and a rifle or a branch would shade the ground behind it.
 const OBJECT_THICKNESS_M: f32 = 0.6;
 /// Storage textures one stage of the effect's shaders writes to.
 const STORAGE_TEXTURES: u32 = 5;
-
-/// A slip in Bevy 0.20's shader, with what it should say. It marks which parts of the half
-/// circle over a pixel are blocked, but has only as many parts as samples (four), and the least
-/// touch of one blocks all of it, so open ground goes blotchy from rounding in the depth. The
-/// method it follows has 32 parts, each blocked when at least half of it is.
-const SHADER_CORRECTIONS: [(&str, &str); 3] = [
-    ("u32(ceil((max_horizon - min_horizon) * samples_per_slice))", "u32(round((max_horizon - min_horizon) * samples_per_slice))"),
-    ("n, samples_per_slice_side * 2.0, &bitmask)", "n, 32.0, &bitmask)"),
-    ("(slice_count * 2.0 * samples_per_slice_side)", "(slice_count * 32.0)"),
-];
-
-/// Bevy's shader put right, or nothing when `text` is not that shader as it was in 0.20.
-fn corrected(text: &str) -> Option<String> {
-    let known = SHADER_CORRECTIONS.iter().all(|(slip, _)| text.contains(slip));
-    known.then(|| SHADER_CORRECTIONS.iter().fold(text.to_owned(), |t, (slip, right)| t.replace(slip, right)))
-}
-
-/// Corrects the effect's shader, once, as soon as Bevy has read it. Any other version of it is
-/// left alone.
-pub(crate) fn correct_the_shader(mut read: MessageReader<AssetEvent<Shader>>, shaders: Option<ResMut<Assets<Shader>>>) {
-    let Some(mut shaders) = shaders else {
-        return;
-    };
-    for event in read.read() {
-        let AssetEvent::Added { id } = event else { continue };
-        let text = match shaders.get(*id).map(|shader| &shader.source) {
-            Some(Source::Wesl(text)) => corrected(text),
-            _ => None,
-        };
-        if let Some(text) = text
-            && let Some(mut shader) = shaders.get_mut(*id)
-        {
-            shader.source = Source::Wesl(text.into());
-        }
-    }
-}
 
 /// Whether the player's options ask for the effect. It belongs to the High preset.
 pub(crate) fn ssao_wanted(options: Option<&GameOptions>) -> bool {
@@ -87,7 +51,7 @@ pub(crate) fn ssao_supported(adapter: Option<&RenderAdapter>, device: Option<&Re
 
 /// Puts the effect on `camera`, or takes it and everything it brought off again. The parts go
 /// together: the effect without its depth and normals, or with multisampling, is an error.
-pub(crate) fn set_ambient_occlusion(camera: &mut EntityCommands, on: bool) {
+pub(crate) fn set_ambient_occlusion(camera: &mut EntityCommands, on: bool, smoothing: Smoothing) {
     if on {
         camera.insert((
             ScreenSpaceAmbientOcclusion {
@@ -101,9 +65,11 @@ pub(crate) fn set_ambient_occlusion(camera: &mut EntityCommands, on: bool) {
             Fxaa::default(),
         ));
     } else {
-        camera
-            .remove::<(ScreenSpaceAmbientOcclusion, DepthPrepass, NormalPrepass, Fxaa)>()
-            .insert(PLAIN_MSAA);
+        camera.remove::<(ScreenSpaceAmbientOcclusion, DepthPrepass, NormalPrepass)>();
+        match smoothing {
+            Smoothing::Samples => camera.remove::<Fxaa>().insert(PLAIN_MSAA),
+            Smoothing::Picture => camera.insert((Msaa::Off, Fxaa::default())),
+        };
     }
 }
 
@@ -114,12 +80,13 @@ pub(crate) fn apply_ambient_occlusion(
     options: Option<Res<GameOptions>>,
     adapter: Option<Res<RenderAdapter>>,
     device: Option<Res<RenderDevice>>,
-    cameras: Query<(Entity, Has<ScreenSpaceAmbientOcclusion>), (With<RtsCamera>, With<Camera3d>)>,
+    cameras: Query<(Entity, Has<ScreenSpaceAmbientOcclusion>, Has<Fxaa>), (With<RtsCamera>, With<Camera3d>)>,
 ) {
-    let want = ssao_wanted(options.as_deref());
-    for (camera, has) in &cameras {
-        if has != want && (!want || ssao_supported(adapter.as_deref(), device.as_deref())) {
-            set_ambient_occlusion(&mut commands.entity(camera), want);
+    let want = ssao_wanted(options.as_deref()) && ssao_supported(adapter.as_deref(), device.as_deref());
+    let smoothing = profile_of(options.as_deref()).smoothing;
+    for (camera, has, on_the_picture) in &cameras {
+        if has != want || (!want && on_the_picture != (smoothing == Smoothing::Picture)) {
+            set_ambient_occlusion(&mut commands.entity(camera), want, smoothing);
         }
     }
 }
@@ -129,6 +96,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+    use crate::bevy_slips::correct_the_shaders;
     use crate::house_walls::HouseWallPlugin;
     use crate::seated::SeatedPlugin;
     use crate::terrain::Coh2TerrainPlugin;
@@ -141,7 +109,7 @@ mod tests {
     #[test]
     fn it_belongs_to_the_high_preset_and_to_a_card_that_can_run_it() {
         assert!(ssao_wanted(Some(&options(true, GraphicsQuality::High))));
-        for (on, quality) in [(false, GraphicsQuality::High), (true, GraphicsQuality::Medium), (true, GraphicsQuality::Low)] {
+        for (on, quality) in [(false, GraphicsQuality::High), (true, GraphicsQuality::Medium), (true, GraphicsQuality::Low), (true, GraphicsQuality::UltraLow)] {
             assert!(!ssao_wanted(Some(&options(on, quality))), "{on} {quality:?}");
         }
         assert!(!ssao_wanted(None));
@@ -179,7 +147,7 @@ mod tests {
         let Some(mut stage) = Stage::new(W, H, |app| {
             app.add_plugins((Coh2TerrainPlugin, HouseWallPlugin, SeatedPlugin));
             app.insert_resource(options(false, GraphicsQuality::High))
-                .add_systems(Update, correct_the_shader)
+                .add_systems(Update, correct_the_shaders)
                 .add_systems(Update, apply_ambient_occlusion);
         }) else {
             return;
@@ -224,12 +192,18 @@ mod tests {
                 assert!((open_on - open).abs() <= 6, "round {round}: open ground {open} -> {open_on}");
             }
             // Off by the other way each time: the option itself, then a lower preset.
-            let off = if round == 0 { options(false, GraphicsQuality::High) } else { options(true, GraphicsQuality::Medium) };
+            let plain = round == 0;
+            let off = if plain { options(false, GraphicsQuality::High) } else { options(true, GraphicsQuality::Medium) };
             stage.app.insert_resource(off);
-            assert_eq!(read(&mut stage), (open, foot), "round {round}: as it was");
+            let (open_off, foot_off) = read(&mut stage);
+            // Medium smooths the edges of the finished picture, which may touch a pixel's shade.
+            let slack = if plain { 0 } else { 3 };
+            assert!((open_off - open).abs() <= slack, "round {round}: open ground {open} -> {open_off}");
+            assert!((foot_off - foot).abs() <= slack, "round {round}: the foot of the box {foot} -> {foot_off}");
             let camera_off = stage.app.world().entity(camera);
             assert!(!camera_off.contains::<DepthPrepass>() && !camera_off.contains::<NormalPrepass>());
-            assert!(!camera_off.contains::<Fxaa>() && camera_off.get::<Msaa>() == Some(&PLAIN_MSAA));
+            assert_eq!(camera_off.contains::<Fxaa>(), !plain);
+            assert_eq!(camera_off.get::<Msaa>(), Some(if plain { &PLAIN_MSAA } else { &Msaa::Off }));
         }
     }
 
@@ -243,7 +217,7 @@ mod tests {
         const H: u32 = 384;
         let Some(vfs) = crate::british_model_tests::live_vfs() else { return };
         let more = |app: &mut App| {
-            app.add_systems(Update, correct_the_shader);
+            app.add_systems(Update, correct_the_shaders);
         };
         let Some((mut stage, map)) = seated::real_ground(&vfs, "langres", W, H, more) else { return };
         let world = stage.app.world_mut();
@@ -264,7 +238,7 @@ mod tests {
         stage.app.world_mut().entity_mut(camera).insert(Projection::Perspective(PerspectiveProjection::default()));
         let mut shoot = |on: bool| {
             let world = stage.app.world_mut();
-            set_ambient_occlusion(&mut world.commands().entity(camera), on);
+            set_ambient_occlusion(&mut world.commands().entity(camera), on, Smoothing::Samples);
             world.flush();
             stage.shoot()
         };

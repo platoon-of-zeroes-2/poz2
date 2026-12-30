@@ -22,7 +22,8 @@ use poz2_art::{RgtPixelFormat, RgtTexture};
 use poz2_map::{PaintedIce, RgbaImage, ScenarioMap, TerrainDecal, TerrainPaintLayer, TerrainSpline};
 use poz2_vfs::{Vfs, normalize_vfs_path};
 
-use crate::texture_upload::TextureStore;
+use crate::texture_pack::Sheet;
+use crate::texture_upload::{TextureStore, make_each};
 
 mod scenario_paint;
 use scenario_paint::{ScenarioPaint, StripKey, strip_colour};
@@ -1234,6 +1235,16 @@ impl MaterialExtension for Coh2TerrainExt {
     fn fragment_shader() -> ShaderRef {
         COH2_TERRAIN_SHADER_HANDLE.into()
     }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        crate::plain_ground::may_be_plain(descriptor);
+        Ok(())
+    }
 }
 
 /// Animated PBR water (Milestone 43): the same WGSL file as the terrain, compiled with
@@ -1593,42 +1604,19 @@ pub fn create_terrain_pbr_material(
     images: &mut dyn TextureStore,
 ) -> Coh2TerrainMaterial {
     let layers = (data.layer_count as usize).clamp(1, MAX_TERRAIN_LAYERS);
-    let dif = images.put(array_image(
-        TILE_TEXELS,
-        TILE_TEXELS,
-        layers as u32,
-        data.diffuse_rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        true,
-        Some(TerrainMipKind::Color),
-    ));
-    let nrm = images.put(array_image(
-        TILE_TEXELS,
-        TILE_TEXELS,
-        layers as u32,
-        data.normal_rgba,
-        TextureFormat::Rgba8Unorm,
-        true,
-        Some(TerrainMipKind::Normal),
-    ));
-    let spc = images.put(array_image(
-        TILE_TEXELS,
-        TILE_TEXELS,
-        layers as u32,
-        data.specular_rgba,
-        TextureFormat::Rgba8Unorm,
-        true,
-        Some(TerrainMipKind::Linear),
-    ));
-    let weights = images.put(array_image(
-        data.weight_width.max(1),
-        data.weight_height.max(1),
-        4,
-        data.weight_rgba,
-        TextureFormat::Rgba8Unorm,
-        false,
-        None,
-    ));
+    let finish = images.finish();
+    let mut tiles = |rgba: Vec<u8>, format: TextureFormat, mips: TerrainMipKind, sheet: Sheet| {
+        let image = array_image(TILE_TEXELS, TILE_TEXELS, layers as u32, rgba, format, true, Some(mips));
+        images.put(finish.finish(image, sheet))
+    };
+    let dif = tiles(data.diffuse_rgba, TextureFormat::Rgba8UnormSrgb, TerrainMipKind::Color, Sheet::Opaque(None));
+    let nrm = tiles(data.normal_rgba, TextureFormat::Rgba8Unorm, TerrainMipKind::Normal, Sheet::Data);
+    let spc = tiles(data.specular_rgba, TextureFormat::Rgba8Unorm, TerrainMipKind::Linear, Sheet::Data);
+    // Weights are read as they were painted: neither cut nor packed.
+    let (width, height) = (data.weight_width.max(1), data.weight_height.max(1));
+    let slices = data.weight_rgba.len() / (width * height * 4) as usize;
+    let weights =
+        images.put(array_image(width, height, slices as u32, data.weight_rgba, TextureFormat::Rgba8Unorm, false, None));
     let mut wet_image = Image::new(
         Extent3d {
             width: data.wetness_width.max(1),
@@ -1900,7 +1888,9 @@ fn pack_overlay_weights(layers: &[TerrainPaintLayer]) -> (u32, u32, Vec<u8>) {
     let (width, height) = source
         .map(|layer| (layer.mask_width, layer.mask_height))
         .unwrap_or((1, 1));
-    let mut data = vec![0u8; width * height * 4 * 4];
+    // As many slices as the shader reads, four layers in each.
+    let slices = weight_slot(layers.len().saturating_sub(1)).map_or(1, |(slice, _)| slice + 1);
+    let mut data = vec![0u8; width * height * 4 * slices];
     for (index, layer) in layers.iter().enumerate() {
         let Some((slice, channel)) = weight_slot(index) else {
             continue;
@@ -4091,15 +4081,18 @@ pub fn spawn_terrain_overlays(
     images: &mut dyn TextureStore,
 ) -> Vec<Entity> {
     let mut spawned = Vec::new();
-    for (i, batch) in overlays.ribbons.into_iter().enumerate() {
+    let PreloadedTerrainOverlays { mut ribbons, mut decals, .. } = overlays;
+    let mut roads = overlay_images(&mut ribbons, true, images).into_iter();
+    let mut splats = overlay_images(&mut decals, false, images).into_iter();
+    for (i, (batch, sheets)) in ribbons.into_iter().zip(&mut roads).enumerate() {
         let bias = overlay_bias(ROAD_RIBBON_DEPTH_BIAS, i);
-        let e = spawn_overlay_batch(commands, batch, bias, OVERLAY_ROUGHNESS, true, meshes, materials, images);
+        let e = spawn_overlay_batch(commands, batch, sheets, bias, meshes, materials);
         commands.entity(e).insert(TerrainOverlaySurface { kind: TerrainOverlayKind::RoadRibbon });
         spawned.push(e);
     }
-    for (i, batch) in overlays.decals.into_iter().enumerate() {
+    for (i, (batch, sheets)) in decals.into_iter().zip(&mut splats).enumerate() {
         let bias = overlay_bias(DECAL_DEPTH_BIAS, i);
-        let e = spawn_overlay_batch(commands, batch, bias, OVERLAY_ROUGHNESS, false, meshes, materials, images);
+        let e = spawn_overlay_batch(commands, batch, sheets, bias, meshes, materials);
         commands.entity(e).insert(TerrainOverlaySurface { kind: TerrainOverlayKind::Decal });
         spawned.push(e);
     }
@@ -4171,18 +4164,51 @@ pub(crate) fn overlay_material(colour: Handle<Image>, normals: Option<Handle<Ima
     }
 }
 
+/// The textures of one batch: colour, bumps, roughness.
+type OverlayImages = [Option<Handle<Image>>; 3];
+
+/// Makes the textures of `batches` side by side and takes their texels out of them. `repeat`: along
+/// a road.
+fn overlay_images(batches: &mut [OverlayBatch], repeat: bool, images: &mut dyn TextureStore) -> Vec<OverlayImages> {
+    use std::mem::take;
+    let mut jobs = Vec::new();
+    for (i, b) in batches.iter_mut().enumerate() {
+        let mut sheet = |part: usize, (w, h): (u32, u32), rgba: Vec<u8>, format, mips, sheet: Sheet<'static>| {
+            if part == 0 || (w > 0 && rgba.len() >= 4) {
+                jobs.push((i, part, w, h, rgba, format, mips, sheet));
+            }
+        };
+        let (srgb, linear) = (TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba8Unorm);
+        let (colour, bumps) = (take(&mut b.diffuse_rgba), take(&mut b.normal_rgba));
+        sheet(0, (b.diffuse_width, b.diffuse_height), colour, srgb, TerrainMipKind::AlphaWeightedColor, Sheet::Alpha(None));
+        // Retail's bumps for the ground are not of one length: the third channel says what the
+        // other two cannot.
+        sheet(1, (b.normal_width, b.normal_height), bumps, linear, TerrainMipKind::Normal, Sheet::Data);
+        let size = (b.metallic_roughness_width, b.metallic_roughness_height);
+        // Never a `Pair`: Bevy looks for the roughness of a two-channel sheet in the first one, and
+        // here it is in the second. Read from the first, a road is a mirror.
+        sheet(2, size, take(&mut b.metallic_roughness_rgba), linear, TerrainMipKind::Linear, Sheet::Data);
+    }
+    let finish = images.finish();
+    let mut made: Vec<OverlayImages> = batches.iter().map(|_| OverlayImages::default()).collect();
+    make_each(
+        jobs,
+        |(i, part, w, h, rgba, format, mips, sheet)| {
+            Some((i, part, finish.finish(flat_image(w, h, rgba, format, repeat, mips), sheet)))
+        },
+        |(i, part, image)| made[i][part] = Some(images.put(image)),
+    );
+    made
+}
+
 fn spawn_overlay_batch(
     commands: &mut Commands,
     batch: OverlayBatch,
+    [diffuse, normals, metallic_roughness_texture]: OverlayImages,
     depth_bias: f32,
-    fallback_roughness: f32,
-    repeat: bool,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    images: &mut dyn TextureStore,
 ) -> Entity {
-    let has_normal = batch.normal_width > 0 && batch.normal_rgba.len() >= 4;
-    let has_rough = batch.metallic_roughness_width > 0 && batch.metallic_roughness_rgba.len() >= 4;
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
@@ -4192,45 +4218,13 @@ fn spawn_overlay_batch(
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, batch.uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, batch.colors);
     mesh.insert_indices(Indices::U32(batch.indices));
-    if has_normal {
+    if normals.is_some() {
         let _ = mesh.generate_tangents();
     }
-    let diffuse = images.put(flat_image(
-        batch.diffuse_width,
-        batch.diffuse_height,
-        batch.diffuse_rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        repeat,
-        TerrainMipKind::AlphaWeightedColor,
-    ));
-    let normal_map_texture = if has_normal {
-        Some(images.put(flat_image(
-            batch.normal_width,
-            batch.normal_height,
-            batch.normal_rgba,
-            TextureFormat::Rgba8Unorm,
-            repeat,
-            TerrainMipKind::Normal,
-        )))
-    } else {
-        None
-    };
-    let metallic_roughness_texture = if has_rough {
-        Some(images.put(flat_image(
-            batch.metallic_roughness_width,
-            batch.metallic_roughness_height,
-            batch.metallic_roughness_rgba,
-            TextureFormat::Rgba8Unorm,
-            repeat,
-            TerrainMipKind::Linear,
-        )))
-    } else {
-        None
-    };
     let material = materials.add(StandardMaterial {
+        perceptual_roughness: if metallic_roughness_texture.is_some() { 1.0 } else { OVERLAY_ROUGHNESS },
         metallic_roughness_texture,
-        perceptual_roughness: if has_rough { 1.0 } else { fallback_roughness },
-        ..overlay_material(diffuse, normal_map_texture, depth_bias)
+        ..overlay_material(diffuse.unwrap_or_default(), normals, depth_bias)
     });
     commands
         .spawn((
@@ -8091,6 +8085,7 @@ struct PbrInput {
     flags: u32,
 }
 const STANDARD_MATERIAL_FLAGS_UNLIT_BIT: u32 = 32u;
+const STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT: u32 = 64u;
 struct Globals {
     time: f32,
     delta_time: f32,
@@ -8108,6 +8103,9 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
     p.world_normal = in.world_normal;
     p.N = in.world_normal;
     return p;
+}
+fn pbr_input_from_vertex_output(in: VertexOutput, is_front: bool, double_sided: bool) -> PbrInput {
+    return pbr_input_from_standard_material(in, is_front);
 }
 fn alpha_discard(material_flags: u32, alpha_cutoff: f32, output_color: vec4<f32>) -> vec4<f32> {
     return output_color;
@@ -8148,13 +8146,17 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         }
     }
 
-    const VARIANTS: [&[&str]; 5] = [
+    const VARIANTS: [&[&str]; 8] = [
         &["VERTEX_COLORS"],
         &[],
         // M85: the foot of a structure (`seated.rs`).
         &["COH2_SEATED"],
         &["COH2_WATER", "VERTEX_COLORS"],
         &["COH2_WATER"],
+        // The ground of the low presets (`plain_ground.rs`).
+        &["POZ2_PLAIN", "VERTEX_COLORS"],
+        &["POZ2_PLAIN"],
+        &["POZ2_PLAIN", "COH2_SEATED"],
     ];
 
     fn variant_source(defs: &[&str]) -> String {
@@ -8200,6 +8202,11 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             if defs.contains(&"COH2_WATER") {
                 assert_eq!(bound, vec![100], "water binds only its uniform");
                 assert!(src.contains("globals.time") && src.contains("view.world_position"));
+            } else if defs.contains(&"POZ2_PLAIN") {
+                let last = if defs.contains(&"COH2_SEATED") { 114 } else { 110 };
+                let all: Vec<u32> = (100..=last).filter(|b| ![105, 106].contains(b)).collect();
+                assert_eq!(bound, all, "{defs:?}: no specular maps");
+                assert!(!src.contains("globals.time"));
             } else if defs.contains(&"COH2_SEATED") {
                 assert_eq!(bound, (100..=114).collect::<Vec<_>>(), "the terrain's bindings and the skirt's own");
                 assert!(!src.contains("globals.time"));
@@ -10018,7 +10025,7 @@ mod tests {
         );
         assert!(COH2_TERRAIN_WESL.contains("textureSampleGrad"));
         assert!(COH2_TERRAIN_WESL.contains("unpack_rotated_ts_normal"));
-        assert!(COH2_TERRAIN_WESL.contains("overlay_weights[0] = max(0.0, 1.0 - overlay_sum)"));
+        assert!(COH2_TERRAIN_WESL.contains("let base_w = max(0.0, 1.0 - overlay_sum);"));
 
         // 3. DirectX `-Y` orientation verified geometrically on convex dirt pile & concave crater.
         let mound_bytes = vfs
@@ -10483,7 +10490,7 @@ mod tests {
         );
         // Detail goes in before the final normal and roughness, after the weighted blend.
         let detail = w.find("let d_uv").unwrap();
-        assert!(detail > w.find("albedo = albedo_acc / total_w").unwrap());
+        assert!(detail > w.find("albedo = sum.albedo / total_w").unwrap());
         assert!(detail < w.find("albedo = albedo * relief").unwrap());
         assert!(detail < w.find("pbr_input.N = apply_tangent_normal").unwrap());
         // CPU mirror of detail_fade: full detail while a detail tile spans >= 160 px,
@@ -11112,6 +11119,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// On a card that takes blocks the bumps of a road keep their third channel, which is not what
+    /// the other two would give, and its roughness stays in the second one, where Bevy looks for it
+    /// only in a sheet of more than two.
+    #[test]
+    fn the_bumps_and_the_roughness_of_a_road_keep_all_their_channels() {
+        struct Card(Assets<Image>);
+        impl TextureStore for Card {
+            fn put(&mut self, image: Image) -> Handle<Image> {
+                self.0.put(image)
+            }
+            fn finish(&self) -> crate::texture_pack::Finish {
+                crate::texture_pack::Finish { blocks: true, max_px: None }
+            }
+        }
+        let texels = |t: [u8; 4]| t.repeat(8 * 8);
+        let mut roads = [OverlayBatch {
+            texture_stem: String::new(),
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            indices: Vec::new(),
+            diffuse_rgba: texels([90, 80, 60, 200]),
+            diffuse_width: 8,
+            diffuse_height: 8,
+            normal_rgba: texels([150, 110, 160, 255]),
+            normal_width: 8,
+            normal_height: 8,
+            metallic_roughness_rgba: texels([0, 220, 0, 255]),
+            metallic_roughness_width: 8,
+            metallic_roughness_height: 8,
+            diffuse_has_coverage: true,
+        }];
+        let mut card = Card(Assets::default());
+        let made = overlay_images(&mut roads, true, &mut card).remove(0);
+        let formats = made.map(|image| card.0.get(&image.expect("all three")).unwrap().texture_descriptor.format);
+        use TextureFormat as F;
+        assert_eq!(formats, [F::Bc3RgbaUnormSrgb, F::Bc7RgbaUnorm, F::Bc7RgbaUnorm]);
     }
 
     /// M27 Lane B (Langres verge streaks): road ribbons and ground decals light exactly
@@ -11771,7 +11818,7 @@ mod m82_tests {
         assert!(COH2_TERRAIN_WESL.contains(&format!("const LAYER_MIN_WEIGHT: f32 = {TERRAIN_LAYER_MIN_WEIGHT:?};")));
         assert!(COH2_TERRAIN_WESL.contains("LAYER_MIN_WEIGHT) {"), "faint layers are skipped");
         assert!(!COH2_TERRAIN_WESL.contains("fn layer_weight("), "one weight fetch a slice, not one a layer");
-        assert!(COH2_TERRAIN_WESL.contains("let total_w = max(used_w, 1e-4);"), "the blend is renormalised");
+        assert!(COH2_TERRAIN_WESL.contains("let total_w = max(sum.used_w, 1e-4);"), "the blend is renormalised");
         // A skipped layer could move a pixel by about one 8-bit step at the very most
         // (a white layer over black ground).
         assert!(TERRAIN_LAYER_MIN_WEIGHT * 255.0 <= 1.05 && TERRAIN_LAYER_MIN_WEIGHT > 0.0);

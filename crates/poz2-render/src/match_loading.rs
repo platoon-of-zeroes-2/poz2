@@ -143,7 +143,10 @@ fn read_map(vfs: &Vfs, map: ScenarioMap, step: &dyn Fn(LoadStep)) -> ReadMap {
 
 /// Loading frames that are drawn before the launch may block the main thread. The renderer
 /// works one frame behind, so the first of them is on the screen when the second is done.
-const FRAMES_AHEAD: u32 = 2;
+///
+/// The last battlefield is taken off the graphics card meanwhile ([`crate::old_battlefield`]).
+/// Bevy lets go of it in the first two frames and the card is done with it two later.
+const FRAMES_AHEAD: u32 = 5;
 /// Waiting for those frames ends here at the latest, whatever became of the screen.
 const FRAMES_AT_MOST: Duration = Duration::from_secs(1);
 
@@ -210,6 +213,11 @@ impl MatchLoader {
         self.announced = None;
         // Without a thread it is read here, behind the frame that is up now.
         Some(self.ready.take().map_or_else(|| read_match(&source(), &plan, &|_| {}), |(_, read)| read))
+    }
+
+    /// The next match has been read, with a map, and only waits for its loading frames.
+    pub(crate) fn has_a_map(&self) -> bool {
+        self.ready.as_ref().is_some_and(|(_, read)| read.map.is_ok())
     }
 
     /// Nothing is to be launched. A thread that still reads finishes on its own.

@@ -433,6 +433,7 @@ pub(crate) fn sync_parachute_flares(
         // Smoke pours off the star and is left behind as it sinks and drifts.
         let Some(shared) = shared.as_deref() else { continue };
         let a_second = match quality {
+            GraphicsQuality::UltraLow => 1.4,
             GraphicsQuality::Low => 2.0,
             GraphicsQuality::Medium => 3.5,
             GraphicsQuality::High => 5.5,

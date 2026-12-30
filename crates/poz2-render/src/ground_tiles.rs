@@ -98,8 +98,13 @@ impl Tile {
         (z0..=z1).flat_map(move |iz| &all[iz * width + x0..=iz * width + x1])
     }
 
-    /// The tile as `ground` looks now.
+    /// The tile as `ground` looks now, packed for the card.
     fn mesh(&self, ground: &Mesh) -> Option<Mesh> {
+        self.piece(ground).map(crate::mesh_pack::small)
+    }
+
+    /// The tile with all its vertices have in `ground`, to the bit.
+    fn piece(&self, ground: &Mesh) -> Option<Mesh> {
         use VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
         let grid = grid_of(ground)?;
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
@@ -255,7 +260,7 @@ mod tests {
     }
 
     fn cut(ground: &Mesh) -> Vec<Mesh> {
-        Tile::cut(ground).expect("a ground").iter().map(|t| t.mesh(ground).unwrap()).collect()
+        Tile::cut(ground).expect("a ground").iter().map(|t| t.piece(ground).unwrap()).collect()
     }
 
     /// Each triangle of the ground is in one tile, with everything its corners have, on hills
@@ -333,7 +338,15 @@ mod tests {
         let whole = meshes.get(&world.get::<Mesh3d>(ground).unwrap().0).unwrap();
         assert_eq!(whole.asset_usage, RenderAssetUsages::MAIN_WORLD, "it is not drawn itself");
         let drawn = || tiles.iter().map(|t| meshes.get(t.0).unwrap());
-        assert_eq!(triangles(drawn()), triangles([whole]));
+        // Packing leaves the places alone, and rounds the rest.
+        let places = |mesh: &Mesh| {
+            let mut bare = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD);
+            bare.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions(mesh).unwrap().to_vec());
+            bare.insert_indices(mesh.indices().unwrap().clone());
+            bare
+        };
+        let shown: Vec<Mesh> = drawn().map(places).collect();
+        assert_eq!(triangles(&shown), triangles([&places(whole)]));
         assert_eq!(tiles.iter().map(|t| t.2).sum::<usize>(), triangles([whole]).0);
         for (mesh, (_, bounds, _)) in drawn().zip(&tiles) {
             assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);

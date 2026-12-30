@@ -49,7 +49,7 @@ fn spawned(vfs: &Vfs, ebp: &str) -> Vec<StandardMaterial> {
         &mut materials,
         &mut Assets::default(),
         &mut images,
-        false,
+        PropLook::full(false),
     );
     queue.apply(&mut world);
     let mut parts = world.query::<&MeshMaterial3d<StandardMaterial>>();

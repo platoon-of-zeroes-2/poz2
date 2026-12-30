@@ -14,6 +14,18 @@ pub enum RgtPixelFormat {
     Rgba8, // Uncompressed 32-bit BGRA/RGBA (TFMT format 0/2)
 }
 
+impl RgtPixelFormat {
+    /// Bytes of one level of `width` × `height` texels.
+    pub fn level_bytes(self, width: u32, height: u32) -> usize {
+        let blocks = crate::bcn::blocks_along(width) as usize * crate::bcn::blocks_along(height) as usize;
+        match self {
+            Self::Bc1 => blocks * 8,
+            Self::Bc2 | Self::Bc3 => blocks * 16,
+            Self::Rgba8 => width as usize * height as usize * 4,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RgtTexture {
     pub width: u32,
@@ -53,132 +65,47 @@ impl RgtTexture {
             .collect())
     }
 
-    /// Size, format and the slices of mip 0 (never empty).
-    fn parse_slices(bytes: &[u8]) -> Result<(u32, u32, RgtPixelFormat, Vec<Vec<u8>>)> {
-        let chunky = ChunkyFile::parse(bytes)?;
-        let dxtc = find_chunk_recursive(&chunky.chunks, "DXTC")
-            .ok_or_else(|| ArtError::InvalidRgt("missing FOLD:DXTC chunk".into()))?;
-        let tfmt = dxtc
-            .find_child("TFMT")
-            .ok_or_else(|| ArtError::InvalidRgt("missing DATA:TFMT chunk".into()))?;
-        let tman = dxtc
-            .find_child("TMAN")
-            .ok_or_else(|| ArtError::InvalidRgt("missing DATA:TMAN chunk".into()))?;
-        let tdat = dxtc
-            .find_child("TDAT")
-            .ok_or_else(|| ArtError::InvalidRgt("missing DATA:TDAT chunk".into()))?;
-
-        if tfmt.data.len() < 20 {
-            return Err(ArtError::InvalidRgt("TFMT shorter than 20 bytes".into()));
-        }
-        let mut fc = Cursor::new(tfmt.data);
-        let width = fc.read_u32::<LittleEndian>()?;
-        let height = fc.read_u32::<LittleEndian>()?;
-        let _depth = fc.read_u32::<LittleEndian>()?;
-        let _ttype = fc.read_u32::<LittleEndian>()?;
-        let fmt_id = fc.read_u32::<LittleEndian>()?;
-
-        let format = match fmt_id {
-            13 | 22 => RgtPixelFormat::Bc1,
-            14 | 23 => RgtPixelFormat::Bc2,
-            15 | 24 => RgtPixelFormat::Bc3,
-            0 | 2 => RgtPixelFormat::Rgba8,
-            other => {
-                return Err(ArtError::InvalidRgt(format!(
-                    "unsupported RGT TFMT format id {other}"
-                )));
-            }
-        };
-
-        if tman.data.len() < 4 {
-            return Err(ArtError::InvalidRgt("TMAN truncated".into()));
-        }
-        let mut mc = Cursor::new(tman.data);
-        let mip_count = mc.read_u32::<LittleEndian>()? as usize;
-        if mip_count == 0 || 4 + mip_count * 8 > tman.data.len() {
-            return Err(ArtError::InvalidRgt(format!(
-                "invalid TMAN mip_count {mip_count}"
-            )));
-        }
-
-        // TMAN stores interleaved (uncompressed_rec_size, stored_rec_size) pairs per mip,
-        // ordered from smallest (1x1) to largest (mip 0 = full width x height).
-        let mut pairs = Vec::with_capacity(mip_count);
-        for _ in 0..mip_count {
-            let uncomp = mc.read_u32::<LittleEndian>()? as usize;
-            let stored = mc.read_u32::<LittleEndian>()? as usize;
-            pairs.push((uncomp, stored));
-        }
-
-        let mut offset = 0usize;
-        let mut records = Vec::with_capacity(pairs.len());
-        for &(uncomp_rec, stored_rec) in &pairs {
-            if offset + stored_rec > tdat.data.len() {
+    /// The whole mip chain as the file has it, from the full size down, still in its blocks.
+    ///
+    /// Ends at the first level that is missing, cannot be unpacked or is not half of the one
+    /// before, so what is there can go to a graphics card as it stands. Files that pack several
+    /// slices into a level give the first slice of each, as [`RgtTexture::parse`] does.
+    pub fn parse_levels(bytes: &[u8]) -> Result<Vec<Self>> {
+        let file = RgtFile::open(bytes)?;
+        let mut levels: Vec<Self> = Vec::new();
+        for record in file.records.iter().rev() {
+            let Some((width, height, mut slices)) = file.unpack(record) else { break };
+            let wanted = match levels.last() {
+                None => (file.width, file.height),
+                Some(above) => ((above.width / 2).max(1), (above.height / 2).max(1)),
+            };
+            let data = slices.swap_remove(0);
+            if (width, height) != wanted || data.len() != file.format.level_bytes(width, height) {
                 break;
             }
-            records.push((uncomp_rec, stored_rec, &tdat.data[offset..offset + stored_rec]));
-            offset += stored_rec;
+            levels.push(Self { width, height, format: file.format, data });
         }
+        if levels.is_empty() {
+            // Mip 0 by whatever way there is to it, or the reason there is none.
+            levels.push(Self::parse(bytes)?);
+        }
+        Ok(levels)
+    }
 
+    /// Size, format and the slices of mip 0 (never empty).
+    fn parse_slices(bytes: &[u8]) -> Result<(u32, u32, RgtPixelFormat, Vec<Vec<u8>>)> {
+        let file = RgtFile::open(bytes)?;
+        let (width, height) = (file.width, file.height);
         // Only mip 0 is kept. It comes last, so the smaller ones are unpacked only when it
         // cannot be.
         let mut best: Option<(u32, u32, Vec<Vec<u8>>)> = None;
-        for (uncomp_rec, stored_rec, slice) in records.into_iter().rev() {
-            let mut raw_rec: Vec<u8> = if stored_rec < uncomp_rec {
-                // Entire mip record (including its 16-byte mip header) or payload after 16-byte header may be zlib-compressed.
-                if slice.len() >= 2 && slice[0] == 0x78 {
-                    let mut dec = ZlibDecoder::new(Cursor::new(slice));
-                    let mut out = Vec::with_capacity(uncomp_rec);
-                    if dec.read_to_end(&mut out).is_ok() {
-                        out
-                    } else {
-                        continue;
-                    }
-                } else if slice.len() > 18 && slice[16] == 0x78 {
-                    let mut dec = ZlibDecoder::new(Cursor::new(&slice[16..]));
-                    let mut out = Vec::with_capacity(uncomp_rec);
-                    out.extend_from_slice(&slice[..16]);
-                    if dec.read_to_end(&mut out).is_ok() {
-                        out
-                    } else {
-                        continue;
-                    }
-                } else {
-                    slice.to_vec()
-                }
-            } else {
-                slice.to_vec()
-            };
-
-            if raw_rec.len() < 16 {
-                continue;
+        for record in file.records.iter().rev() {
+            let Some((mw, mh, payload)) = file.unpack(record) else { continue };
+            if best.as_ref().is_none_or(|b| mw > b.0) {
+                best = Some((mw, mh, payload));
             }
-            let mut rc = Cursor::new(&raw_rec[..16]);
-            let _lvl = rc.read_u32::<LittleEndian>()?;
-            let mw = rc.read_u32::<LittleEndian>()?;
-            let mh = rc.read_u32::<LittleEndian>()?;
-            let msz = rc.read_u32::<LittleEndian>()? as usize;
-            if msz > 0 && 16 + msz <= raw_rec.len() && mw > 0 && mh > 0 {
-                // The header's size is one slice's; a substance set's record holds six.
-                let mut payload: Vec<Vec<u8>> = if raw_rec.len() - 16 < 2 * msz {
-                    raw_rec.truncate(16 + msz);
-                    raw_rec.drain(..16);
-                    vec![raw_rec]
-                } else {
-                    raw_rec[16..].chunks_exact(msz).map(<[u8]>::to_vec).collect()
-                };
-                if format == RgtPixelFormat::Rgba8 {
-                    // Convert BGRA -> RGBA
-                    for px in payload.iter_mut().flat_map(|slice| slice.as_chunks_mut::<4>().0) {
-                        px.swap(0, 2);
-                    }
-                }
-                if best.as_ref().is_none_or(|b| mw > b.0) {
-                    best = Some((mw, mh, payload));
-                }
-                if (mw, mh) == (width, height) {
-                    break;
-                }
+            if (mw, mh) == (width, height) {
+                break;
             }
         }
 
@@ -192,12 +119,7 @@ impl RgtTexture {
                 "mip 0 {width}x{height} not decodable (largest decoded mip {bw}x{bh})"
             )));
         }
-        Ok((
-            if bw > 0 { bw } else { width },
-            if bh > 0 { bh } else { height },
-            format,
-            data,
-        ))
+        Ok((bw, bh, file.format, data))
     }
 
     /// The `TFMT` (mip 0) size an `.rgt` declares, without decoding any mip data.
@@ -309,6 +231,136 @@ impl RgtTexture {
             }
         }
         out
+    }
+}
+
+/// One mip level of an `.rgt` as it lies in the file.
+struct RgtRecord<'a> {
+    /// Its size once unpacked, header included.
+    unpacked: usize,
+    stored: &'a [u8],
+}
+
+/// An `.rgt` opened up to its mip records, none of them unpacked yet.
+struct RgtFile<'a> {
+    width: u32,
+    height: u32,
+    format: RgtPixelFormat,
+    /// From the smallest (1x1) to the largest (mip 0).
+    records: Vec<RgtRecord<'a>>,
+}
+
+impl<'a> RgtFile<'a> {
+    fn open(bytes: &'a [u8]) -> Result<Self> {
+        let chunky = ChunkyFile::parse(bytes)?;
+        let dxtc = find_chunk_recursive(&chunky.chunks, "DXTC")
+            .ok_or_else(|| ArtError::InvalidRgt("missing FOLD:DXTC chunk".into()))?;
+        let tfmt = dxtc
+            .find_child("TFMT")
+            .ok_or_else(|| ArtError::InvalidRgt("missing DATA:TFMT chunk".into()))?;
+        let tman = dxtc
+            .find_child("TMAN")
+            .ok_or_else(|| ArtError::InvalidRgt("missing DATA:TMAN chunk".into()))?;
+        let tdat = dxtc
+            .find_child("TDAT")
+            .ok_or_else(|| ArtError::InvalidRgt("missing DATA:TDAT chunk".into()))?;
+
+        if tfmt.data.len() < 20 {
+            return Err(ArtError::InvalidRgt("TFMT shorter than 20 bytes".into()));
+        }
+        let mut fc = Cursor::new(tfmt.data);
+        let width = fc.read_u32::<LittleEndian>()?;
+        let height = fc.read_u32::<LittleEndian>()?;
+        let _depth = fc.read_u32::<LittleEndian>()?;
+        let _ttype = fc.read_u32::<LittleEndian>()?;
+        let fmt_id = fc.read_u32::<LittleEndian>()?;
+
+        let format = match fmt_id {
+            13 | 22 => RgtPixelFormat::Bc1,
+            14 | 23 => RgtPixelFormat::Bc2,
+            15 | 24 => RgtPixelFormat::Bc3,
+            0 | 2 => RgtPixelFormat::Rgba8,
+            other => {
+                return Err(ArtError::InvalidRgt(format!(
+                    "unsupported RGT TFMT format id {other}"
+                )));
+            }
+        };
+
+        if tman.data.len() < 4 {
+            return Err(ArtError::InvalidRgt("TMAN truncated".into()));
+        }
+        let mut mc = Cursor::new(tman.data);
+        let mip_count = mc.read_u32::<LittleEndian>()? as usize;
+        if mip_count == 0 || 4 + mip_count * 8 > tman.data.len() {
+            return Err(ArtError::InvalidRgt(format!(
+                "invalid TMAN mip_count {mip_count}"
+            )));
+        }
+
+        // TMAN stores interleaved (uncompressed_rec_size, stored_rec_size) pairs per mip,
+        // ordered from smallest (1x1) to largest (mip 0 = full width x height).
+        let mut pairs = Vec::with_capacity(mip_count);
+        for _ in 0..mip_count {
+            let uncomp = mc.read_u32::<LittleEndian>()? as usize;
+            let stored = mc.read_u32::<LittleEndian>()? as usize;
+            pairs.push((uncomp, stored));
+        }
+
+        let mut offset = 0usize;
+        let mut records = Vec::with_capacity(pairs.len());
+        for (unpacked, stored) in pairs {
+            let Some(data) = tdat.data.get(offset..offset + stored) else { break };
+            records.push(RgtRecord { unpacked, stored: data });
+            offset += stored;
+        }
+        Ok(Self { width, height, format, records })
+    }
+
+    /// Size and slices (never empty) of one mip level, or `None` when it cannot be unpacked.
+    fn unpack(&self, record: &RgtRecord) -> Option<(u32, u32, Vec<Vec<u8>>)> {
+        let slice = record.stored;
+        let inflate = |head: &[u8], packed: &[u8]| -> Option<Vec<u8>> {
+            let mut out = Vec::with_capacity(record.unpacked);
+            out.extend_from_slice(head);
+            ZlibDecoder::new(Cursor::new(packed)).read_to_end(&mut out).ok()?;
+            Some(out)
+        };
+        // The entire record (its 16-byte mip header with it) or what follows the header may be
+        // zlib-compressed.
+        let mut raw = if slice.len() >= record.unpacked {
+            slice.to_vec()
+        } else if slice.len() >= 2 && slice[0] == 0x78 {
+            inflate(&[], slice)?
+        } else if slice.len() > 18 && slice[16] == 0x78 {
+            inflate(&slice[..16], &slice[16..])?
+        } else {
+            slice.to_vec()
+        };
+        if raw.len() < 16 {
+            return None;
+        }
+        // Level, width, height, bytes.
+        let word = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
+        let (width, height, size) = (word(4), word(8), word(12) as usize);
+        if size == 0 || 16 + size > raw.len() || width == 0 || height == 0 {
+            return None;
+        }
+        // The header's size is one slice's; a substance set's record holds six.
+        let mut payload: Vec<Vec<u8>> = if raw.len() - 16 < 2 * size {
+            raw.truncate(16 + size);
+            raw.drain(..16);
+            vec![raw]
+        } else {
+            raw[16..].chunks_exact(size).map(<[u8]>::to_vec).collect()
+        };
+        if self.format == RgtPixelFormat::Rgba8 {
+            // Convert BGRA -> RGBA
+            for px in payload.iter_mut().flat_map(|slice| slice.as_chunks_mut::<4>().0) {
+                px.swap(0, 2);
+            }
+        }
+        Some((width, height, payload))
     }
 }
 
@@ -575,7 +627,7 @@ pub fn f32_to_f16_bits(v: f32) -> u16 {
     sign | (half.min(0x7BFF) as u16)
 }
 
-fn rgb565_to_rgb8(c: u16) -> [u8; 3] {
+pub(crate) fn rgb565_to_rgb8(c: u16) -> [u8; 3] {
     let r = ((c >> 11) & 0x1f) as u8;
     let g = ((c >> 5) & 0x3f) as u8;
     let b = (c & 0x1f) as u8;
@@ -594,7 +646,7 @@ fn decode_bc2_alpha(b: &[u8]) -> [u8; 16] {
     out
 }
 
-fn decode_bc3_alpha(b: &[u8]) -> [u8; 16] {
+pub(crate) fn decode_bc3_alpha(b: &[u8]) -> [u8; 16] {
     let a0 = b[0];
     let a1 = b[1];
     let mut lut = [0u8; 8];
@@ -625,7 +677,7 @@ fn decode_bc3_alpha(b: &[u8]) -> [u8; 16] {
     out
 }
 
-fn find_chunk_recursive<'a>(chunks: &'a [Chunk<'a>], id: &str) -> Option<&'a Chunk<'a>> {
+fn find_chunk_recursive<'b, 'a>(chunks: &'b [Chunk<'a>], id: &str) -> Option<&'b Chunk<'a>> {
     for c in chunks {
         if c.id_str() == id {
             return Some(c);

@@ -23,6 +23,11 @@ mod graphics_presets;
 mod input;
 mod keybinds;
 mod memory_budget;
+mod memory_tour;
+mod bevy_slips;
+mod card_ledger;
+mod old_battlefield;
+mod render_scale;
 mod menu_scene;
 mod match_loading;
 mod match_opening;
@@ -32,6 +37,10 @@ mod mesh_memory;
 mod perf_trace;
 mod qol;
 mod setup_screen;
+mod loose_sheets;
+mod mesh_pack;
+mod on_first_use;
+mod texture_pack;
 mod texture_upload;
 mod updater;
 
@@ -105,6 +114,7 @@ mod showcase_capture;
 mod ui_chrome;
 mod ui_font;
 mod ui_park;
+mod ui_rest;
 mod ui_layout_fixes;
 mod ui_scroll;
 mod weapon_silhouettes;
@@ -128,6 +138,7 @@ mod tank_recoil;
 mod tank_wrecks;
 mod team_weapon_phase;
 mod team_weapon_rig;
+mod unit_sheets;
 mod units;
 mod vehicle_meshes;
 mod walk_motion;
@@ -181,6 +192,7 @@ mod building_wear;
 mod house_walls;
 mod ice_surface;
 mod map_skins;
+mod plain_ground;
 mod props;
 mod sky_ibl;
 mod spatial_audio;
@@ -275,7 +287,7 @@ use flate2::write::ZlibEncoder;
 use anyhow::Result;
 use bevy::app::AppExit;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
-use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
 use bevy::prelude::*;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -434,6 +446,11 @@ struct Args {
     /// with vsync off, print mean / median / 1%-low FPS, and exit.
     #[arg(long)]
     fps_bench: Option<f32>,
+
+    /// With `--fps-bench`: instead of the frame rate, print what the graphics card holds on each
+    /// of these maps (`a,b`) and in the menu, twice round, to see that nothing stays behind.
+    #[arg(long, requires = "fps_bench")]
+    memory_tour: Option<String>,
 
     /// Join a `poz2-net` session server (`poz2-server`) at this address, e.g.
     /// `10.0.0.20:7777`, ready up automatically and play its match in lockstep with
@@ -711,7 +728,7 @@ struct InitialTerrainTextures {
     minimap: Option<RgbaImage>,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 struct TerrainMaterials {
     splat_mat: Handle<StandardMaterial>,
     minimap_mat: Handle<StandardMaterial>,
@@ -2309,11 +2326,12 @@ fn coat_vehicles_for_season(
     mut lib: ResMut<UnitRenderLibrary>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    sheets: Option<Res<unit_sheets::UnitSheets>>,
     mut sewing: Local<Vec<(UnitArtKind, Task<units::NewCoat>)>>,
     mut looked: Local<Option<(u64, usize, usize)>>,
 ) {
     // The library is written only when there is something to paint: others watch it for changes.
-    if lib.in_winter_paint() != paint.0 {
+    if lib.in_winter_paint() != paint.0 || (paint.is_changed() && lib.has_coats()) {
         sewing.clear();
         *looked = None;
         lib.change_season(paint.0);
@@ -2334,21 +2352,23 @@ fn coat_vehicles_for_season(
                 .map(|w| UnitArtKind::for_retail_squad(w.faction.code(), w.role, &w.retail_squad, &w.display_name))
                 .filter(|k| lib.wants_coat(*k) || lib.awaits_coat(*k)),
         );
-        let max_px = graphics_presets::profile_of(options.as_deref()).texture_px;
+        let finish = upload.finish(graphics_presets::profile_of(options.as_deref()).texture_px);
         let seen: Vec<UnitArtKind> =
             world.squads.values().map(|sq| squad_art_kind(world, sq)).chain(at_once.iter().copied()).collect();
         for kind in seen {
             if lib.wants_coat(kind) {
                 let (vfs, src) = (vfs.vfs.clone(), lib.order_coat(kind));
-                let task = AsyncComputeTaskPool::get().spawn(async move { units::sew_coat(&vfs, kind, &src, max_px) });
+                let task = AsyncComputeTaskPool::get().spawn(async move { units::sew_coat(&vfs, kind, &src, finish) });
                 sewing.push((kind, task));
             }
         }
     }
+    // A capture shows everything finished.
+    let wait = sheets.is_some_and(|s| s.always_wait);
     sewing.retain_mut(|(kind, task)| {
-        let coat = if at_once.contains(kind) { Some(block_on(task)) } else { block_on(poll_once(task)) };
+        let coat = if wait || at_once.contains(kind) { Some(block_on(task)) } else { block_on(poll_once(task)) };
         let Some(coat) = coat else { return true };
-        lib.put_on(*kind, coat, &mut materials, &mut upload.to_card(&mut images));
+        lib.put_on(*kind, coat, &mut materials, &mut upload.to_card(&mut images, "units"));
         false
     });
 }
@@ -3062,7 +3082,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     memory_budget::note("the ground was read");
     let preloaded_props = PreloadedMapProps::load_for_scene(&vfs, &map);
     memory_budget::note("the map's props were read");
-    let preloaded_units = PreloadedUnitArt::load(&vfs);
+    let preloaded_units = PreloadedUnitArt::load_models(&vfs);
     memory_budget::note("the armies were read");
     slog!(
         "Loaded {} ({:.0}m x {:.0}m, heightfield {}x{}, {} prop blueprints / {} prop textures, {} unit models)",
@@ -3332,7 +3352,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             }),
     )
     // What a match draws goes to the card as it is read, and what the load leaves over goes back.
-    .add_plugins((texture_upload::TextureUploadPlugin, memory_budget::MemoryBudgetPlugin))
+    .add_plugins((texture_upload::TextureUploadPlugin, loose_sheets::LooseSheetsPlugin, memory_budget::MemoryBudgetPlugin))
+    .add_plugins((mesh_pack::MeshRoomPlugin, on_first_use::OnFirstUsePlugin))
     .add_plugins(Coh2TerrainPlugin)
     // M85: the ground is drawn in tiles, so a shell redraws only where it landed.
     .add_plugins(ground_tiles::GroundTilesPlugin)
@@ -3364,7 +3385,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins(ui_font::UiFontPlugin { choice: ui_font })
     .add_plugins((hud_style, typography, chrome, ui_theme::UiThemePlugin))
     // M83: hidden UI screens (lobby, post-game, option sheets) leave the per-frame UI passes.
-    .add_plugins(ui_park::UiParkPlugin)
+    .add_plugins((ui_park::UiParkPlugin, ui_rest::UiRestPlugin))
     .add_plugins(mod_manager::ModManagerPlugin)
     .add_plugins(mod_hotreload::ModHotReloadPlugin)
     .add_plugins(mute_badge::MuteBadgePlugin)
@@ -3373,7 +3394,11 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins(weather_atmosphere::WeatherAtmospherePlugin)
     .init_resource::<TerrainCraterDeform>()
     .insert_resource(DirectionalLightShadowMap { size: 2048 })
+    // No lamp casts a shadow, but Bevy keeps a cube of maps for one: 24 MB at its own size.
+    .insert_resource(bevy::light::PointLightShadowMap { size: 16 })
+    .add_plugins(render_scale::RenderScalePlugin)
     .add_plugins(graphics_presets::GraphicsPresetsPlugin { limit_frames: !capture_mode && args.fps_bench.is_none() })
+    .add_plugins(unit_sheets::UnitSheetsPlugin { always_wait: capture_mode })
     .insert_resource(ClearColor(Color::srgb(0.24, 0.28, 0.34)))
     .insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.72, 0.76, 0.84),
@@ -3716,8 +3741,9 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // The main menu, a server session's place in the lobby and the way back into a running match.
     app.add_plugins(main_menu::MainMenuPlugin { open: open_menu && !capture_mode });
     // Captures and benches wait for nobody: they read a match on the spot.
-    if !capture_mode && args.fps_bench.is_none() {
+    if !capture_mode && (args.fps_bench.is_none() || args.memory_tour.is_some()) {
         app.add_plugins((match_loading::MatchLoadingPlugin, match_opening::MatchOpeningPlugin));
+        app.add_plugins(old_battlefield::OldBattlefieldPlugin);
     }
     // Automatch vetoes that last, community maps in the lobby, and the asset packer's window.
     app.add_plugins((
@@ -3960,10 +3986,14 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     );
     if let Some(secs) = args.fps_bench {
         slog!("Running --fps-bench for {secs:.0}s on {map_title} (vsync off, 6s warm-up)");
-        app.add_plugins(gpu_profile::GpuProfilePlugin)
-            .insert_resource(FpsBench::new(secs))
-            .add_systems(First, mark_fps_bench_frame_start)
-            .add_systems(Last, (fps_bench_scene_census, run_fps_bench).chain());
+        if let Some(maps) = args.memory_tour {
+            app.add_plugins(memory_tour::MemoryTourPlugin(maps));
+        } else {
+            app.add_plugins(gpu_profile::GpuProfilePlugin)
+                .insert_resource(FpsBench::new(secs))
+                .add_systems(First, mark_fps_bench_frame_start)
+                .add_systems(Last, (fps_bench_scene_census, run_fps_bench).chain());
+        }
     }
     // Milestone 67: the update overlay and the lobby's [Update & Restart] button.
     app.insert_resource(updater);
@@ -3986,6 +4016,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             win_h as u32,
         ));
     }
+    frame_threads::one_system_at_a_time(&mut app);
     app.run();
 
     Ok(())
@@ -3999,14 +4030,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
 /// 145 m keep the near cascade crisp around the units, and nothing is rendered into shadow
 /// maps that cover off-map void.
 fn sun_shadow_cascades() -> CascadeShadowConfig {
-    CascadeShadowConfigBuilder {
-        num_cascades: 3,
-        minimum_distance: 1.0,
-        first_cascade_far_bound: 42.0,
-        maximum_distance: SUN_SHADOW_MAX_DISTANCE_M,
-        overlap_proportion: 0.15,
-    }
-    .build()
+    let high = graphics_presets::DetailLevel::High.sun_shadows();
+    high.expect("the full shadows are never off").cascades()
 }
 
 /// `--fps-bench`: frame times of the live match after a warm-up.
@@ -4072,7 +4097,9 @@ fn run_fps_bench(
     sim: Res<SimResource>,
     mut bench: ResMut<FpsBench>,
     mut gpu: ResMut<gpu_profile::GpuTimes>,
+    card: Option<Res<bevy::render::renderer::RenderDevice>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    scale: Res<render_scale::SceneScale>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let dt = time.delta_secs();
@@ -4128,9 +4155,13 @@ fn run_fps_bench(
             );
         }
         if let Ok(w) = windows.single() {
-            println!("FPS BENCH WINDOW: {}x{} px", w.physical_width(), w.physical_height());
+            let scene = render_scale::picture_size(w.physical_size(), scale.0);
+            println!("FPS BENCH WINDOW: {}x{} px, battlefield {}x{} px", w.physical_width(), w.physical_height(), scene.x, scene.y);
         }
         let gpu: Vec<String> = gpu.means().iter().map(|(name, ms)| format!("{name} {ms:.2} ms")).collect();
+        if let Some(used) = card.as_deref().and_then(card_ledger::CardUse::read) {
+            println!("FPS BENCH CARD: {}", used.summary(60));
+        }
         println!("FPS BENCH GPU: {}", if gpu.is_empty() { "the card keeps no time".into() } else { gpu.join(", ") });
         #[cfg(feature = "trace")]
         {
@@ -4396,22 +4427,18 @@ fn setup_scene(
     mut inv_bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     (mut audio_sources, options): (ResMut<Assets<AudioSource>>, Option<Res<GameOptions>>),
 ) {
-    // The ground keeps its full sheets: one picture covers the whole map.
-    let graphics_presets::GraphicsProfile { texture_px: max_px, minimap_px, .. } = graphics_presets::profile_of(options.as_deref());
+    let profile = graphics_presets::profile_of(options.as_deref());
+    let graphics_presets::GraphicsProfile { texture_px: max_px, ground_px, minimap_px, .. } = profile;
     let map = sim.world.map();
 
     // 1. Real .sgb 3D terrain mesh with GPU 512² multi-layer PBR shader + road splines & ground decals
     let minimap_state = init_minimap_state(map, init_tex.minimap.as_ref(), minimap_px, &mut images);
     let pbr_data = init_tex.pbr.take();
     let overlays_data = init_tex.overlays.take();
-    let splat_handle = init_tex
-        .splat
-        .take()
-        .map(|rgba| images.add(rgba_to_bevy_image(rgba)));
-    let minimap_handle = init_tex
-        .minimap
-        .take()
-        .map(|rgba| images.add(rgba_to_bevy_image(rgba)));
+    // The map's picture is only laid on ground that has no layers of its own.
+    let flat = pbr_data.is_none();
+    let mut laid = |rgba: Option<RgbaImage>| rgba.filter(|_| flat).map(|rgba| images.add(rgba_to_bevy_image(rgba)));
+    let (splat_handle, minimap_handle) = (laid(init_tex.splat.take()), laid(init_tex.minimap.take()));
 
     let has_any_tex = pbr_data.is_some() || splat_handle.is_some() || minimap_handle.is_some();
     let terrain_mesh = meshes.add(build_terrain_mesh(map, has_any_tex));
@@ -4433,7 +4460,7 @@ fn setup_scene(
     // the PBR arrays move into the terrain material.
     commands.insert_resource(MapSurface::build(map, pbr_data.as_ref()));
     if let Some(pbr) = pbr_data {
-        let pbr_mat = terrain_mats.add(create_terrain_pbr_material(pbr, &mut upload.to_card(&mut images)));
+        let pbr_mat = terrain_mats.add(create_terrain_pbr_material(pbr, &mut CappedTextures { inner: upload.to_card(&mut images, "terrain"), max_px: ground_px }));
         commands.spawn((
             Mesh3d(terrain_mesh),
             MeshMaterial3d(pbr_mat),
@@ -4459,7 +4486,7 @@ fn setup_scene(
             overlays,
             &mut meshes,
             &mut materials,
-            &mut upload.to_card(&mut images),
+            &mut CappedTextures { inner: upload.to_card(&mut images, "roads and decals"), max_px: ground_px },
         );
         for ent in overlay_ents {
             commands.entity(ent).insert(MapScopedEntity);
@@ -4502,20 +4529,29 @@ fn setup_scene(
         &mut meshes,
         &mut materials,
         &mut wall_mats,
-        &mut CappedTextures { inner: upload.to_card(&mut images), max_px },
-        winter,
+        &mut CappedTextures { inner: upload.to_card(&mut images, "props"), max_px },
+        props::PropLook::of(&profile, winter),
     );
     memory_budget::note("the map's props");
     println!("Spawned {spawned_count} real CoH2 3D world objects across {bp_count} blueprints.");
 
     // 1c. Upload real CoH2 infantry & tank .rgm models (with GPU skeletal skinning for infantry)
-    let mut unit_lib = UnitRenderLibrary::upload(
-        &mut preloaded_units,
-        &mut meshes,
-        &mut materials,
-        &mut CappedTextures { inner: upload.to_card(&mut images), max_px },
-        &mut inv_bindposes,
-    );
+    // Their textures follow when they are worn, but for a scene that was read with them.
+    let card = upload.card().filter(|_| preloaded_units.textures.is_empty());
+    let mut unit_lib = if let Some(card) = card {
+        let (lib, late, worn_by) =
+            UnitRenderLibrary::upload_bare(&mut preloaded_units, &mut meshes, &mut materials, &mut images, &mut inv_bindposes);
+        commands.insert_resource(unit_sheets::UnitSheets::new(late, worn_by, vfs_res.vfs.clone(), card));
+        lib
+    } else {
+        UnitRenderLibrary::upload(
+            &mut preloaded_units,
+            &mut meshes,
+            &mut materials,
+            &mut CappedTextures { inner: upload.to_card(&mut images, "units"), max_px },
+            &mut inv_bindposes,
+        )
+    };
     memory_budget::note("the armies");
     commands.insert_resource(seated::SkirtMeshes(std::mem::take(&mut unit_lib.skirts)));
     println!(
@@ -5058,6 +5094,10 @@ fn setup_scene(
 pub(crate) fn high_performance_wgpu_settings() -> bevy::render::settings::WgpuSettings {
     bevy::render::settings::WgpuSettings {
         power_preference: bevy::render::settings::PowerPreference::HighPerformance,
+        // The card's memory in small blocks: a block goes back only when nothing at all is left in
+        // it, so with big ones a third of what was taken lay idle after a few maps. Anything
+        // bigger than a block gets one of its own.
+        memory_hints: bevy::render::settings::MemoryHints::Manual { suballocated_device_memory_block_size: (2 << 20)..(4 << 20) },
         ..default()
     }
 }
@@ -6783,30 +6823,11 @@ fn sync_lobby_launch_and_chat(
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
     mut chat: ResMut<ChatState>,
-    mut corpses: ResMut<CorpseTracker>,
     mut reload: MapReloadAssets,
     mut replay: ReplaySessionParams,
     mut m41: M41LaunchParams,
     mut cam_q: Query<&mut RtsCamera>,
-    old_map_q: Query<
-        Entity,
-        Or<(
-            With<TerrainSurface>,
-            With<MapPropVisual>,
-            With<FogShroudMesh>,
-            With<MapScopedEntity>,
-            With<SquadVisual>,
-            With<BuildingVisual>,
-            With<FieldDefenseVisual>,
-            With<SmokeVisual>,
-            With<OverheadHealthBarUi>,
-            With<TickerUi>,
-            With<PointBadgeUi>,
-            With<BattlefieldCorpse>,
-            Or<(With<CrushingProp>, With<falling_trees::FallingTree>)>,
-            Or<(With<DebrisChunk>, With<CombatVfxParticle>)>,
-        )>,
-    >,
+    mut old: old_battlefield::OldBattlefield,
 ) {
     if pause_menu.restart_requested {
         pause_menu.restart_requested = false;
@@ -6923,13 +6944,11 @@ fn sync_lobby_launch_and_chat(
     }
 
     // Despawn old map entities cleanly
-    for ent in &old_map_q {
-        commands.entity(ent).despawn();
-    }
-    corpses.prev_squads.clear();
-    corpses.spawned_corpses.clear();
+    old.clear(&mut commands);
     control_groups::leave_match(&mut ctrl);
     postgame.reset();
+
+    let profile = graphics_presets::profile_of(reload.options.as_deref());
 
     // Rebuild minimap, GPU PBR terrain + roads/decals, props, territory borders, and fog shroud for the chosen map
     let has_splat = pbr_terrain.is_some() || splat_img.is_some();
@@ -6938,8 +6957,10 @@ fn sync_lobby_launch_and_chat(
         .mm
         .reload_for_map(&new_map, minimap_img.as_ref(), &mut reload.images);
 
-    let splat_handle = splat_img.map(|rgba| reload.images.add(rgba_to_bevy_image(rgba)));
-    let minimap_handle = minimap_img.map(|rgba| reload.images.add(rgba_to_bevy_image(rgba)));
+    // The map's picture is only laid on ground that has no layers of its own.
+    let flat = pbr_terrain.is_none();
+    let splat_handle = splat_img.filter(|_| flat).map(|rgba| reload.images.add(rgba_to_bevy_image(rgba)));
+    let minimap_handle = minimap_img.filter(|_| flat).map(|rgba| reload.images.add(rgba_to_bevy_image(rgba)));
     let has_any_tex = pbr_terrain.is_some() || splat_handle.is_some() || minimap_handle.is_some();
     let terrain_mesh = reload.meshes.add(build_terrain_mesh(&new_map, has_any_tex));
     let splat_mat = reload.materials.add(StandardMaterial {
@@ -6960,7 +6981,7 @@ fn sync_lobby_launch_and_chat(
     if let Some(pbr) = pbr_terrain {
         let pbr_mat = reload
             .terrain_mats
-            .add(create_terrain_pbr_material(pbr, &mut reload.upload.to_card(&mut reload.images)));
+            .add(create_terrain_pbr_material(pbr, &mut CappedTextures { inner: reload.upload.to_card(&mut reload.images, "terrain"), max_px: profile.ground_px }));
         commands.spawn((
             Mesh3d(terrain_mesh),
             MeshMaterial3d(pbr_mat),
@@ -6985,7 +7006,10 @@ fn sync_lobby_launch_and_chat(
         terrain_overlays,
         &mut reload.meshes,
         &mut reload.materials,
-        &mut reload.upload.to_card(&mut reload.images),
+        &mut CappedTextures {
+            inner: reload.upload.to_card(&mut reload.images, "roads and decals"),
+            max_px: profile.ground_px,
+        },
     );
     for ent in overlay_ents {
         commands.entity(ent).insert(MapScopedEntity);
@@ -7025,10 +7049,10 @@ fn sync_lobby_launch_and_chat(
         &mut reload.materials,
         &mut reload.wall_mats,
         &mut CappedTextures {
-            inner: reload.upload.to_card(&mut reload.images),
-            max_px: graphics_presets::profile_of(reload.options.as_deref()).texture_px,
+            inner: reload.upload.to_card(&mut reload.images, "props"),
+            max_px: profile.texture_px,
         },
-        winter,
+        props::PropLook::of(&profile, winter),
     );
 
     reload.borders.segments = new_map
@@ -8167,6 +8191,8 @@ struct StealthMaterialCache {
     to_normal: HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>,
     /// Squads drawn translucent now.
     translucent: HashSet<SquadId>,
+    /// [`UnitRenderLibrary::hung_up`] when these were made.
+    hung_up: u32,
 }
 
 /// M68 BUG-264: see-through camo variants of radio beacon materials and the state each
@@ -8221,8 +8247,14 @@ fn sync_stealth_translucency(
     children: Query<&Children>,
     mut mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
     mut assets: ResMut<Assets<StandardMaterial>>,
+    lib: Option<Res<UnitRenderLibrary>>,
     mut cache: Local<StealthMaterialCache>,
 ) {
+    // The winter coats of the last match leave the graphics card, and what was copied from them.
+    let hung_up = lib.map_or(0, |lib| lib.hung_up);
+    if cache.hung_up != hung_up {
+        *cache = StealthMaterialCache { hung_up, ..default() };
+    }
     for (root, vis) in &roots {
         let want = sim
             .world
@@ -14240,7 +14272,7 @@ fn draw_tactical_gizmos(
     mut ping_preview: Local<(Option<(u32, u32)>, Option<VehicleMovePreview>)>,
     queue_cams: Query<&RtsCamera>,
     options: Option<Res<GameOptions>>,
-    (craters, drawn): (Option<Res<TerrainCraterDeform>>, Option<Res<DrawnSoldierSpots>>),
+    (craters, drawn, eyes): (Option<Res<TerrainCraterDeform>>, Option<Res<DrawnSoldierSpots>>, Query<&bevy::camera::primitives::Frustum, With<Camera3d>>),
 ) {
     // The ground as it is drawn: a dot in a crater lies on its floor.
     let dug_ground = |x: f32, z: f32| sim.world.dug_surface_at(x, z, crater_offset_at(craters.as_deref(), x, z));
@@ -14270,6 +14302,14 @@ fn draw_tactical_gizmos(
     // itself is a dark-edged bright dashed ring lifted above the sheet.
     let pulse_t = time.elapsed_secs();
     for pt in &sim.world.points {
+        // Nor is a ring laid on ground that nobody sees.
+        let around = bevy::camera::primitives::Sphere {
+            center: Vec3::new(pt.x, sim.world.surface_at(pt.x, pt.z), pt.z).into(),
+            radius: fog::CAPTURE_RADIUS_M * 2.0,
+        };
+        if !eyes.is_empty() && !eyes.iter().any(|eye| eye.intersects_sphere(&around, false)) {
+            continue;
+        }
         // M87: an enemy's capture under the fog of war leaves the ring at rest.
         let pt = &sim.point_as_seen(pt);
         let mut style = capture_ring_style(pt.owner_team, pt.capturing_team, local_team);
@@ -16612,7 +16652,7 @@ fn sync_combat_vfx(
                     .map_or(SurfaceMaterialKind::Grass, |s| s.material_at(world, muzzle.x, muzzle.z)),
                 bore_mm: battle_fx::shot_bore_mm(world, shot),
                 k: cannon_smoke_scale(world, shot),
-                quality: if full { quality } else { graphics_presets::GraphicsQuality::Low },
+                quality: if full { quality } else { quality.min(graphics_presets::GraphicsQuality::Low) },
             }
         };
         for (shot_idx, shot) in sim.world.last_shots.iter().enumerate() {
@@ -29473,6 +29513,7 @@ fn sync_burning_house_lights(
                     ..default()
                 },
                 BurningHouseLight { building_id: b.id, seed: b.id as f32 * 1.7 },
+                graphics_presets::FireLight,
                 MapScopedEntity,
             ))
             .id();
@@ -29486,6 +29527,8 @@ fn sync_burning_house_lights(
                     Transform::from_translation(pane - Vec3::new(b.x, ground + 2.2, b.z))
                         .with_rotation(Quat::from_rotation_y(w.yaw))
                         .with_scale(Vec3::new(0.85, 1.05, 0.02)),
+                    // It glows whether or not the fire lights the street.
+                    Visibility::Visible,
                     bevy::light::NotShadowCaster,
                 ))
                 .id();
@@ -36924,12 +36967,13 @@ mod m21_render_clarity_tests {
             else {
                 continue;
             };
-            let Some(VertexAttributeValues::Float32x4(jw)) =
+            let Some(VertexAttributeValues::Unorm16x4(jw)) =
                 mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
             else {
                 continue;
             };
             for ((p, idx), w) in pos.iter().zip(ji).zip(jw) {
+                let w = w.map(|share| f32::from(share) / f32::from(u16::MAX));
                 let mut out = Vec3::ZERO;
                 for k in 0..4 {
                     if w[k] > 0.0 {

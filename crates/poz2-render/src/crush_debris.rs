@@ -152,6 +152,7 @@ pub(crate) fn sync_crush_bursts(
             spawn_crush_burst(&mut commands, &shared, pieces.as_deref(), world, e, burst);
             if let Some(hot) = hot.as_deref().filter(|_| burst.chips == CrushChips::Plate) {
                 let sparks = match battle_fx::quality_of(options.as_deref()) {
+                    graphics_presets::GraphicsQuality::UltraLow => 4,
                     graphics_presets::GraphicsQuality::Low => 8,
                     graphics_presets::GraphicsQuality::Medium => 16,
                     graphics_presets::GraphicsQuality::High => 28,

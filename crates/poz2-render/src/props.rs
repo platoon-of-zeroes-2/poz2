@@ -6,13 +6,16 @@ use bevy::prelude::*;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use poz2_art::bcn::to_byte;
 use poz2_art::{BlueprintArtIndex, RgmModel, RgtPixelFormat, RgtTexture};
 use poz2_map::PlacedEntity;
 use poz2_vfs::Vfs;
 
 use crate::engine_helpers::pixels;
+use crate::graphics_presets::GraphicsProfile;
 use crate::house_walls::{self, HouseWallMaterial};
 use crate::map_skins;
+use crate::texture_pack::{Finish, Sheet};
 use crate::texture_upload::{TextureStore, make_each};
 
 /// M86: the props that never change are drawn together.
@@ -284,7 +287,7 @@ pub fn spawn_map_props(
     materials: &mut Assets<StandardMaterial>,
     walls: &mut Assets<HouseWallMaterial>,
     images: &mut dyn TextureStore,
-    frost: bool,
+    PropLook { frost, clutter, shadow_height_m }: PropLook,
 ) -> (usize, usize) {
     let mut gpu_images: HashMap<String, Handle<Image>> = HashMap::new();
     let mut orm_images: HashMap<String, Handle<Image>> = HashMap::new();
@@ -296,7 +299,8 @@ pub fn spawn_map_props(
         |path| usage.sampled.contains(&tex_file_key(path)),
         images,
     );
-    prepare_prop_textures(vfs_textures, &usage, |out| {
+    let finish = images.finish();
+    prepare_prop_textures(vfs_textures, &usage, finish, |out| {
         if out.punched {
             remember_flag(&mut cutout_tex, &out.path);
         }
@@ -587,6 +591,7 @@ pub fn spawn_map_props(
 
     let mut spawned = 0usize;
     let mut shadowless = 0usize;
+    let (mut left_out, mut share) = (0usize, 0.0f32);
     let mut bounds = PropMeshBounds::default();
     let mut placed_parts: Vec<PlacedPart> = Vec::new();
     for inst in chosen {
@@ -597,7 +602,16 @@ pub fn spawn_map_props(
             continue;
         };
         let tf = placed.transform;
-        let casts_shadow = prop_casts_shadow(&inst.ebp_name, bp.aabb_min, bp.aabb_max, tf.scale);
+        if clutter < 1.0 && is_loose_clutter(&inst.ebp_name, bp.aabb_min, bp.aabb_max, tf.scale) {
+            // Evenly over the map, as its own list goes.
+            share += clutter;
+            if share < 1.0 {
+                left_out += 1;
+                continue;
+            }
+            share -= 1.0;
+        }
+        let casts_shadow = prop_casts_shadow(&inst.ebp_name, bp.aabb_min, bp.aabb_max, tf.scale, shadow_height_m);
         let walled = (bp.wall_min, bp.wall_max) != (bp.aabb_min, bp.aabb_max);
         bounds.by_entity.insert(inst.id, PropBounds {
             min: bp.wall_min,
@@ -623,7 +637,7 @@ pub fn spawn_map_props(
         }
         spawned += 1;
     }
-    println!("Map props: {spawned} placed, {shadowless} low clutter props skip the shadow pass.");
+    println!("Map props: {spawned} placed, {left_out} bits of clutter left out, {shadowless} low props skip the shadow pass.");
     commands.insert_resource(bounds);
     // M86: once the match itself is there (a relaunch sets it after this) it says which of
     // them may still change; the rest are joined before anything is drawn.
@@ -633,7 +647,7 @@ pub fn spawn_map_props(
 }
 
 /// Placed props shorter than this (world metres, after scale) skip the shadow pass.
-const PROP_SHADOW_MIN_HEIGHT_M: f32 = 1.8;
+pub(crate) const PROP_SHADOW_MIN_HEIGHT_M: f32 = 1.8;
 
 /// M82: ground cover that never casts a shadow, however tall: reed beds, long grass,
 /// weeds, ferns and standing wheat. Each is a stack of alpha-cut cards, placed by the
@@ -649,9 +663,9 @@ const SHADOWLESS_GROUND_COVER: &[&str] = &["reed", "grass", "weed", "fern", "whe
 /// crates) still receives shadows but does not cast one: its shadow is a few pixels at RTS
 /// zoom and it is most of a map's draw calls. Nor does ground cover of any height
 /// ([`SHADOWLESS_GROUND_COVER`], M82).
-fn prop_casts_shadow(ebp_name: &str, aabb_min: Vec3, aabb_max: Vec3, scale: Vec3) -> bool {
+fn prop_casts_shadow(ebp_name: &str, aabb_min: Vec3, aabb_max: Vec3, scale: Vec3, min_height_m: f32) -> bool {
     let e = ebp_name.to_ascii_lowercase();
-    if is_building_prop(&e) || e.contains("wall") {
+    if is_building_prop(&e) || (e.contains("wall") && min_height_m <= PROP_SHADOW_MIN_HEIGHT_M) {
         return true;
     }
     if contains_any(&e, SHADOWLESS_GROUND_COVER) {
@@ -662,7 +676,45 @@ fn prop_casts_shadow(ebp_name: &str, aabb_min: Vec3, aabb_max: Vec3, scale: Vec3
         return true;
     }
     let height = (aabb_max.y - aabb_min.y) * scale.y.abs();
-    height >= PROP_SHADOW_MIN_HEIGHT_M
+    height >= min_height_m
+}
+
+/// What a map's props are drawn with, besides their own looks.
+#[derive(Debug, Clone, Copy)]
+pub struct PropLook {
+    /// The map lies under snow.
+    pub frost: bool,
+    /// How much of the clutter that is only there to look at is put down (0..1).
+    pub clutter: f32,
+    /// Props lower than this cast no shadow (m), but for houses.
+    pub shadow_height_m: f32,
+}
+
+impl PropLook {
+    /// Everything there is.
+    #[cfg(test)]
+    pub fn full(frost: bool) -> Self {
+        Self { frost, clutter: 1.0, shadow_height_m: PROP_SHADOW_MIN_HEIGHT_M }
+    }
+
+    pub(crate) fn of(profile: &GraphicsProfile, frost: bool) -> Self {
+        let shadow_height_m = profile.shadows.map_or(PROP_SHADOW_MIN_HEIGHT_M, |s| s.prop_height_m);
+        Self { frost, clutter: profile.clutter, shadow_height_m }
+    }
+}
+
+/// Clutter larger than this may be what a soldier crouches behind or drives round, and stays.
+const LOOSE_CLUTTER_M: Vec3 = Vec3::new(3.0, 0.7, 3.0);
+
+/// Whether a prop is there to look at alone: plants of the field, and litter too small to hide
+/// behind. Leaving it out tells a player nothing false about the ground.
+fn is_loose_clutter(ebp_name: &str, aabb_min: Vec3, aabb_max: Vec3, scale: Vec3) -> bool {
+    let e = ebp_name.to_ascii_lowercase();
+    if is_building_prop(&e) || is_canopy_prop(&e) || is_cover_prop(&e) {
+        return false;
+    }
+    let size = (aabb_max - aabb_min) * scale.abs();
+    size.cmple(LOOSE_CLUTTER_M).all() && (is_decorative_clutter(&e) || contains_any(&e, SHADOWLESS_GROUND_COVER))
 }
 
 /// Max side of a prop ORM map (spec/gloss vary slowly; 1024² is a quarter of a 2048² normal).
@@ -779,6 +831,7 @@ pub(crate) fn normal_image_rg8(w: u32, h: u32, rgba: Vec<u8>) -> Image {
 fn prepare_prop_textures(
     vfs_textures: &mut HashMap<String, RgtTexture>,
     usage: &PropTextureUsage,
+    finish: Finish,
     take: impl FnMut(PropTexOut),
 ) {
     let mut scalars: HashMap<String, (Vec<u8>, u32, u32)> = HashMap::new();
@@ -798,7 +851,7 @@ fn prepare_prop_textures(
         }
     }
     jobs.sort_by_key(|(_, t)| std::cmp::Reverse(u64::from(t.width) * u64::from(t.height)));
-    make_each(jobs, |(path, rgt)| Some(prepare_prop_texture(path, rgt, usage, &scalars)), take);
+    make_each(jobs, |(path, rgt)| Some(prepare_prop_texture(path, rgt, usage, &scalars, finish)), take);
 }
 
 fn prepare_prop_texture(
@@ -806,6 +859,7 @@ fn prepare_prop_texture(
     rgt: RgtTexture,
     usage: &PropTextureUsage,
     scalars: &HashMap<String, (Vec<u8>, u32, u32)>,
+    finish: Finish,
 ) -> PropTexOut {
     if is_normal_map_path(&path) {
         // CoH2 BC3 `_nrm` maps are DXT5nm (`R=spc, G=nrmY, B=gls, A=nrmX`); BC1 `_nrm`
@@ -829,9 +883,9 @@ fn prepare_prop_texture(
                     PROP_ORM_MAX_DIM,
                     PROP_MIN_CAVITY_AO,
                 );
-                prop_linear_image(orm.width, orm.height, orm.rgba, MipMode::Linear)
+                finish.of_shine().finish(prop_linear_image(orm.width, orm.height, orm.rgba, MipMode::Linear), Sheet::Data)
             });
-        let image = normal_image_rg8(un.width, un.height, un.normal_rgba);
+        let image = finish.finish(normal_image_rg8(un.width, un.height, un.normal_rgba), Sheet::Pair);
         return PropTexOut {
             path,
             image,
@@ -844,10 +898,12 @@ fn prepare_prop_texture(
     // files). Punched texels decode to black, so the atlas is expanded to RGBA8,
     // the black is bled away, and the material masks on the real alpha.
     let punched = usage.holed.contains(&tex_file_key(&path)) && texture_has_cutout_alpha(&rgt);
-    let image = if punched {
-        image_from_cutout_rgba(&rgt).unwrap_or_else(|| image_from_rgt(&path, rgt))
-    } else {
-        image_from_rgt(&path, rgt)
+    let cutout = if punched { image_from_cutout_rgba(&rgt) } else { None };
+    let image = match cutout {
+        Some(image) => finish.finish(image, Sheet::Alpha(None)),
+        // The name of a leaf or its shader makes a cutout too, whatever the sheet looks like.
+        None if !has_alpha(&rgt) => finish.finish(image_from_rgt(&path, &rgt), Sheet::Opaque(Some(&rgt))),
+        None => finish.finish(image_from_rgt(&path, &rgt), Sheet::Alpha(Some(&rgt))),
     };
     PropTexOut {
         path,
@@ -1772,27 +1828,37 @@ pub(crate) fn drop_top_mips(img: &mut Image, max_dim: u32) -> usize {
     if w == 0 || h == 0 {
         return 0;
     }
-    let bpp = match img.texture_descriptor.format {
-        TextureFormat::Rg8Unorm => 2usize,
-        TextureFormat::R8Unorm => 1,
-        _ => 4,
-    };
+    // A texel for most formats, 4 × 4 of them for those in blocks.
+    let format = img.texture_descriptor.format;
+    let (block, _) = format.block_dimensions();
+    let bytes = format.block_copy_size(None).unwrap_or(4) as usize;
     let mut skip = 0u32;
     let mut offset = 0usize;
     while (w > max_dim || h > max_dim) && skip + 1 < levels {
-        offset += (w as usize) * (h as usize) * bpp;
-        w = (w / 2).max(1);
-        h = (h / 2).max(1);
+        let next = ((w / 2).max(1), (h / 2).max(1));
+        // The top level of a picture in blocks is whole ones.
+        if !next.0.is_multiple_of(block) || !next.1.is_multiple_of(block) {
+            break;
+        }
+        offset += w.div_ceil(block) as usize * h.div_ceil(block) as usize * bytes;
+        (w, h) = next;
         skip += 1;
     }
-    let Some(data) = img.data.as_mut().filter(|data| skip > 0 && offset < data.len()) else {
+    let layers = img.texture_descriptor.size.depth_or_array_layers.max(1) as usize;
+    let Some(data) = img.data.as_mut().filter(|data| skip > 0 && offset * layers < data.len()) else {
         return 0;
     };
-    data.drain(..offset);
+    if layers == 1 {
+        data.drain(..offset);
+    } else {
+        // Each layer has its own levels, one layer after another.
+        let layer = data.len() / layers;
+        *data = data.chunks_exact(layer).flat_map(|levels| &levels[offset..]).copied().collect();
+    }
     img.texture_descriptor.size.width = w;
     img.texture_descriptor.size.height = h;
     img.texture_descriptor.mip_level_count = levels - skip;
-    offset
+    offset * layers
 }
 
 fn srgb_to_linear_lut() -> &'static [f32; 256] {
@@ -1818,7 +1884,50 @@ fn linear_to_srgb_u8(v: f32) -> u8 {
     } else {
         1.055 * v.powf(1.0 / 2.4) - 0.055
     };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
+    to_byte(s * 255.0)
+}
+
+/// [`linear_to_srgb_u8`] by looking it up, for the millions of texels of a map.
+struct SrgbBytes {
+    /// The least brightness that gets each byte.
+    from: [f32; 256],
+    /// The byte at the start of each of so many even stretches of brightness.
+    start: [u8; Self::STRETCHES + 1],
+}
+
+impl SrgbBytes {
+    const STRETCHES: usize = 4096;
+
+    fn get() -> &'static Self {
+        static TABLE: std::sync::OnceLock<Box<SrgbBytes>> = std::sync::OnceLock::new();
+        TABLE.get_or_init(|| {
+            // The numbers from 0 to 1 are in the order of their bits.
+            let from = std::array::from_fn(|byte| {
+                let (mut below, mut at) = (0, 1.0f32.to_bits());
+                while below < at {
+                    let middle = (below + at) / 2;
+                    if usize::from(linear_to_srgb_u8(f32::from_bits(middle))) >= byte {
+                        at = middle;
+                    } else {
+                        below = middle + 1;
+                    }
+                }
+                f32::from_bits(at)
+            });
+            let start = std::array::from_fn(|i| linear_to_srgb_u8(i as f32 / Self::STRETCHES as f32));
+            Box::new(Self { from, start })
+        })
+    }
+
+    #[inline]
+    fn of(&self, v: f32) -> u8 {
+        let v = v.clamp(0.0, 1.0);
+        let mut byte = self.start[(v * Self::STRETCHES as f32) as usize];
+        while byte < 255 && v >= self.from[usize::from(byte) + 1] {
+            byte += 1;
+        }
+        byte
+    }
 }
 
 fn alpha_coverage(rgba: &[u8], cutoff: f32, scale: f32) -> f32 {
@@ -1834,13 +1943,37 @@ fn alpha_coverage(rgba: &[u8], cutoff: f32, scale: f32) -> f32 {
     hits as f32 / n as f32
 }
 
+/// The mean of one channel of four texels.
+#[inline]
+fn mean_byte(four: [[u8; 4]; 4], channel: usize) -> u8 {
+    to_byte(four.iter().fold(0.0, |sum, t| sum + f32::from(t[channel]) / 255.0) / 4.0 * 255.0)
+}
+
+/// `texels`, `w` x `h` of them, in half the size: `texel` makes one out of the four in its place.
+#[inline]
+fn halved(texels: &[u8], (w, h): (usize, usize), texel: impl Fn([[u8; 4]; 4]) -> [u8; 4]) -> Vec<u8> {
+    let texels = texels.as_chunks::<4>().0;
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    for y in 0..nh {
+        // A side of a single texel has it twice.
+        let row = |y: usize| &texels[y.min(h - 1) * w..][..w];
+        let (above, below) = (row(y * 2), row(y * 2 + 1));
+        for x in 0..nw {
+            let (left, right) = ((x * 2).min(w - 1), (x * 2 + 1).min(w - 1));
+            out.extend_from_slice(&texel([above[left], above[right], below[left], below[right]]));
+        }
+    }
+    out
+}
+
 /// Box-filtered mip chain. Returns the concatenated levels and the level count.
 fn build_mip_chain(level0: &[u8], w: u32, h: u32, mode: MipMode) -> (Vec<u8>, u32) {
     let (w0, h0) = (w as usize, h as usize);
     if w0 == 0 || h0 == 0 || level0.len() < w0 * h0 * 4 {
         return (level0.to_vec(), 1);
     }
-    let lut = srgb_to_linear_lut();
+    let (lut, srgb) = (srgb_to_linear_lut(), SrgbBytes::get());
     let target_coverage = match mode {
         MipMode::Cutout(cutoff) => {
             Some((cutoff, alpha_coverage(&level0[..w0 * h0 * 4], cutoff, 1.0)))
@@ -1854,62 +1987,32 @@ fn build_mip_chain(level0: &[u8], w: u32, h: u32, mode: MipMode) -> (Vec<u8>, u3
     while pw > 1 || ph > 1 {
         let nw = (pw / 2).max(1);
         let nh = (ph / 2).max(1);
-        let mut next = vec![0u8; nw * nh * 4];
-        for y in 0..nh {
-            for x in 0..nw {
-                let mut acc = [0.0f32; 3];
-                let mut a_sum = 0.0f32;
-                let mut w_sum = 0.0f32;
-                let mut taps = 0.0f32;
-                for (dx, dy) in [(0usize, 0usize), (1, 0), (0, 1), (1, 1)] {
-                    let sx = (x * 2 + dx).min(pw - 1);
-                    let sy = (y * 2 + dy).min(ph - 1);
-                    let i = (sy * pw + sx) * 4;
-                    let a = prev[i + 3] as f32 / 255.0;
-                    // Only leaf cutouts weight colour by alpha (keeps punch-black out of the
-                    // fringe). Opaque textures often keep a spec or dirt mask in alpha.
-                    let weight = if matches!(mode, MipMode::Cutout(_)) {
-                        a.max(1.0e-3)
-                    } else {
-                        1.0
-                    };
-                    for c in 0..3 {
-                        let v = match mode {
-                            MipMode::Normal => prev[i + c] as f32 / 255.0 * 2.0 - 1.0,
-                            MipMode::Linear => prev[i + c] as f32 / 255.0,
-                            MipMode::Color | MipMode::Cutout(_) => lut[prev[i + c] as usize],
-                        };
-                        acc[c] += v * weight;
-                    }
-                    w_sum += weight;
-                    a_sum += a;
-                    taps += 1.0;
-                }
-                let o = (y * nw + x) * 4;
-                if mode == MipMode::Normal {
-                    let len = (acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]).sqrt();
-                    let (nx, ny, nz) = if len > 1e-4 {
-                        (acc[0] / len, acc[1] / len, acc[2] / len)
-                    } else {
-                        (0.0, 0.0, 1.0)
-                    };
-                    next[o] = ((nx * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-                    next[o + 1] = ((ny * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-                    next[o + 2] = ((nz * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-                    next[o + 3] = 255;
-                } else {
-                    for c in 0..3 {
-                        let v = acc[c] / w_sum.max(1.0e-6);
-                        next[o + c] = if mode == MipMode::Linear {
-                            (v * 255.0).round().clamp(0.0, 255.0) as u8
-                        } else {
-                            linear_to_srgb_u8(v)
-                        };
-                    }
-                    next[o + 3] = ((a_sum / taps) * 255.0).round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
+        let mut next = match mode {
+            MipMode::Color => halved(&prev, (pw, ph), |four| {
+                let channel = |c: usize| srgb.of(four.iter().fold(0.0, |sum, t| sum + lut[usize::from(t[c])]) / 4.0);
+                [channel(0), channel(1), channel(2), mean_byte(four, 3)]
+            }),
+            // Only leaf cutouts weight colour by alpha (keeps punch-black out of the fringe).
+            // Opaque textures often keep a spec or dirt mask in alpha.
+            MipMode::Cutout(_) => halved(&prev, (pw, ph), |four| {
+                let weights = four.map(|t| (f32::from(t[3]) / 255.0).max(1.0e-3));
+                let weight = weights.iter().sum::<f32>().max(1.0e-6);
+                let channel = |c: usize| {
+                    let sum = four.iter().zip(weights).fold(0.0, |sum, (t, w)| sum + lut[usize::from(t[c])] * w);
+                    srgb.of(sum / weight)
+                };
+                [channel(0), channel(1), channel(2), mean_byte(four, 3)]
+            }),
+            MipMode::Linear => halved(&prev, (pw, ph), |four| [0, 1, 2, 3].map(|c| mean_byte(four, c))),
+            MipMode::Normal => halved(&prev, (pw, ph), |four| {
+                let [x, y, z] = [0, 1, 2]
+                    .map(|c: usize| four.iter().fold(0.0, |sum, t| sum + (f32::from(t[c]) / 255.0 * 2.0 - 1.0)));
+                let len = (x * x + y * y + z * z).sqrt();
+                let unit = if len > 1e-4 { [x / len, y / len, z / len] } else { [0.0, 0.0, 1.0] };
+                let [x, y, z] = unit.map(|v| to_byte((v * 0.5 + 0.5) * 255.0));
+                [x, y, z, 255]
+            }),
+        };
         // Keep the next level's box filter on the unscaled alpha so scaling never compounds.
         let filtered = next.clone();
         if let Some((cutoff, target)) = target_coverage
@@ -1925,7 +2028,7 @@ fn build_mip_chain(level0: &[u8], w: u32, h: u32, mode: MipMode) -> (Vec<u8>, u3
                 }
                 let scale = 0.5 * (lo + hi);
                 for px in next.as_chunks_mut::<4>().0 {
-                    px[3] = (px[3] as f32 * scale).round().clamp(0.0, 255.0) as u8;
+                    px[3] = to_byte(px[3] as f32 * scale);
                 }
             }
         out.extend_from_slice(&next);
@@ -2059,7 +2162,7 @@ fn prop_base_tint(has_tex: bool, foliage: bool, ebp_lc: &str) -> [u8; 3] {
     }
 }
 
-pub(crate) fn image_from_rgt(path: &str, rgt: RgtTexture) -> Image {
+pub(crate) fn image_from_rgt(path: &str, rgt: &RgtTexture) -> Image {
     let width = rgt.width;
     let height = rgt.height;
     let format = rgt.format;
@@ -2077,9 +2180,7 @@ pub(crate) fn image_from_rgt(path: &str, rgt: RgtTexture) -> Image {
         }
         (rgba, TextureFormat::Rgba8Unorm)
     } else {
-        // `Image::new` calculates a byte-per-pixel stride and therefore cannot
-        // accept BC-compressed payloads. Decode CoH2's on-disk
-        // texture once before upload so map props are portable across renderers.
+        // Unpacked for the mips; `texture_pack` puts the retail blocks back on top.
         (rgt.decode_rgba8(), TextureFormat::Rgba8UnormSrgb)
     };
     let mut img = Image::new(
@@ -2372,6 +2473,11 @@ pub(crate) fn texture_has_cutout_alpha(rgt: &RgtTexture) -> bool {
     };
     // A handful of punch texels is encoder noise on an opaque sheet.
     transparent >= 32 && transparent * 200 >= total
+}
+
+/// Whether any texel of `rgt` is not wholly opaque.
+fn has_alpha(rgt: &RgtTexture) -> bool {
+    rgt.decode_rgba8().as_chunks::<4>().0.iter().any(|px| px[3] < 255)
 }
 
 pub(crate) fn texture_is_gpu_safe(rgt: &RgtTexture) -> bool {
@@ -3961,23 +4067,23 @@ mod tests {
             "crater_03",
             "hedge_low_01",
         ] {
-            assert!(!prop_casts_shadow(name, low.0, low.1, one), "{name}");
+            assert!(!prop_casts_shadow(name, low.0, low.1, one, PROP_SHADOW_MIN_HEIGHT_M), "{name}");
         }
-        assert!(prop_casts_shadow("pine_tree_large", tall.0, tall.1, one));
+        assert!(prop_casts_shadow("pine_tree_large", tall.0, tall.1, one, PROP_SHADOW_MIN_HEIGHT_M));
         // Buildings and walls keep their shadow at any height.
-        assert!(prop_casts_shadow("stone_wall_low", low.0, low.1, one));
-        assert!(prop_casts_shadow("farm_house_01", low.0, low.1, one));
+        assert!(prop_casts_shadow("stone_wall_low", low.0, low.1, one, PROP_SHADOW_MIN_HEIGHT_M));
+        assert!(prop_casts_shadow("farm_house_01", low.0, low.1, one, PROP_SHADOW_MIN_HEIGHT_M));
         // Scale counts: a bush scaled to 3x is a tall shrub.
-        assert!(prop_casts_shadow("bush_01", low.0, low.1, Vec3::splat(3.0)));
+        assert!(prop_casts_shadow("bush_01", low.0, low.1, Vec3::splat(3.0), PROP_SHADOW_MIN_HEIGHT_M));
         // M82: reed beds, long grass, ferns and wheat cast none however tall they
         // stand; trees, hedges and bushes of the same height still do.
         let head_high = (Vec3::new(-1.5, 0.0, -1.5), Vec3::new(1.5, 2.4, 1.5));
         for name in ["long_reeds_02", "tall_grass_clump", "fern_s_01_summer", "wheat_field_01", "weeds_tall", "cattails_01"] {
-            assert!(!prop_casts_shadow(name, head_high.0, head_high.1, one), "{name}");
-            assert!(!prop_casts_shadow(name, low.0, low.1, Vec3::splat(4.0)), "{name} scaled up");
+            assert!(!prop_casts_shadow(name, head_high.0, head_high.1, one, PROP_SHADOW_MIN_HEIGHT_M), "{name}");
+            assert!(!prop_casts_shadow(name, low.0, low.1, Vec3::splat(4.0), PROP_SHADOW_MIN_HEIGHT_M), "{name} scaled up");
         }
         for name in ["bush_row_01", "hedge_tall_02", "birch_tree_03", "telegraph_pole", "haystack_01"] {
-            assert!(prop_casts_shadow(name, head_high.0, head_high.1, one), "{name}");
+            assert!(prop_casts_shadow(name, head_high.0, head_high.1, one, PROP_SHADOW_MIN_HEIGHT_M), "{name}");
         }
     }
 
@@ -4570,6 +4676,19 @@ mod building_panel_tests {
 #[cfg(test)]
 mod mip_tests {
     use super::*;
+
+    #[test]
+    fn the_colour_curve_looked_up_is_the_one_worked_out() {
+        let table = SrgbBytes::get();
+        // Some of every size of number, and the two on either side of each change.
+        let some = (0..=1.0f32.to_bits()).step_by(9973);
+        let steps = table.from.iter().flat_map(|v| [v.to_bits().saturating_sub(1), v.to_bits()]);
+        for bits in some.chain(steps) {
+            let v = f32::from_bits(bits);
+            assert_eq!(table.of(v), linear_to_srgb_u8(v), "{v}");
+        }
+        assert_eq!((table.of(-1.0), table.of(2.0)), (0, 255));
+    }
 
     #[test]
     fn mip_chain_runs_to_one_texel_and_keeps_leaf_coverage() {
@@ -5446,7 +5565,7 @@ mod langres_foliage_cutout_tests {
                 &mut materials,
                 &mut Assets::default(),
                 &mut images,
-                false,
+                PropLook::full(false),
             );
         }
         queue.apply(&mut world);
@@ -5596,7 +5715,7 @@ mod langres_foliage_cutout_tests {
                 &mut materials,
                 &mut walls,
                 &mut images,
-                false,
+                PropLook::full(false),
             );
         }
         queue.apply(&mut world);

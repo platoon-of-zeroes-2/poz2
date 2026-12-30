@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use bevy::log::tracing_subscriber::Layer;
 use bevy::log::tracing_subscriber::layer::Context;
 use bevy::log::tracing_subscriber::registry::LookupSpan;
-use bevy::utils::tracing::field::{Field, Visit};
-use bevy::utils::tracing::span::{Attributes, Id};
-use bevy::utils::tracing::Subscriber;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id};
+use tracing::Subscriber;
 
 #[derive(Default)]
 struct Totals {

@@ -349,6 +349,7 @@ pub(crate) struct Strewn {
 /// Most pieces a wreck leaves at each graphics quality.
 pub(crate) fn strewn_budget(quality: GraphicsQuality) -> usize {
     match quality {
+        GraphicsQuality::UltraLow => 1,
         GraphicsQuality::Low => 3,
         GraphicsQuality::Medium => 6,
         GraphicsQuality::High => 10,
@@ -592,6 +593,7 @@ impl WreckFire {
 /// How many wrecks burn at once at each graphics quality; the latest ones do.
 pub(crate) fn burning_budget(quality: GraphicsQuality) -> usize {
     match quality {
+        GraphicsQuality::UltraLow => 1,
         GraphicsQuality::Low => 2,
         GraphicsQuality::Medium => 5,
         GraphicsQuality::High => 12,
@@ -601,6 +603,7 @@ pub(crate) fn burning_budget(quality: GraphicsQuality) -> usize {
 /// Seconds between two beats of flame, and what the pause between puffs is multiplied by.
 fn fire_pace(quality: GraphicsQuality) -> (f32, f32) {
     match quality {
+        GraphicsQuality::UltraLow => (debris_fx::VEHICLE_FIRE_BEAT_SECS * 3.2, 3.2),
         GraphicsQuality::Low => (debris_fx::VEHICLE_FIRE_BEAT_SECS * 2.4, 2.4),
         GraphicsQuality::Medium => (debris_fx::VEHICLE_FIRE_BEAT_SECS * 1.4, 1.4),
         GraphicsQuality::High => (debris_fx::VEHICLE_FIRE_BEAT_SECS, 1.0),
@@ -657,14 +660,14 @@ fn jet_beat(
         put(BuildingFireSheet::Fireball, 0.42 + 0.2 * rand(), Vec2::splat(d), 1.7, lean + rise, 0.8, 0.9, rand(), at + Vec3::Y * d * 0.25);
     }
     let sparks = match quality {
-        GraphicsQuality::Low => usize::from(beat.is_multiple_of(3)),
+        GraphicsQuality::UltraLow | GraphicsQuality::Low => usize::from(beat.is_multiple_of(3)),
         GraphicsQuality::Medium => 1,
         GraphicsQuality::High => 1 + usize::from(force > 0.35) + usize::from(force > 0.7),
     };
     for _ in 0..sparks {
         let round = rand() * TAU;
         // Half of them float up with the heat; the rest are thrown out and fall.
-        let thrown = rand() < 0.5 && quality != GraphicsQuality::Low;
+        let thrown = rand() < 0.5 && quality > GraphicsQuality::Low;
         let (out, rise, buoyancy) = if thrown { (2.0 + 2.5 * rand(), 4.0 + 5.0 * force, -9.0) } else { (0.7, 2.5 + 3.0 * force, 0.5) };
         put(
             BuildingFireSheet::Embers,
@@ -852,8 +855,7 @@ mod tests {
             assert!((0..400).all(|i| burned_out.jet(i as f32 * 0.1) == 0.0));
             assert!(burned_out.smoke_secs < plan.smoke_secs);
         }
-        let per_quality = [GraphicsQuality::Low, GraphicsQuality::Medium, GraphicsQuality::High];
-        assert!(per_quality.windows(2).all(|q| burning_budget(q[0]) < burning_budget(q[1]) && fire_pace(q[0]).0 > fire_pace(q[1]).0));
+        assert!(GraphicsQuality::ALL.windows(2).all(|q| burning_budget(q[0]) < burning_budget(q[1]) && fire_pace(q[0]).0 > fire_pace(q[1]).0));
     }
 
     #[test]
@@ -1052,7 +1054,11 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let world = stage.app.world_mut();
         world.spawn((DirectionalLight { shadow_maps_enabled: true, illuminance: 2_000.0, ..default() }, eye));
         world.entity_mut(camera).insert(bevy::camera::Hdr);
-        crate::ambient_occlusion::set_ambient_occlusion(&mut world.commands().entity(camera), true);
+        crate::ambient_occlusion::set_ambient_occlusion(
+            &mut world.commands().entity(camera),
+            true,
+            crate::graphics_presets::Smoothing::Samples,
+        );
         world.flush();
         let picture = stage.shoot();
         let (hole, paint) = (picture.at(208, 32), picture.at(22, 32));

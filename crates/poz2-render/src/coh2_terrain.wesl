@@ -63,11 +63,15 @@
 // foot of a structure: the earth banked up against it and the lowest sandbags. The point
 // takes exactly the ground's colour at that spot, with whatever is painted there, and
 // changes over to the structure's own surface by the share its mesh carries in `uv_b.x`.
+//
+// The `POZ2_PLAIN` shader def (`plain_ground.rs`) is the ground of the low presets: its two
+// strongest layers, their colour and the bumps of the first, without the detail layer, the
+// specular maps and the micro grit, under matte light.
 import bevy_pbr::render::{
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_fragment::{pbr_input_from_standard_material, pbr_input_from_vertex_output},
     pbr_functions::alpha_discard,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    pbr_types::{STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{globals, view},
 };
@@ -457,6 +461,13 @@ fn macro_weathering(p: vec2<f32>) -> f32 {
     return clamp((near * 0.55 + far * 0.45) * 3.2, -1.0, 1.0);
 }
 
+// The same patches with their first octave alone.
+fn plain_weathering(p: vec2<f32>) -> f32 {
+    let near = crater_value_noise(p / MACRO_NEAR_M) - 0.5;
+    let far = crater_value_noise(p / MACRO_FAR_M + vec2<f32>(13.1, 7.7)) - 0.5;
+    return clamp((near * 0.55 + far * 0.45) * 2.2, -1.0, 1.0);
+}
+
 // 0..1 micro relief (two octaves; p in grain cells).
 fn micro_height(p: vec2<f32>) -> f32 {
     return crater_value_noise(p) * 0.6 + crater_value_noise(p * 2.37 + vec2<f32>(11.0, 3.0)) * 0.4;
@@ -533,12 +544,80 @@ fn apply_tangent_normal(geo: vec3<f32>, tangent_normal: vec3<f32>) -> vec3<f32> 
     return normalize(tangent * tangent_normal.x + bitangent * tangent_normal.y + geo * tangent_normal.z);
 }
 
+// What the layers of the full ground add up to.
+struct LayerSum {
+    albedo: vec3<f32>,
+    tangent: vec3<f32>,
+    rough: f32,
+    refl: f32,
+    snow: f32,
+    mud: f32,
+    // Weight of the layers that were sampled; the blend is normalized by it, so a
+    // skipped trace of a layer neither darkens nor tints the ground.
+    used_w: f32,
+    best_w: f32,
+    best_i: u32,
+}
+
+// M82: a layer under LAYER_MIN_WEIGHT is invisible in the blend but cost three anisotropic
+// fetches (albedo, normal, specular); the caller skips it outright.
+@if(!COH2_WATER && !POZ2_PLAIN)
+fn add_layer(sum: ptr<function, LayerSum>, i: u32, weight: f32, wpos: vec2<f32>, dpos_dx: vec2<f32>, dpos_dy: vec2<f32>) {
+    let params = terrain.layer_params[i];
+    let sv = layer_scale_v_at(i);
+    let uv = tile_uv_vec(wpos, params, sv);
+    let duv_dx = tile_uv_vec(dpos_dx, params, sv);
+    let duv_dy = tile_uv_vec(dpos_dy, params, sv);
+    let flags = u32(params.w + 0.5);
+    let layer_index = i32(i);
+    let dif = textureSampleGrad(dif_array, dif_sampler, uv, layer_index, duv_dx, duv_dy).rgb;
+    let nrm = unpack_rotated_ts_normal(
+        textureSampleGrad(nrm_array, nrm_sampler, uv, layer_index, duv_dx, duv_dy),
+        params.y,
+        params.z,
+    );
+    let spc = textureSampleGrad(spc_array, spc_sampler, uv, layer_index, duv_dx, duv_dy);
+    (*sum).used_w = (*sum).used_w + weight;
+    (*sum).albedo = (*sum).albedo + dif * weight;
+    (*sum).tangent = (*sum).tangent + nrm * weight;
+    (*sum).rough = (*sum).rough + roughness_from_spc(spc, flags) * weight;
+    (*sum).refl = (*sum).refl + reflectance_from_spc(spc) * weight;
+    if ((flags & LAYER_FLAG_SNOW) != 0u) {
+        (*sum).snow = (*sum).snow + weight;
+    }
+    if ((flags & LAYER_FLAG_MUD) != 0u) {
+        (*sum).mud = (*sum).mud + weight;
+    }
+    // Of two as strong, the one with the lower number; the lowest comes last.
+    if (weight > (*sum).best_w || (i == 0u && weight == (*sum).best_w)) {
+        (*sum).best_w = weight;
+        (*sum).best_i = i;
+    }
+}
+
+// `best` holds the weight and number of the strongest layer so far, then of the second.
+fn keep_strongest(best: vec4<f32>, weight: f32, layer: u32) -> vec4<f32> {
+    if (weight > best.x) {
+        return vec4<f32>(weight, f32(layer), best.xy);
+    }
+    if (weight > best.z) {
+        return vec4<f32>(best.xy, weight, f32(layer));
+    }
+    return best;
+}
+
 @if(!COH2_WATER)
 @fragment
 fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    @if(POZ2_PLAIN && !COH2_SEATED)
+    var pbr_input = pbr_input_from_vertex_output(in, is_front, false);
+    @if(POZ2_PLAIN && !COH2_SEATED) {
+        pbr_input.material.flags = STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+    }
+    @if(!POZ2_PLAIN || COH2_SEATED)
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     @if(COH2_SEATED)
     let own = pbr_input;
@@ -559,73 +638,6 @@ fn fragment(
     let dpos_dx = dpdx(wpos);
     let dpos_dy = dpdy(wpos);
 
-    // M82: the overlay weights are packed four layers to a slice, so each slice is
-    // fetched once (at most four fetches a pixel; it was one per layer, up to fifteen).
-    var overlay_weights: array<f32, 16>;
-    var overlay_sum = 0.0;
-    let weight_slices = (layer_count + 2u) / 4u;
-    for (var s: u32 = 0u; s < weight_slices; s = s + 1u) {
-        let packed = textureSampleLevel(weight_array, weight_sampler, mask_uv, i32(s), 0.0);
-        for (var c: u32 = 0u; c < 4u; c = c + 1u) {
-            let layer = s * 4u + c + 1u;
-            if (layer < layer_count) {
-                let w = packed[c];
-                overlay_weights[layer] = w;
-                overlay_sum = overlay_sum + w;
-            }
-        }
-    }
-    overlay_weights[0] = max(0.0, 1.0 - overlay_sum);
-
-    var albedo_acc = vec3<f32>(0.0, 0.0, 0.0);
-    var tangent_acc = vec3<f32>(0.0, 0.0, 0.0);
-    var rough_acc = 0.0;
-    var refl_acc = 0.0;
-    var best_w = -1.0;
-    var best_i = 0u;
-    var snow_acc = 0.0;
-    var mud_acc = 0.0;
-    // Weight of the layers that were sampled; the blend is normalized by it, so a
-    // skipped trace of a layer neither darkens nor tints the ground.
-    var used_w = 0.0;
-
-    for (var i: u32 = 0u; i < layer_count; i = i + 1u) {
-        let weight = overlay_weights[i];
-        // M82: a layer under LAYER_MIN_WEIGHT is invisible in the blend but cost three
-        // anisotropic fetches (albedo, normal, specular); it is skipped outright.
-        if (weight > LAYER_MIN_WEIGHT) {
-            used_w = used_w + weight;
-            let params = terrain.layer_params[i];
-            let sv = layer_scale_v_at(i);
-            let uv = tile_uv_vec(wpos, params, sv);
-            let duv_dx = tile_uv_vec(dpos_dx, params, sv);
-            let duv_dy = tile_uv_vec(dpos_dy, params, sv);
-            let flags = u32(params.w + 0.5);
-            let layer_index = i32(i);
-            let dif = textureSampleGrad(dif_array, dif_sampler, uv, layer_index, duv_dx, duv_dy).rgb;
-            let nrm = unpack_rotated_ts_normal(
-                textureSampleGrad(nrm_array, nrm_sampler, uv, layer_index, duv_dx, duv_dy),
-                params.y,
-                params.z,
-            );
-            let spc = textureSampleGrad(spc_array, spc_sampler, uv, layer_index, duv_dx, duv_dy);
-            albedo_acc = albedo_acc + dif * weight;
-            tangent_acc = tangent_acc + nrm * weight;
-            rough_acc = rough_acc + roughness_from_spc(spc, flags) * weight;
-            refl_acc = refl_acc + reflectance_from_spc(spc) * weight;
-            if ((flags & LAYER_FLAG_SNOW) != 0u) {
-                snow_acc = snow_acc + weight;
-            }
-            if ((flags & LAYER_FLAG_MUD) != 0u) {
-                mud_acc = mud_acc + weight;
-            }
-            if (weight > best_w) {
-                best_w = weight;
-                best_i = i;
-            }
-        }
-    }
-
     var albedo = vec3<f32>(0.35, 0.32, 0.22);
     var tangent_n = vec3<f32>(0.0, 0.0, 1.0);
     var rough = 0.92;
@@ -633,21 +645,99 @@ fn fragment(
     var normal_len = 1.0;
     var snow_layers = 0.0;
     var mud_layers = 0.0;
+@if(POZ2_PLAIN) {
+    var best = vec4<f32>(0.0);
+    var overlays = 0.0;
+    for (var s: u32 = 0u; s < (layer_count + 2u) / 4u; s = s + 1u) {
+        let packed = textureSampleLevel(weight_array, weight_sampler, mask_uv, i32(s), 0.0);
+        best = keep_strongest(best, packed.x, s * 4u + 1u);
+        best = keep_strongest(best, packed.y, s * 4u + 2u);
+        best = keep_strongest(best, packed.z, s * 4u + 3u);
+        best = keep_strongest(best, packed.w, s * 4u + 4u);
+        overlays = overlays + dot(packed, vec4<f32>(1.0));
+    }
+    best = keep_strongest(best, max(0.0, 1.0 - overlays), 0u);
+    if (layer_count > 0u && best.x > 0.0) {
+        let texels = f32(textureDimensions(dif_array).x);
+        var share = 1.0;
+        for (var k: u32 = 0u; k < 2u; k = k + 1u) {
+            let i = min(u32(best.y + 0.5), layer_count - 1u);
+            let params = terrain.layer_params[i];
+            let sv = layer_scale_v_at(i);
+            let uv = tile_uv_vec(wpos, params, sv);
+            // The level of the mip chain, once for all: a gradient for each fetch costs a slow
+            // card more than the fetch.
+            let along = tile_uv_vec(dpos_dx, params, sv);
+            let across = tile_uv_vec(dpos_dy, params, sv);
+            let level = 0.5 * log2(max(max(dot(along, along), dot(across, across)) * texels * texels * 0.6, 1.0));
+            let flags = u32(params.w + 0.5);
+            let color = textureSampleLevel(dif_array, dif_sampler, uv, i32(i), level).rgb;
+            let snow_here = f32((flags & LAYER_FLAG_SNOW) != 0u);
+            let mud_here = f32((flags & LAYER_FLAG_MUD) != 0u);
+            if (k == 0u) {
+                albedo = color;
+                snow_layers = snow_here;
+                mud_layers = mud_here;
+                let bumps = unpack_rotated_ts_normal(
+                    textureSampleLevel(nrm_array, nrm_sampler, uv, i32(i), level),
+                    params.y,
+                    params.z,
+                );
+                tangent_n = normalize(bumps + vec3<f32>(0.0, 0.0, 1e-3));
+                share = best.z / max(best.x + best.z, 1e-4);
+                if (share < 0.06) {
+                    break;
+                }
+                best = best.zwxy;
+            } else {
+                albedo = mix(albedo, color, share);
+                snow_layers = mix(snow_layers, snow_here, share);
+                mud_layers = mix(mud_layers, mud_here, share);
+            }
+        }
+    }
+}
+@if(!POZ2_PLAIN) {
+    // M82: the overlay weights are packed four layers to a slice, so each slice is
+    // fetched once (at most four fetches a pixel; it was one per layer, up to fifteen).
+    // The layers are taken as their weights come: an array of them, read by a number that is
+    // only known on the card, goes through its memory for every pixel.
+    var sum: LayerSum;
+    sum.best_w = -1.0;
+    var overlay_sum = 0.0;
+    let weight_slices = (layer_count + 2u) / 4u;
+    for (var s: u32 = 0u; s < weight_slices; s = s + 1u) {
+        let packed = textureSampleLevel(weight_array, weight_sampler, mask_uv, i32(s), 0.0);
+        let first = s * 4u + 1u;
+        let real = vec4<f32>(vec4<u32>(first, first + 1u, first + 2u, first + 3u) < vec4<u32>(layer_count));
+        let w = packed * real;
+        overlay_sum = overlay_sum + dot(w, vec4<f32>(1.0));
+        if (w.x > LAYER_MIN_WEIGHT) { add_layer(&sum, first, w.x, wpos, dpos_dx, dpos_dy); }
+        if (w.y > LAYER_MIN_WEIGHT) { add_layer(&sum, first + 1u, w.y, wpos, dpos_dx, dpos_dy); }
+        if (w.z > LAYER_MIN_WEIGHT) { add_layer(&sum, first + 2u, w.z, wpos, dpos_dx, dpos_dy); }
+        if (w.w > LAYER_MIN_WEIGHT) { add_layer(&sum, first + 3u, w.w, wpos, dpos_dx, dpos_dy); }
+    }
+    let base_w = max(0.0, 1.0 - overlay_sum);
+    if (layer_count > 0u && base_w > LAYER_MIN_WEIGHT) {
+        add_layer(&sum, 0u, base_w, wpos, dpos_dx, dpos_dy);
+    }
+
     if (layer_count > 0u) {
-        let total_w = max(used_w, 1e-4);
-        snow_layers = snow_acc / total_w;
-        mud_layers = mud_acc / total_w;
-        albedo = albedo_acc / total_w;
-        let blended = tangent_acc / total_w;
+        let total_w = max(sum.used_w, 1e-4);
+        snow_layers = sum.snow / total_w;
+        mud_layers = sum.mud / total_w;
+        albedo = sum.albedo / total_w;
+        let blended = sum.tangent / total_w;
         let t_len = length(blended);
         if (t_len > 1e-4) {
             tangent_n = blended / t_len;
             normal_len = t_len;
         }
-        rough = rough_acc / total_w;
-        reflectance = refl_acc / total_w;
+        rough = sum.rough / total_w;
+        reflectance = sum.refl / total_w;
 
         // Close-up detail from the dominant layer (see the header).
+        let best_i = sum.best_i;
         let params = terrain.layer_params[best_i];
         let sv = layer_scale_v_at(best_i);
         let rot = mat2x2<f32>(DETAIL_COS, DETAIL_SIN, -DETAIL_SIN, DETAIL_COS);
@@ -672,6 +762,7 @@ fn fragment(
             tangent_n = normalize(tangent_n + vec3<f32>(d_layer.xy * (0.40 * fade), 0.0));
         }
     }
+}
 
     // Wartime palette: lime pasture greens settle to muted olive (soil, snow untouched).
     albedo = wartime_ground_grade(albedo);
@@ -681,6 +772,9 @@ fn fragment(
 
     // Macro weathering: damp, darker, smoother hollows and dry, worn, rougher patches
     // at ~18 m and ~55 m, damped on snow so a snowfield stays one clean sheet.
+    @if(POZ2_PLAIN)
+    let weather = plain_weathering(wpos) * (1.0 - 0.6 * snow);
+    @if(!POZ2_PLAIN)
     let weather = macro_weathering(wpos) * (1.0 - 0.6 * snow);
     // M86: 1 in the damp hollows of that pattern, 0 on its dry crests.
     let hollow = 1.0 - smoothstep(-0.5, 0.35, weather / (1.0 - 0.6 * snow));
@@ -698,6 +792,7 @@ fn fragment(
     rough = mix(rough, SNOW_CRUST_ROUGHNESS, SNOW_CRUST_MIX * crust);
     reflectance = mix(reflectance, 0.46, 0.5 * crust);
 
+@if(!POZ2_PLAIN) {
     // Micro grit at ~0.4 m: tactile close up, gone before it can shimmer.
     let grain_fp = max(length(dpos_dx), length(dpos_dy)) / MICRO_GRAIN_M;
     let grain_fade = 1.0 - smoothstep(0.12, 0.45, grain_fp);
@@ -712,6 +807,7 @@ fn fragment(
         albedo = albedo * (1.0 + MICRO_ALBEDO_AMP * signed_h);
         rough = rough + MICRO_ROUGH_AMP * signed_h;
     }
+}
 
     let geo = normalize(pbr_input.world_normal);
     // Shading-only macro relief. Stored vertex normals stay the true

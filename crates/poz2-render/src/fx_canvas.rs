@@ -354,7 +354,7 @@ impl FxCanvas {
 /// Lights of flames and flares burning at once. Every lit pixel pays for each of them.
 pub(crate) fn lights_shown(quality: GraphicsQuality) -> usize {
     match quality {
-        GraphicsQuality::Low => 1,
+        GraphicsQuality::UltraLow | GraphicsQuality::Low => 1,
         GraphicsQuality::Medium => 3,
         GraphicsQuality::High => 5,
     }
@@ -368,7 +368,7 @@ pub(crate) fn pick_lights(wanted: &[FxLight], lit: &[u64], focus: Vec3, quality:
         near * if l.needed { 1000.0 } else { 1.0 } * if lit.contains(&l.key) { 1.3 } else { 1.0 }
     };
     let mut out: Vec<FxLight> =
-        wanted.iter().copied().filter(|l| l.needed || quality != GraphicsQuality::Low).collect();
+        wanted.iter().copied().filter(|l| l.needed || quality > GraphicsQuality::Low).collect();
     out.sort_by(|a, b| weight(b).total_cmp(&weight(a)).then(a.key.cmp(&b.key)));
     out.truncate(lights_shown(quality));
     out

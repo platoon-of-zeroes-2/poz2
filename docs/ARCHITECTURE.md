@@ -28,6 +28,13 @@
          - **Trained RL / Neural Policy** (ONNX / Candle), trained via self-play on `poz2-sim` running headless at 1,000x+ real time.
          - **Deterministic Heuristic Commander** (fast offline fallback with zero external dependencies).
 
+## Graphics Memory (`poz2-render`)
+
+- **Textures stay in blocks.** Retail's sheets are BC1/2/3. What POZ2 leaves as it was goes to the card in retail's own blocks; what it makes itself (mips, normals split from gloss, roughness maps, the ground's layers) is packed again as it is loaded: BC1 for colour, BC3 for colour with alpha, BC5 for normals, BC7 for surface maps and for whatever else needs three channels (`poz2-art/src/bcn.rs`, `texture_pack.rs`). A card without these blocks gets RGBA8, as before.
+- **Armies come with their match** (`unit_sheets.rs`). The menu has none of their textures. A match reads those of the armies in it, on threads that give way to the frames (`frame_threads.rs`), anything else when it is first seen, and the next match lets go of them. Meshes and pictures of the interface go to the card when they are first drawn (`on_first_use.rs`).
+- **A map leaves before the next one comes** (`old_battlefield.rs`).
+- **Check it** with `poz2-client --fps-bench 10 --map <map>` (`FPS BENCH CARD` adds up what the card holds, by name) and `--fps-bench 10 --memory-tour <map>,<map>` (plays the maps and the menu twice round and compares).
+
 ## Milestone Roadmap
 
 - **Milestone 1 (Now): Data Foundation & Headless Sim Skeleton**

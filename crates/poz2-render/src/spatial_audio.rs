@@ -57,6 +57,7 @@ impl From<f32> for Bearing {
 /// Positional sounds playing at once.
 pub(crate) fn voice_budget(quality: GraphicsQuality) -> usize {
     match quality {
+        GraphicsQuality::UltraLow => 16,
         GraphicsQuality::Low => 20,
         GraphicsQuality::Medium => 32,
         GraphicsQuality::High => 48,

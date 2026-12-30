@@ -104,9 +104,16 @@ impl Plugin for MemoryBudgetPlugin {
     }
 }
 
-/// Once a new map has settled on the card, gives back what its load left over.
-fn clean_up_after_load(new: Query<(), Added<TerrainSurface>>, mut frames: Local<Option<u32>>) {
-    if !new.is_empty() {
+/// Once a new map has settled on the card, or the last one is gone from it, gives back what is
+/// left over.
+fn clean_up_after_load(
+    new: Query<(), Added<TerrainSurface>>,
+    ground: Query<(), With<TerrainSurface>>,
+    mut gone: RemovedComponents<TerrainSurface>,
+    card: Option<Res<bevy::render::renderer::RenderDevice>>,
+    mut frames: Local<Option<u32>>,
+) {
+    if !new.is_empty() || gone.read().count() > 0 {
         *frames = Some(0);
     }
     let Some(n) = frames.as_mut() else { return };
@@ -114,7 +121,10 @@ fn clean_up_after_load(new: Query<(), Added<TerrainSurface>>, mut frames: Local<
     if *n > SETTLED_AFTER {
         *frames = None;
         give_back();
-        note("the map settled");
+        note(if ground.is_empty() { "the battlefield was left" } else { "the map settled" });
+        if let Some(used) = card.as_deref().and_then(crate::card_ledger::CardUse::read) {
+            slog!("On the graphics card: {}.", used.summary(12));
+        }
     }
 }
 

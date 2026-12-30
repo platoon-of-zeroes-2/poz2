@@ -399,7 +399,7 @@ const PULLING_MPS2: f32 = 0.8;
 /// and then at a steady speed, none standing. Low graphics draw none, medium half.
 pub(crate) fn exhaust_beat_secs(speed: f32, accel: f32, quality: GraphicsQuality) -> Option<f32> {
     let spare = match quality {
-        GraphicsQuality::Low => return None,
+        GraphicsQuality::UltraLow | GraphicsQuality::Low => return None,
         GraphicsQuality::Medium => 2.0,
         GraphicsQuality::High => 1.0,
     };
@@ -547,7 +547,7 @@ pub(crate) fn emit_engine_wear(
 
         // A wrecked engine smokes black at any health already.
         let soot = if sq.engine_damaged { 0.0 } else { wear_soot(hp) };
-        if soot > 0.05 && due(&mut clock.soot, dt, if quality == GraphicsQuality::Low { 0.7 } else { 0.35 }) {
+        if soot > 0.05 && due(&mut clock.soot, dt, if quality <= GraphicsQuality::Low { 0.7 } else { 0.35 }) {
             clock.beat = clock.beat.wrapping_add(1);
             let r = |k| rand(clock.beat, k);
             let jitter = Vec3::new(r(0) - 0.5, 0.0, r(1) - 0.5) * 0.7;
@@ -559,7 +559,7 @@ pub(crate) fn emit_engine_wear(
             spawn_volumetric_puff(&mut commands, &shared, deck + jitter, spec, r(2) * 31.0);
         }
 
-        if quality != GraphicsQuality::Low
+        if quality > GraphicsQuality::Low
             && let Some(beat) = wear_spark_secs(hp)
             && due(&mut clock.sparks, dt, beat)
         {
@@ -674,7 +674,7 @@ mod tests {
         assert!(pull.unwrap() < cruise.unwrap());
         assert_eq!(exhaust_beat_secs(0.1, 0.0, Q::High), None, "standing");
         assert!(exhaust_beat_secs(5.0, 0.0, Q::Medium) > cruise);
-        assert_eq!(exhaust_beat_secs(5.0, 3.0, Q::Low), None);
+        assert_eq!([Q::Low, Q::UltraLow].map(|q| exhaust_beat_secs(5.0, 3.0, q)), [None; 2]);
     }
 
     #[test]
@@ -731,5 +731,6 @@ mod tests {
         assert!((4..=8).contains(&worn.0) && worn.1 >= 2, "{worn:?}");
         let low = wear(0.3, 5.0, Q::Low);
         assert!(low.0 > 0 && low.0 < worn.0 && low.1 == 0, "{low:?}");
+        assert_eq!(wear(0.3, 5.0, Q::UltraLow), low);
     }
 }

@@ -2,11 +2,13 @@
 //! it left in the air and switches the 3D camera off, so a menu costs the graphics card a
 //! menu and nothing else. A launch, or Resume Match, brings it all back.
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use bevy::ui::IsDefaultUiCamera;
 use std::sync::atomic::Ordering;
 
 use crate::lobby::{self, LobbyState};
+use crate::render_scale::SceneScale;
 use crate::{
     BattlefieldCorpse, BuildingVisual, CombatVfxParticle, CorpseTracker, CrushingProp, DebrisChunk,
     FieldDefenseVisual, NetMode, OverheadHealthBarUi, PlacementMode, PlayerControlState, RtsCamera,
@@ -17,16 +19,19 @@ use crate::{
 #[derive(Component)]
 pub(crate) struct MenuCamera;
 
-/// The menu's own camera, asleep until a menu opens. It has no order of its own: it and the
-/// battlefield's camera are never awake together.
+/// The menu's own camera, asleep until a menu opens, or until the battlefield is drawn smaller
+/// than the window ([`crate::render_scale`]): then it draws the interface in a match too, after
+/// the battlefield's own. It sees nothing of the battlefield itself.
 pub(crate) fn menu_camera() -> impl Bundle {
     (
         Camera2d,
         Camera {
             is_active: false,
+            order: 1,
             clear_color: ClearColorConfig::Custom(Color::BLACK),
             ..default()
         },
+        RenderLayers::none(),
         Msaa::Off,
         MenuCamera,
     )
@@ -114,7 +119,7 @@ type MatchVisual = Or<(
 )>;
 
 /// Follow the lobby: when it opens over a match, stop the match and take its visuals off the
-/// field; while it is open, only the menu's camera draws. Runs after a launch had its chance
+/// field; while it is open, only the menu's camera draws. Settles the [`SceneScale`] too. Runs after a launch had its chance
 /// to close the lobby, so a new match's first frame is already in 3D.
 #[allow(clippy::type_complexity)]
 pub(crate) fn sync_menu_scene(
@@ -125,6 +130,7 @@ pub(crate) fn sync_menu_scene(
     mut corpses: ResMut<CorpseTracker>,
     mut scene: ResMut<MenuScene>,
     visuals: Query<Entity, MatchVisual>,
+    (options, scale): (Option<Res<lobby::GameOptions>>, Option<ResMut<SceneScale>>),
     mut cameras: Query<
         (Entity, &mut Camera, Has<MenuCamera>, Has<IsDefaultUiCamera>),
         Or<(With<RtsCamera>, With<MenuCamera>)>,
@@ -156,14 +162,19 @@ pub(crate) fn sync_menu_scene(
     if !cameras.iter().any(|(_, _, menu_camera, _)| menu_camera) {
         return;
     }
+    let apart = scale.is_some_and(|mut scale| {
+        scale.set_if_neq(SceneScale(options.map_or(1.0, |o| crate::render_scale::nearest(o.render_scale))));
+        scale.apart()
+    });
     for (entity, mut camera, menu_camera, has_ui) in &mut cameras {
-        let awake = menu_camera == menu;
+        let awake = menu_camera == menu || (menu_camera && apart);
+        let holds_ui = menu_camera == (menu || apart);
         if camera.is_active != awake {
             camera.is_active = awake;
         }
-        if awake && !has_ui {
+        if holds_ui && !has_ui {
             commands.entity(entity).insert(IsDefaultUiCamera);
-        } else if !awake && has_ui {
+        } else if !holds_ui && has_ui {
             commands.entity(entity).remove::<IsDefaultUiCamera>();
         }
     }
@@ -230,6 +241,36 @@ mod tests {
             assert_eq!(holder, if field { self.field_camera } else { self.menu_camera });
             (field, menu)
         }
+    }
+
+    /// Below full render scale the menus' camera stays awake in a match, holding the interface
+    /// over the battlefield's picture. A menu still puts the battlefield's to sleep.
+    #[test]
+    fn the_interface_is_on_the_window_while_the_battlefield_is_drawn_small() {
+        let mut stage = Stage::new(false);
+        stage.world.init_resource::<SceneScale>();
+        let holder = |stage: &mut Stage| {
+            let mut ui = stage.world.query_filtered::<Entity, With<IsDefaultUiCamera>>();
+            ui.single(&stage.world).unwrap()
+        };
+        let awake = |stage: &Stage| [stage.field_camera, stage.menu_camera].map(|e| stage.world.get::<Camera>(e).unwrap().is_active);
+        for (scale, menu_open, want) in [
+            (1.0, false, [true, false]),
+            (0.7, false, [true, true]),
+            (0.7, true, [false, true]),
+            (0.7, false, [true, true]),
+            (1.0, false, [true, false]),
+        ] {
+            stage.world.insert_resource(lobby::GameOptions { render_scale: scale, ..default() });
+            stage.world.resource_mut::<LobbyState>().open = menu_open;
+            stage.run();
+            assert_eq!(awake(&stage), want, "{scale} {menu_open}");
+            let on_window = if want[1] { stage.menu_camera } else { stage.field_camera };
+            assert_eq!(holder(&mut stage), on_window, "{scale} {menu_open}");
+            assert_eq!(stage.world.resource::<SceneScale>().0, scale);
+        }
+        let order = |e: Entity| stage.world.get::<Camera>(e).unwrap().order;
+        assert!(order(stage.menu_camera) > order(stage.field_camera), "the picture is drawn before it is shown");
     }
 
     #[test]

@@ -456,7 +456,7 @@ impl PointArt {
                 // a held point's cloth flies a dyed banner with a banner-space one.
                 let tangents = if side == FlagSide::Neutral { ClothTangents::Atlas } else { ClothTangents::Banner };
                 let frames = (0..WAVE_FRAMES)
-                    .map(|i| meshes.add(cloth_frame_mesh(sub, i as f32 / WAVE_FRAMES as f32, tangents)))
+                    .map(|i| meshes.add(crate::mesh_pack::small(cloth_frame_mesh(sub, i as f32 / WAVE_FRAMES as f32, tangents))))
                     .collect();
                 let (lo, hi) = drawn_bounds(sub, &model_positions(sub));
                 // `flags.rgm` is modelled at the foot of the mast; raised, it meets the tip.

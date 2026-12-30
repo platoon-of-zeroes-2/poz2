@@ -255,7 +255,7 @@ pub(crate) fn upload_folded(
             if mapped {
                 units::add_tangents(&mut mesh);
             }
-            (meshes.add(mesh), mat)
+            (meshes.add(crate::on_first_use::mesh(mesh)), mat)
         })
         .collect()
 }
