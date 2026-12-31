@@ -1,8 +1,8 @@
 //! How suppression builds round by round, what is immune to it and how it recovers.
 //!
 //! * **Suppression recovery.** The live infantry `suppression` block: `recover_rate`
-//!   0.008/s, cover multipliers open 0.75 / light 2.5 / heavy 5 / garrison 500, and the
-//!   x50 noncombat bonus only 7 s after the last suppressing hit.
+//!   and the cover multipliers of the squad's own blueprint ([`super::suppression_profile`]),
+//!   and the noncombat bonus only some seconds after the last suppressing hit.
 //! * **Suppression builds round by round (BUG-081).** Every retail weapon authors
 //!   `suppression.amount` (times its infantry `target_type_table` multiplier) per round,
 //!   and a squad that is already suppressed or pinned takes only
@@ -19,9 +19,10 @@
 //!   squad still trading rifle fire, or still shooting back, got the 50x recovery the
 //!   moment the MG reloaded or switched targets, and a pin vanished in about 2 s. The
 //!   clock now restarts on any combat ([`noncombat_reference_tick`]).
-//! * **Blasts suppress (BUG-081 audit).** Every hand and rifle grenade, bundle and satchel
-//!   authors `area_effect.suppression` 0.1 in every band, and the squad mortars `1.0 /
-//!   0.75 / 0.5` (GrW 34 81 mm); the sim gave them none.
+//! * **Blasts suppress by their weapon's amount.** `area_effect/suppression` is a share of
+//!   `suppression/amount`, as `area_effect/damage` is a share of the damage. Rockets, flak and
+//!   autocannon shells author both; hand and rifle grenades, bundles, satchels and mortars
+//!   author bands of a zero amount and suppress no one ([`blast_suppression_weapon`]).
 //! * **Retreat (BUG-446).** Retail `squad_retreat_ext` (Conscripts and Riflemen alike):
 //!   `received_accuracy_modifier` x0.4, `received_suppression_squad_modifier` x0.0,
 //!   `posture_speed_modifier` +2. No received damage, target size or blast modifier. The sim
@@ -41,17 +42,25 @@ use crate::{
 };
 use crate::stats::WeaponStats;
 
+/// Where `sq` recovers, for its `cover_info` row.
+pub fn recovery_place(sq: &Squad) -> super::suppression_profile::RecoveryPlace {
+    use super::suppression_profile::RecoveryPlace;
+    if sq.boarded_in.is_some() {
+        RecoveryPlace::Vehicle
+    } else if sq.garrisoned_in.is_some() {
+        RecoveryPlace::House
+    } else {
+        RecoveryPlace::Ground {
+            cover: sq.cover,
+            negative: sq.negative_cover,
+        }
+    }
+}
+
 /// Recovery multiplier for a squad in `cover` (re-exported for tests and tools).
 pub fn suppression_recover_mult(cover: CoverLevel, garrisoned: bool) -> f32 {
     crate::suppression_cover_recover_mult(cover, garrisoned)
 }
-
-/// Retail `area_effect.suppression` of every hand and rifle grenade, bundle and satchel
-/// (`stielgranate_grenade_mp`, `mk2_mp`, `guard_troop_rgd_33_sleeved_mp`,
-/// `grenadier_kar_98k_rifle_grenade_mp`, `panzer_grenadier_bundled_stielgranate_mp`,
-/// `penal_troop_satchel_charge_at_skillshot_mp`): 0.1 near, mid and far. The Molotov and
-/// incendiary grenades author 0.
-pub const GRENADE_AREA_SUPPRESSION: f32 = 0.1;
 
 /// Share of a round's suppression a squad in `status` still takes from `weapon`
 /// (retail `target_suppressed_multipliers` / `target_pinned_multipliers`
@@ -162,35 +171,16 @@ pub fn noncombat_reference_tick(sq: &Squad) -> Option<u64> {
     .max()
 }
 
-/// The weapon whose `area_effect.suppression` bands and cover table a detonating
-/// `payload` lays: a squad mortar's own weapon when it authors bands, or the retail
-/// grenade profile ([`GRENADE_AREA_SUPPRESSION`] throughout, `tp_heavy` 0.1, `tp_light` 0.5,
-/// garrison 0) for a squad's hand or rifle grenade, bundle or satchel. `None` for
-/// Molotovs, incendiaries, off-map shells and blasts without a squad.
-pub fn blast_suppression_weapon(
-    payload: crate::GrenadePayload,
-    is_mortar: bool,
-    squad_weapon: Option<&WeaponStats>,
-) -> Option<Box<WeaponStats>> {
-    use crate::GrenadePayload as P;
-    let weapon = squad_weapon?;
-    if is_mortar {
-        return (weapon.aoe_suppression[0] > 0.0).then(|| Box::new(weapon.clone()));
-    }
-    if !matches!(
-        payload,
-        P::Blast | P::BundleGrenade | P::RifleGrenade | P::SatchelCharge
-    ) {
-        return None;
-    }
-    let mut w = WeaponStats {
-        aoe_suppression: [GRENADE_AREA_SUPPRESSION; 3],
-        ..WeaponStats::default()
-    };
-    w.cover_table.heavy.suppression_multiplier = 0.1;
-    w.cover_table.light.suppression_multiplier = 0.5;
-    w.cover_table.garrison.suppression_multiplier = 0.0;
-    Some(Box::new(w))
+/// What a blast of `weapon` lays on the squads it reaches: its `suppression/amount` through
+/// its `area_effect/suppression` bands and its `cover_table`. `None` when either is 0 (every
+/// mortar, hand and rifle grenade, bundle and satchel authors no amount).
+pub fn blast_suppression_weapon(weapon: &WeaponStats) -> Option<Box<WeaponStats>> {
+    let amount = weapon.suppression_per_shot;
+    (amount > 0.0 && weapon.aoe_suppression[0] > 0.0).then(|| {
+        let mut laid = weapon.clone();
+        laid.aoe_suppression = weapon.aoe_suppression.map(|band| band * amount);
+        Box::new(laid)
+    })
 }
 
 // ---- BUG-235: mortars do not suppress ------------------------------------------------------
@@ -246,10 +236,17 @@ pub fn is_field_gun(sq: &Squad) -> bool {
     UNSUPPRESSED_GUN_SQUADS.iter().any(|k| squad.contains(k))
 }
 
-/// BUG-447: a squad retail never suppresses: vehicles (`can_be_suppressed` false on every
-/// vehicle squad), every AT gun crew and every field gun crew ([`is_field_gun`]).
+/// BUG-447: a squad retail never suppresses: `can_be_suppressed` false in its own blueprint
+/// (every vehicle, AT gun crew and field gun crew).
 pub fn immune_to_suppression(sq: &Squad) -> bool {
-    sq.role.is_vehicle() || sq.role == SquadRole::AtGun || is_field_gun(sq)
+    if sq.role.is_vehicle() {
+        return true;
+    }
+    match sq.suppression_profile.can_be_suppressed {
+        Some(can) => !can,
+        // No blueprint read: the kind of squad says it.
+        None => sq.role == SquadRole::AtGun || is_field_gun(sq),
+    }
 }
 
 /// BUG-446/447: multiplier on suppression `sq` receives from its retreat and its kind.
@@ -259,7 +256,8 @@ pub fn received_suppression_state_mult(sq: &Squad) -> f32 {
     } else if sq.retreating {
         RETREAT_RECEIVED_SUPPRESSION_MULT
     } else {
-        1.0
+        // Partisans take double once they are suppressed.
+        sq.suppression_effects().received_suppression
     }
 }
 

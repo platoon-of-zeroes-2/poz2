@@ -1,24 +1,43 @@
 //! All-five-faction retail discrepancy auditor.
 //!
-//! Compares the simulation tables POZ2 actually spends
-//! ([`building_cost_for_faction`], [`building_build_time`], [`TechUpgrade::cost_for_faction`],
-//! [`SquadUpgrade::cost`], [`role_cost`], and the [`ArmyStatsDb`] blueprint
-//! behind each [`SquadRole`]) with `retail-truth-all-factions.json` from
-//! `poz2 export-truth`. Squad hit points, model count, and speed are not
-//! in that JSON; when a VFS is mounted they are read from the squad's loadout
-//! entity in `AttribArchive.sga`.
+//! Compares what POZ2 fields and charges with `retail-truth-all-factions.json` from
+//! `poz2 export-truth`, blueprint by blueprint: base buildings
+//! ([`building_cost_for_faction`]), base research ([`BuildingTech`]), the squad behind each
+//! [`SquadRole`] ([`ArmyStatsDb`]), and that squad's own command card
+//! ([`ArmyStatsDb::squad_kits`]). Everything is matched by retail stem, never by a word in a
+//! name. Squad hit points, model count, speed and the squad's own share of its population are
+//! not in that JSON; when a VFS is mounted they are read from `AttribArchive.sga`.
+//!
+//! Things that look like differences, are not, and make no row:
+//!
+//! * **Headquarters.** Retail prices the entity, but no match ever builds one.
+//! * **Posts that arrive with a purchase** (British and US Forces). An entity that costs
+//!   nothing is compared by the research that raises it, which is what the sim charges.
+//! * **[`poz2_sim::role_cost`]**, the price of a role with no army. It is what is left when no
+//!   blueprint is known; the AI spends each army's real price
+//!   (`PlayerObservation::role_costs`).
+//! * **The damage of a weapon that deals none.** A rocket launcher lays with a dummy whose file
+//!   says 0, and only its barrages fire; a sniper rifle also says 0 and kills through
+//!   `soldier_sniped`. Both keep a stand-in in the stats: it marks the squad as armed, and a
+//!   sniped man takes it. No round of a dummy is ever fired (automatic fire asks
+//!   `primary_holds_auto_fire`, Attack Ground the file's `attack_ground_type`).
+//! * **A gun fitted as the vehicle takes the field** (the Sd.Kfz. 222, the flame half-track).
+//!   The truth JSON lists the hardpoints as authored; the vehicle's own `action_apply_ext`
+//!   upgrade swaps them. Those guns are looked up through that upgrade and compared with
+//!   their weapon file ([`fitted_weapon`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use poz2_rgd::{RgdFile, RgdValue};
-use poz2_sim::stats::{ArmyStatsDb, SquadAbilitySpec, extended_roster_sbps};
+use poz2_rgd::{RgdFile, RgdTable, RgdValue};
+use poz2_sim::squad_kits::RetailSquadKit;
+use poz2_sim::stats::{ArmyStatsDb, extended_roster_sbps};
 use poz2_sim::{
-    BuildingKind, Faction, SquadRole, SquadUpgrade, TechUpgrade, UnitBlueprintStats, UnitVariant,
-    building_build_secs_for_faction, building_cost_for_faction, role_cost, variant_blueprint,
+    BuildingKind, BuildingTech, Faction, SquadRole, UnitBlueprintStats, UnitVariant,
+    building_build_secs_for_faction, building_cost_for_faction, variant_blueprint,
 };
 use poz2_vfs::Vfs;
 use serde::Serialize;
@@ -27,7 +46,7 @@ use serde::Serialize;
 pub const DEFAULT_REPORT_OUT: &str =
     "~/data-home/ai-data/poz2-audit-cache/parity-audit-report.json";
 
-const SCHEMA: &str = "opencoh2.parity-audit.v1";
+const SCHEMA: &str = "opencoh2.parity-audit.v2";
 const COST_TOL: f64 = 0.51;
 const SPEED_TOL: f64 = 0.05;
 /// A faction JSON with at least this many squads is a full roster. Smaller
@@ -187,6 +206,8 @@ struct CostFile {
 }
 
 struct BodyStats {
+    /// `squad_population_ext.personnel_pop`: the squad's own population, on top of its men's.
+    squad_pop: f64,
     models: u32,
     hp: Option<f64>,
     speed: Option<f64>,
@@ -266,7 +287,7 @@ fn audit_faction(
     out: &mut Vec<Discrepancy>,
 ) {
     for building in &file.buildings {
-        audit_building(faction, building, out);
+        audit_building(faction, file, building, out);
         for upgrade in &building.tech_upgrades {
             audit_tech_upgrade(faction, building, upgrade, out);
         }
@@ -295,7 +316,6 @@ fn audit_faction(
         };
         let bp = db.get_for_faction(faction, role);
         audit_squad(faction, role, squad, bp, db, "ArmyStatsDb", vfs, index, out);
-        audit_role_cost(faction, role, squad, out);
     }
     if faction == Faction::Soviet
         && let Some(squad) = find_squad(file, "t-70m_mp")
@@ -320,79 +340,100 @@ fn audit_faction(
         if role_uses_stem(db, faction, stem) {
             continue;
         }
-        if let Some(squad) = find_squad(file, stem) {
-            audit_unmapped_light_tank(faction, name, squad, db, out);
+        let Some(squad) = find_squad(file, stem) else {
+            continue;
+        };
+        match db.retail_unit_blueprint(stem) {
+            Some(bp) => audit_squad(
+                faction,
+                SquadRole::LightTank,
+                squad,
+                bp,
+                db,
+                "retail_unit_blueprint",
+                vfs,
+                index,
+                out,
+            ),
+            None => audit_unmapped_light_tank(faction, name, squad, db, out),
         }
     }
 }
 
-fn audit_building(faction: Faction, building: &BuildingFile, out: &mut Vec<Discrepancy>) {
-    let Some(kind) = tier_kind(&building.tier) else {
+/// The research that raises a post no engineer builds.
+fn raised_by(faction: Faction, kind: BuildingKind) -> Option<BuildingTech> {
+    Some(match (faction, kind) {
+        (Faction::UsForces, BuildingKind::Barracks) => BuildingTech::UsfActivatePlatoon,
+        (Faction::UsForces, BuildingKind::SupportDepot) => BuildingTech::UsfActivateCompany,
+        (Faction::UsForces, BuildingKind::MotorPool) => BuildingTech::UsfActivateBattalion,
+        (Faction::British, BuildingKind::Barracks) => BuildingTech::BritishPlatoonPost,
+        (Faction::British, BuildingKind::SupportDepot) => BuildingTech::BritishCompanyPost,
+        _ => return None,
+    })
+}
+
+fn audit_building(
+    faction: Faction,
+    file: &FactionFile,
+    building: &BuildingFile,
+    out: &mut Vec<Discrepancy>,
+) {
+    let Some(kind) = tier_kind(&building.tier).filter(|k| *k != BuildingKind::Hq) else {
         return;
     };
     let (mp, fuel) = building_cost_for_faction(faction, kind);
-    let time = building_build_secs_for_faction(faction, kind);
     let subject = format!("{} [{}]", building.display_name, building.tier);
-    let shared = format!(
-        "{} for {} (BuildingKind::{:?})",
-        "building_cost_for_faction / building_build_secs_for_faction",
+    let mut detail = format!(
+        "building_cost_for_faction / building_build_secs_for_faction for {} (BuildingKind::{kind:?}). Retail stem {}.",
         short_faction(faction),
-        kind
+        building.stem
     );
-    let hq_note = if building.tier == "hq" {
-        " POZ2 pre-places the HQ and charges nothing to construct it."
-    } else if building.cost.manpower + building.cost.fuel < 1.0 {
-        " Retail building entity cost is 0; the gate is a tech upgrade."
-    } else {
-        ""
+    // A British post's entity costs nothing: its price is the research that raises it. A US
+    // post's entity has a price of its own (what it is worth when it falls), compared here; the
+    // officer's dispatch the player pays for has its `tech_upgrade` row.
+    let arrives = raised_by(faction, kind);
+    let free = building.cost.manpower + building.cost.fuel <= COST_TOL;
+    let raising = arrives.filter(|_| free).and_then(|tech| {
+        file.buildings
+            .iter()
+            .flat_map(|b| &b.tech_upgrades)
+            .find(|u| u.blueprint == tech.retail_blueprint())
+    });
+    let (manpower, retail_fuel, munition) = match raising {
+        Some(up) => {
+            detail.push_str(&format!(" Raised by {}.", up.blueprint));
+            (up.cost_manpower, up.cost_fuel, up.cost_munition)
+        }
+        None => (building.cost.manpower, building.cost.fuel, building.cost.munition),
     };
-    let detail = format!("{shared}.{hq_note} Retail stem {}.", building.stem);
-    push_cost(
+    push_resource_triplet(
         out,
         faction,
         "building_cost",
         "building_cost",
         &subject,
-        "manpower",
-        building.cost.manpower,
+        manpower,
+        munition,
+        retail_fuel,
         f64::from(mp),
-        &detail,
-    );
-    push_cost(
-        out,
-        faction,
-        "building_cost",
-        "building_cost",
-        &subject,
-        "fuel",
-        building.cost.fuel,
+        0.0,
         f64::from(fuel),
         &detail,
     );
-    if building.cost.munition > COST_TOL {
-        push(
+    // The research carries the time of a post it raises (`tech_upgrade` rows).
+    if arrives.is_none() {
+        push_cost(
             out,
             faction,
-            "building_cost",
-            "building_cost",
+            "building_time",
+            "building_build_time",
             &subject,
-            "munition",
-            Some(building.cost.munition),
-            Some(0.0),
-            detail.clone(),
+            "build_time",
+            building.cost.build_time_seconds,
+            f64::from(building_build_secs_for_faction(faction, kind)),
+            &detail,
         );
     }
-    push_cost(
-        out,
-        faction,
-        "building_time",
-        "building_build_time",
-        &subject,
-        "build_time",
-        building.cost.build_time_seconds,
-        f64::from(time),
-        &detail,
-    );
 }
 
 fn audit_tech_upgrade(
@@ -405,122 +446,62 @@ fn audit_tech_upgrade(
         return;
     }
     let subject = format!("{} / {}", building.display_name, upgrade_title(upgrade));
-    match tech_match(upgrade) {
-        TechMatch::Single(tech) => {
-            let (mp, mun, fuel) = tech.cost_for_faction(faction);
-            let detail = format!(
-                "TechUpgrade::{tech:?} costs {:.0}/{:.0}/{:.0} MP/Mun/Fuel in {:.0}s. Retail {}.",
-                mp,
-                mun,
-                fuel,
-                tech.research_secs(),
-                upgrade.blueprint
-            );
-            push_resource_triplet(
-                out,
-                faction,
-                "tech_upgrade",
-                "TechUpgrade::cost",
-                &subject,
+    let Some(tech) = BuildingTech::ALL
+        .into_iter()
+        .find(|t| t.retail_blueprint() == upgrade.blueprint)
+    else {
+        push(
+            out,
+            faction,
+            "tech_missing",
+            "BuildingTech",
+            &subject,
+            "blueprint",
+            Some(upgrade.cost_manpower),
+            None,
+            format!(
+                "No BuildingTech is {} ({}). Retail cost {:.0} MP / {:.0} Mun / {:.0} Fuel in {:.0}s.",
+                upgrade_title(upgrade),
+                upgrade.blueprint,
                 upgrade.cost_manpower,
                 upgrade.cost_munition,
                 upgrade.cost_fuel,
-                f64::from(mp),
-                f64::from(mun),
-                f64::from(fuel),
-                &detail,
-            );
-            push_cost(
-                out,
-                faction,
-                "tech_upgrade",
-                "TechUpgrade::research_secs",
-                &subject,
-                "research_time",
-                upgrade.time_seconds,
-                f64::from(tech.research_secs()),
-                &detail,
-            );
-        }
-        TechMatch::GrenadePackage => {
-            // One combined research unlocks Molotovs and AT grenades together.
-            let (mp, mun, fuel) = TechUpgrade::Molotov.cost_for_faction(faction);
-            let secs = TechUpgrade::Molotov.research_secs();
-            let detail = format!(
-                "TechUpgrade::Molotov is the combined Conscript Grenade Package ({mp:.0}/{mun:.0}/{fuel:.0} in {secs:.0}s). Retail {}.",
-                upgrade.blueprint
-            );
-            push_resource_triplet(
-                out,
-                faction,
-                "tech_upgrade",
-                "TechUpgrade::cost",
-                &subject,
-                upgrade.cost_manpower,
-                upgrade.cost_munition,
-                upgrade.cost_fuel,
-                f64::from(mp),
-                f64::from(mun),
-                f64::from(fuel),
-                &detail,
-            );
-            push_cost(
-                out,
-                faction,
-                "tech_upgrade",
-                "TechUpgrade::research_secs",
-                &subject,
-                "research_time",
-                upgrade.time_seconds,
-                f64::from(secs),
-                &detail,
-            );
-        }
-        TechMatch::None => {
-            let seven = squad_upgrade_for(&upgrade.blueprint, &upgrade.label);
-            if seven == Some(SquadUpgrade::SevenMan) {
-                let (mp, mun, fuel) = SquadUpgrade::SevenMan.cost();
-                let detail = format!(
-                    "Building tech has no TechUpgrade. Closest sim row is SquadUpgrade::SevenMan ({mp:.0}/{mun:.0}/{fuel:.0} MP/Mun/Fuel). Retail {}.",
-                    upgrade.blueprint
-                );
-                push_resource_triplet(
-                    out,
-                    faction,
-                    "tech_upgrade",
-                    "SquadUpgrade::cost",
-                    &subject,
-                    upgrade.cost_manpower,
-                    upgrade.cost_munition,
-                    upgrade.cost_fuel,
-                    f64::from(mp),
-                    f64::from(mun),
-                    f64::from(fuel),
-                    &detail,
-                );
-                return;
-            }
-            push(
-                out,
-                faction,
-                "tech_missing",
-                "TechUpgrade",
-                &subject,
-                "blueprint",
-                Some(upgrade.cost_manpower),
-                None,
-                format!(
-                    "No TechUpgrade covers {} ({}). Retail cost {:.0} MP / {:.0} Mun / {:.0} Fuel in {:.0}s.",
-                    upgrade_title(upgrade),
-                    upgrade.blueprint,
-                    upgrade.cost_manpower,
-                    upgrade.cost_munition,
-                    upgrade.cost_fuel,
-                    upgrade.time_seconds
-                ),
-            );
-        }
-    }
+                upgrade.time_seconds
+            ),
+        );
+        return;
+    };
+    let (mp, mun, fuel) = tech.cost();
+    let detail = format!(
+        "BuildingTech::{tech:?} costs {mp:.0}/{mun:.0}/{fuel:.0} MP/Mun/Fuel in {:.0}s. Retail {}.",
+        tech.research_secs(),
+        upgrade.blueprint
+    );
+    push_resource_triplet(
+        out,
+        faction,
+        "tech_upgrade",
+        "BuildingTech::cost",
+        &subject,
+        upgrade.cost_manpower,
+        upgrade.cost_munition,
+        upgrade.cost_fuel,
+        f64::from(mp),
+        f64::from(mun),
+        f64::from(fuel),
+        &detail,
+    );
+    push_cost(
+        out,
+        faction,
+        "tech_upgrade",
+        "BuildingTech::research_secs",
+        &subject,
+        "research_time",
+        upgrade.time_seconds,
+        f64::from(tech.research_secs()),
+        &detail,
+    );
 }
 
 #[allow(
@@ -576,6 +557,7 @@ fn audit_squad(
         f64::from(bp.cost_mun),
         &detail,
     );
+    let body = vfs.zip(index).and_then(|(vfs, index)| read_body(vfs, index, &squad.stem));
     push_cost(
         out,
         faction,
@@ -583,7 +565,7 @@ fn audit_squad(
         table,
         &subject,
         "popcap",
-        squad.cost.popcap,
+        squad.cost.popcap + body.as_ref().map_or(0.0, |b| b.squad_pop),
         f64::from(bp.popcap),
         &detail,
     );
@@ -598,52 +580,23 @@ fn audit_squad(
         f64::from(bp.build_time_secs),
         &detail,
     );
-    if let Some(weapon) = signature_weapon(&squad.weapons) {
+    let fitted = vfs
+        .zip(index)
+        .and_then(|(vfs, index)| fitted_weapon(vfs, index, &squad.stem, &bp.weapon.weapon_stem));
+    if let Some(weapon) = same_weapon(&squad.weapons, &bp.weapon.weapon_stem).or(fitted.as_ref()) {
         let wdetail = format!("{detail} Retail weapon `{}`.", weapon.blueprint);
-        push_approx(
-            out,
-            faction,
-            "squad_weapon",
-            table,
-            &subject,
-            "damage",
-            weapon.damage,
-            f64::from(bp.weapon.damage),
-            &wdetail,
-        );
-        push_approx(
-            out,
-            faction,
-            "squad_weapon",
-            table,
-            &subject,
-            "penetration_near",
-            weapon.penetration.near,
-            f64::from(bp.weapon.pen_near),
-            &wdetail,
-        );
-        push_approx(
-            out,
-            faction,
-            "squad_weapon",
-            table,
-            &subject,
-            "penetration_mid",
-            weapon.penetration.mid,
-            f64::from(bp.weapon.pen_mid),
-            &wdetail,
-        );
-        push_approx(
-            out,
-            faction,
-            "squad_weapon",
-            table,
-            &subject,
-            "penetration_far",
-            weapon.penetration.far,
-            f64::from(bp.weapon.pen_far),
-            &wdetail,
-        );
+        // A weapon that deals nothing has no penetration to compare either (module docs).
+        let deals_damage = weapon.damage > 0.0;
+        for (field, retail, sim) in [
+            ("damage", weapon.damage, bp.weapon.damage),
+            ("penetration_near", weapon.penetration.near, bp.weapon.pen_near),
+            ("penetration_mid", weapon.penetration.mid, bp.weapon.pen_mid),
+            ("penetration_far", weapon.penetration.far, bp.weapon.pen_far),
+        ] {
+            if deals_damage {
+                push_approx(out, faction, "squad_weapon", table, &subject, field, retail, f64::from(sim), &wdetail);
+            }
+        }
         push_approx(
             out,
             faction,
@@ -667,10 +620,23 @@ fn audit_squad(
             0.001,
             &wdetail,
         );
+    } else if squad.weapons.primary.is_some() {
+        push(
+            out,
+            faction,
+            "squad_weapon",
+            table,
+            &subject,
+            "blueprint",
+            None,
+            None,
+            format!(
+                "{detail} The squad fights with `{}`, which its retail loadout does not carry.",
+                bp.weapon.weapon_stem
+            ),
+        );
     }
-    if let (Some(vfs), Some(index)) = (vfs, index)
-        && let Some(body) = read_body(vfs, index, &squad.stem)
-    {
+    if let Some(body) = body {
         push_tol(
             out,
             faction,
@@ -711,82 +677,45 @@ fn audit_squad(
             );
         }
     }
-    audit_squad_upgrades(faction, &subject, squad, out);
-    audit_squad_abilities(
-        faction,
-        &subject,
-        squad,
-        db,
-        out,
-        &ability_cover(faction, role),
-    );
+    let kit = db.squad_kits.get(&squad.stem);
+    audit_squad_upgrades(faction, &subject, squad, kit, out);
+    audit_squad_abilities(faction, &subject, squad, kit, out);
 }
 
-struct AbilityCover {
-    molotov: bool,
-    at_grenade: bool,
-    oorah: bool,
-    rifle_grenade: bool,
-    smoke: bool,
-}
-
-fn ability_cover(faction: Faction, role: SquadRole) -> AbilityCover {
-    let soviet_line = faction == Faction::Soviet && role == SquadRole::LineInfantry;
-    let throws_blast = faction != Faction::Soviet && !role.is_vehicle();
-    AbilityCover {
-        molotov: soviet_line,
-        at_grenade: soviet_line,
-        oorah: soviet_line,
-        rifle_grenade: throws_blast,
-        smoke: !role.is_vehicle(),
-    }
-}
-
+/// The squad's signature abilities (grenades, satchels, snares, barrages) against the button
+/// its own command card has for each.
 fn audit_squad_abilities(
     faction: Faction,
     subject: &str,
     squad: &SquadFile,
-    db: &ArmyStatsDb,
+    kit: Option<&RetailSquadKit>,
     out: &mut Vec<Discrepancy>,
-    cover: &AbilityCover,
 ) {
-    let mut best: HashMap<&str, &AbilityFile> = HashMap::new();
+    let mut seen = BTreeSet::new();
     for ability in &squad.abilities {
-        if is_commander_granted(&ability.path) {
+        if is_commander_granted(&ability.path)
+            || signature_family(&ability.blueprint, &ability.label).is_none()
+            || !seen.insert(ability.blueprint.as_str())
+        {
             continue;
         }
-        let Some(family) = signature_family(&ability.blueprint, &ability.label) else {
-            continue;
-        };
-        match best.get(family) {
-            None => {
-                best.insert(family, ability);
-            }
-            Some(prev) if ability_rank(ability) < ability_rank(prev) => {
-                best.insert(family, ability);
-            }
-            Some(_) => {}
-        }
-    }
-    for (family, ability) in best {
         let title = if ability.label.is_empty() {
             ability.blueprint.clone()
         } else {
             format!("{} ({})", ability.label, ability.blueprint)
         };
-        let spec = covered_spec(db, cover, family);
-        let Some(spec) = spec else {
+        let Some(spec) = kit.and_then(|k| k.ability(&ability.blueprint)) else {
             push(
                 out,
                 faction,
                 "squad_ability",
-                "ArmyStatsDb",
+                "squad_kits",
                 subject,
-                family,
+                &ability.blueprint,
                 Some(ability.cost_munition),
                 None,
                 format!(
-                    "Missing signature ability {title}. Retail {:.0} MP / {:.0} Mun / {:.0} Fuel, cooldown {:.0}s. Covered only when a sim command throws that family.",
+                    "The squad's card has no {title}. Retail {:.0} MP / {:.0} Mun / {:.0} Fuel, cooldown {:.0}s.",
                     ability.cost_manpower,
                     ability.cost_munition,
                     ability.cost_fuel,
@@ -795,59 +724,33 @@ fn audit_squad_abilities(
             );
             continue;
         };
-        let detail = format!(
-            "Sim ability `{}` ({}) vs retail {title}.",
-            spec.id, spec.display_name
-        );
-        push_cost(
-            out,
-            faction,
-            "squad_ability",
-            "SquadAbilitySpec",
-            subject,
-            &format!("{family}_munition"),
-            ability.cost_munition,
-            f64::from(spec.cost_mun),
-            &detail,
-        );
-        push_cost(
-            out,
-            faction,
-            "squad_ability",
-            "SquadAbilitySpec",
-            subject,
-            &format!("{family}_cooldown"),
-            ability.cooldown_seconds,
-            f64::from(spec.recharge_secs),
-            &detail,
-        );
+        let detail = format!("Card ability {title}.");
+        for (field, retail, sim) in [
+            ("manpower", ability.cost_manpower, spec.cost_mp),
+            ("munition", ability.cost_munition, spec.cost_mun),
+            ("fuel", ability.cost_fuel, spec.cost_fuel),
+            ("cooldown", ability.cooldown_seconds, spec.recharge_secs),
+        ] {
+            push_cost(
+                out,
+                faction,
+                "squad_ability",
+                "squad_kits",
+                subject,
+                &format!("{}_{field}", ability.blueprint),
+                retail,
+                f64::from(sim),
+                &detail,
+            );
+        }
     }
-}
-
-fn covered_spec<'a>(
-    db: &'a ArmyStatsDb,
-    cover: &AbilityCover,
-    family: &str,
-) -> Option<&'a SquadAbilitySpec> {
-    match family {
-        "molotov" if cover.molotov => Some(&db.soviet_molotov),
-        "at_grenade" if cover.at_grenade => Some(&db.soviet_at_grenade),
-        "oorah" if cover.oorah => Some(&db.soviet_oorah),
-        "rifle_grenade" if cover.rifle_grenade => Some(&db.german_rifle_grenade),
-        "smoke" if cover.smoke => Some(&db.smoke_grenade),
-        _ => None,
-    }
-}
-
-fn ability_rank(ability: &AbilityFile) -> (u8, usize) {
-    let homing = ability.blueprint.contains("homing") || ability.blueprint.contains("vet");
-    (u8::from(homing), ability.blueprint.len())
 }
 
 fn audit_squad_upgrades(
     faction: Faction,
     subject: &str,
     squad: &SquadFile,
+    kit: Option<&RetailSquadKit>,
     out: &mut Vec<Discrepancy>,
 ) {
     for upgrade in &squad.upgrades {
@@ -857,96 +760,56 @@ fn audit_squad_upgrades(
         if upgrade.cost_manpower + upgrade.cost_munition + upgrade.cost_fuel <= COST_TOL {
             continue;
         }
-        let title = upgrade_title(upgrade);
-        match squad_upgrade_for(&upgrade.blueprint, &upgrade.label) {
-            Some(sim) => {
-                let (mp, mun, fuel) = sim.cost();
-                let detail = format!(
-                    "SquadUpgrade::{sim:?} is {:.0}/{:.0}/{:.0} MP/Mun/Fuel, install {:.0}s. Retail {} takes {:.0}s.",
-                    mp,
-                    mun,
-                    fuel,
-                    sim.install_secs(),
-                    upgrade.blueprint,
-                    upgrade.time_seconds
-                );
-                let before = out.len();
-                push_resource_triplet(
-                    out,
-                    faction,
-                    "squad_upgrade",
-                    "SquadUpgrade::cost",
-                    &format!("{subject} / {title}"),
-                    upgrade.cost_manpower,
-                    upgrade.cost_munition,
-                    upgrade.cost_fuel,
-                    f64::from(mp),
-                    f64::from(mun),
-                    f64::from(fuel),
-                    &detail,
-                );
-                if out.len() == before {
-                    push_cost(
-                        out,
-                        faction,
-                        "squad_upgrade",
-                        "SquadUpgrade::install_secs",
-                        &format!("{subject} / {title}"),
-                        "install_time",
-                        upgrade.time_seconds,
-                        f64::from(sim.install_secs()),
-                        &detail,
-                    );
-                }
-            }
-            None => push(
+        let subject = format!("{subject} / {}", upgrade_title(upgrade));
+        let Some(spec) = kit.and_then(|k| k.upgrade(&upgrade.blueprint)) else {
+            push(
                 out,
                 faction,
                 "squad_upgrade_missing",
-                "SquadUpgrade",
-                &format!("{subject} / {title}"),
+                "squad_kits",
+                &subject,
                 "blueprint",
                 Some(upgrade.cost_munition.max(upgrade.cost_manpower)),
                 None,
                 format!(
-                    "No SquadUpgrade covers {} ({}). Retail {:.0} MP / {:.0} Mun / {:.0} Fuel in {:.0}s.",
-                    title,
+                    "The squad's card has no {} ({}). Retail {:.0} MP / {:.0} Mun / {:.0} Fuel in {:.0}s.",
+                    upgrade_title(upgrade),
                     upgrade.blueprint,
                     upgrade.cost_manpower,
                     upgrade.cost_munition,
                     upgrade.cost_fuel,
                     upgrade.time_seconds
                 ),
-            ),
-        }
+            );
+            continue;
+        };
+        let detail = format!("Card upgrade {}.", upgrade.blueprint);
+        push_resource_triplet(
+            out,
+            faction,
+            "squad_upgrade",
+            "squad_kits",
+            &subject,
+            upgrade.cost_manpower,
+            upgrade.cost_munition,
+            upgrade.cost_fuel,
+            f64::from(spec.cost_mp),
+            f64::from(spec.cost_mun),
+            f64::from(spec.cost_fuel),
+            &detail,
+        );
+        push_cost(
+            out,
+            faction,
+            "squad_upgrade",
+            "squad_kits",
+            &subject,
+            "install_time",
+            upgrade.time_seconds,
+            f64::from(spec.time_secs),
+            &detail,
+        );
     }
-}
-
-fn audit_role_cost(
-    faction: Faction,
-    role: SquadRole,
-    squad: &SquadFile,
-    out: &mut Vec<Discrepancy>,
-) {
-    let (mp, mun, fuel) = role_cost(role);
-    let subject = format!("{} [{}]", squad_title(squad), role_label(role));
-    let detail = format!(
-        "role_cost({role:?}) is what the tactical AI spends, and it is faction-agnostic. The fielded blueprint is compared separately."
-    );
-    push_resource_triplet(
-        out,
-        faction,
-        "ai_role_cost",
-        "role_cost",
-        &subject,
-        squad.cost.manpower,
-        squad.cost.munition,
-        squad.cost.fuel,
-        f64::from(mp),
-        f64::from(mun),
-        f64::from(fuel),
-        &detail,
-    );
 }
 
 fn audit_unmapped_light_tank(
@@ -984,23 +847,14 @@ fn audit_unmapped_light_tank(
     }
 }
 
-fn signature_weapon(weapons: &WeaponsFile) -> Option<&WeaponFile> {
-    let mut best: Option<&WeaponFile> = None;
-    for weapon in weapons
+/// The retail loadout's weapon `stem`.
+fn same_weapon<'a>(weapons: &'a WeaponsFile, stem: &str) -> Option<&'a WeaponFile> {
+    weapons
         .primary
         .iter()
         .chain(weapons.secondary.iter())
         .chain(weapons.others.iter())
-    {
-        let replace = match best {
-            None => true,
-            Some(prev) => weapon.damage > prev.damage + 0.01,
-        };
-        if replace {
-            best = Some(weapon);
-        }
-    }
-    best
+        .find(|w| w.blueprint.eq_ignore_ascii_case(stem))
 }
 
 fn signature_family(blueprint: &str, label: &str) -> Option<&'static str> {
@@ -1058,87 +912,6 @@ fn signature_family(blueprint: &str, label: &str) -> Option<&'static str> {
 fn is_commander_granted(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     path.contains("commander_ability") || path.contains("/commander/")
-}
-
-enum TechMatch {
-    Single(TechUpgrade),
-    GrenadePackage,
-    None,
-}
-
-fn tech_match(upgrade: &UpgradeFile) -> TechMatch {
-    let text = format!("{} {}", upgrade.blueprint, upgrade.label).to_ascii_lowercase();
-    if text.contains("grenade_package") || text.contains("hq_grenade") {
-        return TechMatch::GrenadePackage;
-    }
-    if text.contains("molotov") {
-        return TechMatch::Single(TechUpgrade::Molotov);
-    }
-    if text.contains("at_grenade")
-        || text.contains("anti-tank grenade")
-        || text.contains("anti_tank_grenade")
-    {
-        return TechMatch::Single(TechUpgrade::AtGrenades);
-    }
-    if text.contains("medic")
-        || text.contains("healing")
-        || text.contains("infirmary")
-        || text.contains("medical")
-    {
-        return TechMatch::Single(TechUpgrade::FieldMedics);
-    }
-    TechMatch::None
-}
-
-fn squad_upgrade_for(blueprint: &str, label: &str) -> Option<SquadUpgrade> {
-    let text = format!("{blueprint} {label}").to_ascii_lowercase();
-    let has = |needle: &str| text.contains(needle);
-    if has("quad_fifty") || has("quad50") || has("m17") || (has("quad") && (has("50") || has("aa")))
-    {
-        return Some(SquadUpgrade::QuadFifty);
-    }
-    if has("minesweeper") || has("mine_sweeper") || has("hazard_removal") || has("mine_detector") {
-        return Some(SquadUpgrade::MineSweeper);
-    }
-    if has("flamethrower") || has("flame_thrower") || has("flammenwerfer") {
-        return Some(SquadUpgrade::Flamethrower);
-    }
-    if has("ptrs") {
-        return Some(SquadUpgrade::Ptrs);
-    }
-    if has("dp28") || has("dp_28") || has("dp-28") {
-        return Some(SquadUpgrade::Dp28);
-    }
-    if has("lmg42") || has("lmg_42") || has("mg42_lmg") || (has("lmg") && has("42")) {
-        return Some(SquadUpgrade::Mg42Lmg);
-    }
-    if has("panzerschreck") {
-        return Some(SquadUpgrade::Panzerschreck);
-    }
-    if has("bazooka") {
-        return Some(SquadUpgrade::Bazooka);
-    }
-    if has("stg44") || has("stg_44") || has("mp44") || has("mp_44") {
-        return Some(SquadUpgrade::Stg44);
-    }
-    if has("bren") {
-        return Some(SquadUpgrade::Bren);
-    }
-    if has("piat") {
-        return Some(SquadUpgrade::Piat);
-    }
-    if has("m1918") || has("bar_lmg") || has("_bar") || has("browning_automatic") {
-        return Some(SquadUpgrade::Bar);
-    }
-    if has("seven_man")
-        || has("7_man")
-        || has("mobilize_reserve")
-        || has("increased_squad_size")
-        || has("bolster")
-    {
-        return Some(SquadUpgrade::SevenMan);
-    }
-    None
 }
 
 fn role_stem(db: &ArmyStatsDb, faction: Faction, role: SquadRole) -> String {
@@ -1357,23 +1130,32 @@ fn push(
     });
 }
 
+#[derive(Default)]
 struct ArchiveIndex {
     ebps: HashMap<String, String>,
     sbps: HashMap<String, String>,
+    upgrades: HashMap<String, String>,
+    slot_items: HashMap<String, String>,
+    weapons: HashMap<String, String>,
 }
 
 fn archive_index(vfs: &Vfs) -> ArchiveIndex {
-    let mut ebps: HashMap<String, String> = HashMap::new();
-    let mut sbps: HashMap<String, String> = HashMap::new();
+    let mut index = ArchiveIndex::default();
     for entry in vfs.iter() {
         let path = entry.vfs_path.as_str();
         if !path.ends_with(".rgd") {
             continue;
         }
         let bucket = if path.contains("/ebps/") {
-            &mut ebps
+            &mut index.ebps
         } else if path.contains("/sbps/") {
-            &mut sbps
+            &mut index.sbps
+        } else if path.contains("/upgrade/") {
+            &mut index.upgrades
+        } else if path.contains("/slot_item/") {
+            &mut index.slot_items
+        } else if path.contains("/weapon/") {
+            &mut index.weapons
         } else {
             continue;
         };
@@ -1388,7 +1170,7 @@ fn archive_index(vfs: &Vfs) -> ArchiveIndex {
             }
         }
     }
-    ArchiveIndex { ebps, sbps }
+    index
 }
 
 fn path_better(cand: &str, current: &str) -> bool {
@@ -1438,6 +1220,23 @@ fn read_body(vfs: &Vfs, index: &ArchiveIndex, squad_stem: &str) -> Option<BodySt
         .iter()
         .position(|(count, _)| loadout.len() == 1 || *count > 1)
         .unwrap_or(0);
+    // A crew moves at its gun's pace: the gun is the entity that turns slowest (a 6-pounder's
+    // crew turns slower than other crews, but not as slowly as its gun).
+    let carriage = |stem: &String| {
+        let entity = RgdFile::parse(&vfs.read(index.ebps.get(stem)?).ok()?).ok()?;
+        let num = |key: &str| entity.root.get_path(&["moving_ext", key]).and_then(number);
+        let turn = num("rotation_rate").filter(|r| (1.0..200.0).contains(r))?;
+        Some((turn, num("speed_max").filter(|v| *v > 0.5)?))
+    };
+    let gun_speed = (loadout.len() > 1)
+        .then(|| loadout.iter().filter_map(|(_, stem)| carriage(stem)).min_by(|a, b| a.0.total_cmp(&b.0)))
+        .flatten()
+        .map(|(_, speed)| speed);
+    let squad_pop = rgd
+        .root
+        .get_path(&["squad_population_ext", "personnel_pop"])
+        .and_then(number)
+        .unwrap_or(0.0);
     let (models, entity_stem) = &loadout[body_idx];
     let entity_path = index.ebps.get(entity_stem)?;
     let entity_bytes = vfs.read(entity_path).ok()?;
@@ -1453,9 +1252,64 @@ fn read_body(vfs: &Vfs, index: &ArchiveIndex, squad_stem: &str) -> Option<BodySt
         .and_then(number)
         .filter(|speed| *speed > 0.5);
     Some(BodyStats {
+        squad_pop,
         models: *models,
         hp,
-        speed,
+        speed: gun_speed.or(speed),
+    })
+}
+
+/// Every string in `table`, as the stem it would name.
+fn named_stems(table: &RgdTable, out: &mut BTreeSet<String>) {
+    for entry in &table.entries {
+        if let Some(text) = entry.value.as_str() {
+            out.insert(stem_key(text));
+        } else if let Some(child) = entry.value.as_table() {
+            named_stems(child, out);
+        }
+    }
+}
+
+/// The weapon file `weapon`, if an upgrade one of the squad's vehicles applies to itself on
+/// taking the field (`action_apply_ext`) fits it, straight or through a slot item.
+fn fitted_weapon(vfs: &Vfs, index: &ArchiveIndex, squad_stem: &str, weapon: &str) -> Option<WeaponFile> {
+    let weapon = stem_key(weapon);
+    let root = |path: &String| Some(RgdFile::parse(&vfs.read(path).ok()?).ok()?.root);
+    // The stems that `from`'s files name.
+    let names = |from: &BTreeSet<String>, files: &HashMap<String, String>, key: Option<&str>| {
+        let mut out = BTreeSet::new();
+        for root in from.iter().filter_map(|stem| root(files.get(stem)?)) {
+            match key {
+                Some(key) => {
+                    if let Some(part) = root.get(key).and_then(RgdValue::as_table) {
+                        named_stems(part, &mut out);
+                    }
+                }
+                None => named_stems(&root, &mut out),
+            }
+        }
+        out
+    };
+    let squad = BTreeSet::from([stem_key(squad_stem)]);
+    let entities = names(&squad, &index.sbps, Some("squad_loadout_ext"));
+    let upgrades = names(&entities, &index.ebps, Some("action_apply_ext"));
+    let mut fits = names(&upgrades, &index.upgrades, None);
+    fits.extend(names(&fits, &index.slot_items, None));
+    if !fits.contains(&weapon) {
+        return None;
+    }
+    let path = index.weapons.get(&weapon)?;
+    let truth = crate::truth_extract::weapon_truth(&root(path)?, &weapon, path);
+    Some(WeaponFile {
+        blueprint: truth.blueprint,
+        damage: truth.damage,
+        penetration: PenFile {
+            near: truth.penetration.near,
+            mid: truth.penetration.mid,
+            far: truth.penetration.far,
+        },
+        suppression: truth.suppression,
+        range: truth.range,
     })
 }
 
@@ -1667,6 +1521,9 @@ mod tests {
     fn synthetic_mismatches_are_flagged_and_exact_rows_pass() {
         let db = ArmyStatsDb::defaults();
         let engineer = db.get_for_faction(Faction::Soviet, SquadRole::Pioneer);
+        let satchel = db.squad_kits["penal_battalion_mp"]
+            .ability("satchel_charge_throw_ability_mp")
+            .expect("the Penals' satchel");
         let (t1_mp, t1_fuel) = building_cost_for_faction(Faction::Soviet, BuildingKind::Barracks);
         let t1_time = building_build_secs_for_faction(Faction::Soviet, BuildingKind::Barracks);
         let truth: RetailTruthFile = serde_json::from_value(serde_json::json!({
@@ -1691,12 +1548,20 @@ mod tests {
                         "stem": "conscript_squad_mp",
                         "display_name": "Conscript Infantry Squad",
                         "upgrades": [{
-                            "blueprint": "mobilize_reserves_conscript",
-                            "label": "Mobilize Reserves",
+                            "blueprint": "made_up_package",
+                            "label": "Made Up",
                             "cost_manpower": 0.0,
                             "cost_munition": 50.0,
                             "cost_fuel": 0.0,
                             "time_seconds": 30.0,
+                            "applied_by_default": false
+                        }, {
+                            "blueprint": "conscript_ptrs_package",
+                            "label": "Tank Hunter Package",
+                            "cost_manpower": 0.0,
+                            "cost_munition": 999.0,
+                            "cost_fuel": 0.0,
+                            "time_seconds": 35.0,
                             "applied_by_default": false
                         }],
                         "abilities": [],
@@ -1711,9 +1576,17 @@ mod tests {
                             "blueprint": "satchel_charge_throw_ability_mp",
                             "path": "attrib/abilities/soviet/modal_ability/grenades/satchel_charge_throw_ability_mp.rgd",
                             "label": "Throw Satchel Charge",
-                            "cooldown_seconds": 30.0,
+                            "cooldown_seconds": f64::from(satchel.recharge_secs),
                             "cost_manpower": 0.0,
-                            "cost_munition": 45.0,
+                            "cost_munition": f64::from(satchel.cost_mun),
+                            "cost_fuel": 0.0
+                        }, {
+                            "blueprint": "made_up_satchel",
+                            "path": "attrib/abilities/soviet/modal_ability/grenades/made_up_satchel.rgd",
+                            "label": "",
+                            "cooldown_seconds": 1.0,
+                            "cost_manpower": 0.0,
+                            "cost_munition": 1.0,
                             "cost_fuel": 0.0
                         }],
                         "weapons": empty_weapons(),
@@ -1805,11 +1678,12 @@ mod tests {
                 && row.field == "manpower"
                 && row.retail == Some(999.0)
         }));
-        // Mobilize Reserves is 50 munitions in the sim too: no gap.
-        assert!(!report.discrepancies.iter().any(|row| {
-            row.kind == "squad_upgrade"
-                && row.subject.contains("Mobilize Reserves")
-                && matches!(row.field.as_str(), "manpower" | "munition" | "fuel")
+        // An upgrade no card has is missing, one whose price is off drifts, and by its own stem.
+        assert!(report.discrepancies.iter().any(|row| {
+            row.kind == "squad_upgrade_missing" && row.subject.contains("Made Up")
+        }));
+        assert!(report.discrepancies.iter().any(|row| {
+            row.kind == "squad_upgrade" && row.subject.contains("Tank Hunter") && row.field == "munition"
         }));
         // Soviet Field Infirmary matches retail: 200 MP, 25 s. No manpower gap.
         assert!(!report.discrepancies.iter().any(|row| {
@@ -1823,16 +1697,15 @@ mod tests {
                 row.kind == "tech_upgrade" && row.subject.contains("Grenade Package")
             })
         );
-        assert!(report.discrepancies.iter().any(|row| {
-            row.kind == "squad_ability"
-                && row.field == "satchel"
-                && row.subject.contains("Penal")
-                && row.poz2.is_none()
-        }));
+        // The Penals' satchel is on their card; the made-up one is not.
+        let satchels: Vec<_> =
+            report.discrepancies.iter().filter(|row| row.kind == "squad_ability").collect();
+        assert_eq!(satchels.len(), 1, "{satchels:?}");
+        assert!(satchels[0].field == "made_up_satchel" && satchels[0].poz2.is_none());
     }
 
     #[test]
-    fn live_steam_audit_runs_and_writes_outside_the_repo() {
+    fn live_the_five_armies_match_the_installed_game() {
         let Some(ready) = steam() else {
             return;
         };
@@ -1846,32 +1719,14 @@ mod tests {
         let _ = std::fs::remove_file(&out);
         assert_eq!(report.factions_audited, 5);
         assert_eq!(report.discrepancy_count, report.discrepancies.len());
-        assert!(report.discrepancy_count > 0);
         let counted: usize = report.counts_by_kind.values().sum();
         assert_eq!(counted, report.discrepancy_count);
-        for code in ["soviet", "german", "aef", "west_german", "british"] {
-            assert!(
-                report
-                    .discrepancies
-                    .iter()
-                    .any(|row| row.faction_code == code),
-                "missing discrepancies for {code}"
-            );
-        }
-        let (_, fuel) = building_cost_for_faction(Faction::Soviet, BuildingKind::TankDepot);
-        let row = report.discrepancies.iter().find(|row| {
-            row.faction_code == "soviet"
-                && row.kind == "building_cost"
-                && row.field == "fuel"
-                && row.subject.contains("Mechanized")
-        });
-        if (f64::from(fuel) - 100.0).abs() > COST_TOL {
-            let row = row.expect("live Soviet T4 fuel gap");
-            assert!((row.retail.expect("retail fuel") - 100.0).abs() < 0.01);
-            assert!((row.poz2.expect("sim fuel") - f64::from(fuel)).abs() < 0.01);
-        } else {
-            assert!(row.is_none());
-        }
+        let rows: Vec<String> = report
+            .discrepancies
+            .iter()
+            .map(|r| format!("{} {} {}: {:?} / {:?}", r.kind, r.subject, r.field, r.retail, r.poz2))
+            .collect();
+        assert!(rows.is_empty(), "{} differences:\n{}", rows.len(), rows.join("\n"));
     }
 
     struct SteamReady {

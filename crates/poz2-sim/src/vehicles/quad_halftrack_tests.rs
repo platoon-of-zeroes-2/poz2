@@ -90,7 +90,8 @@ fn the_quad_fifty_outguns_the_pintle_gun() {
     assert!(one.0.iter().all(|s| s != QUAD_FIFTY), "{:?}", one.0);
     assert_eq!(one.2, 0.0);
     assert!(four.1 > one.1, "{} against {}", four.1, one.1);
-    assert!(four.2 > 0.7, "suppressed: {}", four.2);
+    let pin = SuppressionThresholds::default().pin_activate;
+    assert!(four.2 >= pin, "pins him: {}", four.2);
 }
 
 #[test]

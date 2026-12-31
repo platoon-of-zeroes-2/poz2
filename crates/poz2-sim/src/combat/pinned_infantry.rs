@@ -30,9 +30,9 @@ pub const PINNED_TOO_LONG_RECEIVED_ACCURACY_MULT: f32 = 4.0;
 pub fn pinned_too_long_mult(sq: &Squad) -> f32 {
     if sq.role.is_infantry()
         && sq.suppression_state() == SuppressionState::Pinned
-        && sq.pinned_secs >= PINNED_TOO_LONG_SECS
+        && sq.pinned_secs >= sq.suppression_profile.pinned_too_long_secs
     {
-        PINNED_TOO_LONG_RECEIVED_ACCURACY_MULT
+        sq.suppression_profile.pinned_too_long_accuracy
     } else {
         1.0
     }

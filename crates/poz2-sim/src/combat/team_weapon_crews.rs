@@ -12,7 +12,7 @@ use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{det_roll, dist_sq, DamageSource, SIM_DT, ShotEvent, SimWorld, Squad, SquadId};
 use crate::combat::pinned_infantry::{pinned_too_long_mult, target_suppression_mods};
-use crate::protocol::{Faction, SuppressionState};
+use crate::protocol::Faction;
 use crate::stats::{self, WeaponStats};
 
 // ---------------------------------------------------------------------------------------
@@ -228,12 +228,14 @@ impl SimWorld {
             if let Some(s) = self.squads.get_mut(&id) {
                 s.crew_aim_yaw = Some(yaw);
             }
-            if sq.crew_sidearm_cd > 0.0 {
+            // What the crew's own suppression does to their small arms.
+            let shaken = sq.suppression_effects().crew;
+            if sq.crew_sidearm_cd > 0.0 || shaken.silent {
                 continue;
             }
             let dist = d2.sqrt();
             if let Some(s) = self.squads.get_mut(&id) {
-                s.crew_sidearm_cd = crew_sidearm_cycle_secs(&weapon, dist);
+                s.crew_sidearm_cd = crew_sidearm_cycle_secs(&weapon, dist) * shaken.cooldown;
                 s.last_combat_tick = Some(self.tick);
                 s.firing_reveal_ticks = crate::FIRING_REVEAL_TICKS;
             }
@@ -242,11 +244,7 @@ impl SimWorld {
                 weapon.received_cover_mods_on(target.garrisoned_in.is_some(), cover, negative);
             let (supp_acc, supp_dmg) = target_suppression_mods(&weapon, target.suppression_state());
             let supp_acc = supp_acc * pinned_too_long_mult(&target);
-            let shooter_supp = match sq.suppression_state() {
-                SuppressionState::None => 1.0,
-                SuppressionState::Suppressed => crate::SUPPRESSED_ACCURACY_MULT,
-                SuppressionState::Pinned => crate::PINNED_ACCURACY_MULT,
-            };
+            let shooter_supp = shaken.accuracy;
             let retreat = if target.retreating {
                 crate::combat::situational_modifiers::retreat_received_accuracy(&target)
             } else {
@@ -267,7 +265,8 @@ impl SimWorld {
             for i in 0..spare {
                 // A burst weapon rolls each round; the crewman's tracer shows a hit if any lands.
                 let mut hit = false;
-                for r in 0..weapon.rounds_in_burst(dist, false) {
+                let burst_roll = det_roll(self.tick, id, 0xb125_7200 + i);
+                for r in 0..weapon.rounds_this_burst(dist, false, burst_roll) {
                     let roll = det_roll(self.tick, id, 0x35c0 + i * 64 + r);
                     if roll <= acc {
                         hit = true;

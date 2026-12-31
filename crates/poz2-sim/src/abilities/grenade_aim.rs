@@ -7,6 +7,9 @@
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
 use poz2_map::portable_math::PortableMath;
+use crate::abilities::squad_kit_barrages::{is_primary_barrage, primary_barrage};
+use crate::abilities::squad_kit_actions::payload_archetypes;
+use crate::squad_kits::{AbilityArchetype, RetailAbilitySpec, RetailSquadKit};
 use crate::{dist_sq, Faction, SimWorld, Squad, SquadId};
 
 // =======================================================================================
@@ -241,88 +244,131 @@ impl SimWorld {
     }
 }
 
-/// BUG-410: retail ability groups that share one recharge (`ability_bag.shared_timer`),
-/// by the squad that carries them: using one puts every other on the same cooldown.
-pub const SHARED_ABILITY_TIMERS: &[(&str, &[&str])] = &[
-    ("commando_squad_mp", &["tommy_gammon_bomb_medium_mp", "cover_smoke_grenades"]),
-    ("commando_squad_piat_mp", &["tommy_gammon_bomb_medium_mp", "cover_smoke_grenades"]),
-    ("commissar_commander_squad_mp", &["commissar_hold_the_line", "commissar_not_one_step_back"]),
-    (
-        "guards_airbourne_mp",
-        &["rgd_1_smoke_grenade_airbourne_mp", "guards_airborne_throw_defensive_grenade_mp"],
-    ),
-    ("infiltration_commando_squad_mp", &["tommy_gammon_bomb_medium_mp", "cover_smoke_grenades"]),
-    (
-        "jaeger_officer_squad_mp",
-        &["grenadier_rifle_grenade_ability_mp", "model_24_smoke_grenade_command_squad_mp"],
-    ),
-    (
-        "panzer_grenadier_squad_mp",
-        &["panzer_grenadier_bundled_grenade_mp", "model_24_smoke_grenade_panzergrenadiers_mp"],
-    ),
-    ("partisans_smg_mp", &["rgd_33_partisan_grenade_mp", "partisan_molotov_cocktail_mp"]),
-    (
-        "partisans_squad_mp",
-        &["rgd_33_partisan_squad_grenade_mp", "partisan_squad_molotov_cocktail_mp"],
-    ),
-    (
-        "penal_battalion_mp",
-        &["satchel_charge_throw_ability_mp", "satchel_charge_throw_ability_homing_mp"],
-    ),
-    (
-        "tommy_squad_assault_mp",
-        &["tommy_mills_bomb_mp", "tommy_gammon_bomb_heavy_assault_section_mp", "british_smoke_grenade_mp"],
-    ),
-    ("tommy_squad_flame_mp", &["tommy_mills_bomb_mp", "tommy_gammon_bomb_heavy_mp"]),
-    ("tommy_squad_mp", &["tommy_mills_bomb_mp", "tommy_gammon_bomb_heavy_mp"]),
-    (
-        "tommy_squad_tank_hunter_mp",
-        &["tommy_mills_bomb_mp", "tommy_gammon_bomb_heavy_mp", "tommy_heat_grenade_mp"],
-    ),
-];
+/// Whether kit ability `a` is what the plain grenade button throws.
+fn thrown_by_the_grenade_button(a: &RetailAbilitySpec) -> bool {
+    matches!(
+        a.archetype,
+        AbilityArchetype::GrenadeFrag
+            | AbilityArchetype::GrenadeBundle
+            | AbilityArchetype::GrenadeIncendiary
+            | AbilityArchetype::RifleGrenade
+            | AbilityArchetype::Satchel
+    )
+}
 
-/// BUG-410: the abilities that share one recharge on squad `squad_stem`, if any.
-pub fn shared_ability_timer(squad_stem: &str) -> Option<&'static [&'static str]> {
-    SHARED_ABILITY_TIMERS
-        .iter()
-        .find(|(s, _)| *s == squad_stem)
-        .map(|(_, a)| *a)
+/// What a squad used when a shared recharge starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedUse<'a> {
+    /// The kit ability of this stem.
+    Kit(&'a str),
+    /// The plain grenade button, which threw this.
+    Grenade(crate::GrenadePayload),
+    /// The plain smoke button.
+    Smoke,
+    /// The plain barrage order.
+    Barrage,
 }
 
 impl SimWorld {
-    /// BUG-410: squad `squad_id` used kit ability `stem` (empty: its legacy grenade or
-    /// smoke button) with a `secs` recharge: every other ability of its retail shared timer
-    /// recharges for as long, the legacy grenade and smoke clocks included.
-    pub(crate) fn m75_share_cooldown(&mut self, squad_id: SquadId, stem: &str, secs: f32) {
+    /// BUG-410: squad `squad_id` used an ability that recharges for `secs`. Every other
+    /// ability of its `ability_bag/shared_timer` recharges at least as long, the plain
+    /// grenade, smoke, snare and barrage clocks included. A timer with
+    /// `shared_timer_player_wide` runs for all the player's squads.
+    pub(crate) fn m75_share_cooldown(&mut self, squad_id: SquadId, used: SharedUse<'_>, secs: f32) {
         if secs <= 0.0 {
             return;
         }
-        let Some(group) = self
-            .squads
-            .get(&squad_id)
-            .and_then(|s| shared_ability_timer(&s.retail_squad))
+        let Some(sq) = self.squads.get(&squad_id) else {
+            return;
+        };
+        let owner = sq.owner;
+        let Some(kit) = self.squad_kit(sq) else {
+            return;
+        };
+        let source = match used {
+            SharedUse::Kit(stem) => kit.ability(stem),
+            SharedUse::Grenade(thrown) => self.button_grenade(sq, kit, thrown),
+            SharedUse::Smoke => kit.abilities_of(AbilityArchetype::SmokeGrenade).next(),
+            SharedUse::Barrage => primary_barrage(kit),
+        };
+        let Some((timer, wide)) = source
+            .filter(|a| !a.shared_timer.is_empty())
+            .map(|a| (a.shared_timer.clone(), a.shared_timer_player_wide))
         else {
             return;
         };
-        if !stem.is_empty() && !group.contains(&stem) {
+        let holders: Vec<SquadId> = if wide {
+            self.squads
+                .iter()
+                .filter(|(_, s)| s.owner == owner && s.models > 0)
+                .map(|(id, _)| *id)
+                .collect()
+        } else {
+            vec![squad_id]
+        };
+        for id in holders {
+            self.run_shared_timer(id, &timer, secs, id != squad_id);
+        }
+    }
+
+    /// The kit ability the plain grenade button of `sq` stands for when it throws `thrown`: the
+    /// one the order was let through for ([`SimWorld::m23_gate_command`]). A grenade only a
+    /// commander brings comes first in many kits, and is locked without him.
+    fn button_grenade<'a>(
+        &self,
+        sq: &Squad,
+        kit: &'a RetailSquadKit,
+        thrown: crate::GrenadePayload,
+    ) -> Option<&'a RetailAbilitySpec> {
+        payload_archetypes(thrown)
+            .iter()
+            .find_map(|&kind| kit.abilities_of(kind).find(|a| self.lock_allows_legacy(sq, a)))
+    }
+
+    /// Put every ability of `timer` that squad `id` carries on a recharge of `secs`; of
+    /// `another` squad than the one that used it, only those that share it across the army.
+    fn run_shared_timer(&mut self, id: SquadId, timer: &str, secs: f32, another: bool) {
+        let Some(sq) = self.squads.get(&id) else {
+            return;
+        };
+        let Some(kit) = self.squad_kit(sq) else {
+            return;
+        };
+        let group: Vec<&RetailAbilitySpec> =
+            kit.abilities
+            .iter()
+            .filter(|a| a.shared_timer == timer && (a.shared_timer_player_wide || !another))
+            .collect();
+        if group.is_empty() {
             return;
         }
-        let state = self.m23.squads.entry(squad_id).or_default();
-        for other in group.iter().filter(|o| **o != stem) {
-            let cd = state.ability_cooldowns.entry((*other).to_string()).or_insert(0.0);
+        let smoke = group.iter().any(|a| a.archetype == AbilityArchetype::SmokeGrenade);
+        let grenade = group.iter().any(|a| thrown_by_the_grenade_button(a));
+        let snare = group.iter().any(|a| self.is_snare_ability(sq, a));
+        let barrage = group.iter().any(|a| is_primary_barrage(Some(kit), a));
+        let stems: Vec<String> = group.iter().map(|a| a.stem.clone()).collect();
+        let state = self.m23.squads.entry(id).or_default();
+        for stem in stems {
+            let cd = state.ability_cooldowns.entry(stem).or_insert(0.0);
             *cd = cd.max(secs);
         }
-        // The legacy grenade and smoke buttons keep their own clocks: both run out with
-        // the group (the one just used is already at least `secs`).
-        let has_smoke = group.iter().any(|a| a.contains("smoke"));
-        let has_grenade = group.iter().any(|a| !a.contains("smoke"));
-        if let Some(sq) = self.squads.get_mut(&squad_id) {
-            if has_smoke {
-                sq.smoke_cd_secs = sq.smoke_cd_secs.max(secs);
-            }
-            if has_grenade {
-                sq.grenade_cd_secs = sq.grenade_cd_secs.max(secs);
-            }
+        let Some(sq) = self.squads.get_mut(&id) else {
+            return;
+        };
+        if smoke {
+            sq.smoke_cd_secs = sq.smoke_cd_secs.max(secs);
+        }
+        if grenade {
+            sq.grenade_cd_secs = sq.grenade_cd_secs.max(secs);
+        }
+        if snare {
+            sq.at_grenade_cooldown_ticks =
+                sq.at_grenade_cooldown_ticks.max(crate::secs_to_cooldown_ticks(secs));
+        }
+        if barrage && sq.barrage_cd_secs < secs {
+            sq.barrage_cd_secs = secs;
+            sq.barrage_cooldown_secs = secs;
+            sq.barrage_max_cooldown_secs = secs;
         }
     }
 }

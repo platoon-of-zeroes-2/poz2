@@ -325,7 +325,7 @@ impl SimWorld {
     pub(crate) fn burst_on_wall(&mut self, gun: &Squad, wall: (f32, f32)) {
         let (shot, blast) = shell_on_wall(gun, wall);
         self.last_shots.push(shot);
-        self.note_blast_shell(&gun.weapon);
+        self.arm_gun_blast(&gun.weapon);
         self.apply_aoe_blast_hit(
             blast.x,
             blast.z,
@@ -337,6 +337,7 @@ impl SimWorld {
             gun.weapon.aoe,
             None,
         );
+        self.disarm_gun_blast();
     }
 }
 

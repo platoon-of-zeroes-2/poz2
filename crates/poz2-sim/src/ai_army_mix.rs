@@ -127,6 +127,11 @@ impl AiM86 {
         if held {
             return own;
         }
+        // Nothing ordered with enemy armour about and no gun against it: the ladder saves for one.
+        let guns = count_with_queue(obs, R::AtGun) + count_with_queue(obs, R::TankDestroyer);
+        if own.is_none() && guns == 0 && needs.armor() > 0 {
+            return None;
+        }
         let wanted = own.as_ref().and_then(role_of);
         self.lean(obs, own, wanted, goal_fuel)
     }

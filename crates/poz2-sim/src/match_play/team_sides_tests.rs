@@ -336,7 +336,7 @@ fn live_bug293_construction_experience_matches_the_archive() {
     );
     assert_eq!(
         f(&tuning, &["reward", "resource_multiplier", "fuel"]),
-        CONSTRUCTION_XP_PER_FUEL
+        l.db.tuning.xp_per_fuel
     );
     assert_eq!(
         f(
@@ -356,17 +356,18 @@ fn live_bug293_construction_experience_matches_the_archive() {
         (F::Wehrmacht, B::MotorPool, "hintere_panzerwerk_mp"),
         (F::Wehrmacht, B::TankDepot, "schweres_kriegswerk_mp"),
         (F::UsForces, B::SupportDepot, "company_weapons_pool_mp"),
-        (F::UsForces, B::MotorPool, "armored_rifle_command_mp"),
+        (F::UsForces, B::Barracks, "armored_rifle_command_mp"),
+        (F::UsForces, B::MotorPool, "armor_command_mp"),
         (F::Okw, B::Barracks, "heavy_armor_support_mp"),
         (F::Okw, B::SupportDepot, "light_armor_support_mp"),
         (F::Okw, B::MotorPool, "infantry_support_mp"),
     ] {
         let root = l.rgd(&l.ebps[stem]).root;
         let cost = |r: &str| f(&root, &["cost_ext", "time_cost", "cost", r]);
-        let want = cost("manpower") + CONSTRUCTION_XP_PER_FUEL * cost("fuel");
+        let want = cost("manpower") + l.db.tuning.xp_per_fuel * cost("fuel");
         println!("{stem}: +{want} XP");
         assert_eq!(
-            building_construction_xp(faction, kind) as f32,
+            building_construction_xp(&l.db.tuning, faction, kind) as f32,
             want,
             "{stem}"
         );

@@ -695,7 +695,7 @@ fn bug087_pioneer_mp40_streams_its_burst_one_event_per_tick() {
     assert_eq!(wp.burst_rate_of_fire, 8.0);
     assert!(wp.burst_duration_secs > 1.0, "{}", wp.burst_duration_secs);
 
-    let (mut openers, mut events, mut complete) = (0usize, 0usize, 0usize);
+    let (mut openers, mut events, mut complete, mut late_hits) = (0usize, 0usize, 0usize, 0u32);
     // Running burst per soldier: (rounds so far, rounds in burst).
     let mut running: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
     for _ in 0..(30 * SIM_TICK_HZ) {
@@ -710,7 +710,7 @@ fn bug087_pioneer_mp40_streams_its_burst_one_event_per_tick() {
                 .unwrap();
             assert_eq!((shooter.squad_id, shooter.model_index), (a, r.model_index));
             if r.follow_up {
-                assert!(!shot.hit, "a follow-up never hits");
+                late_hits += u32::from(shot.hit);
                 let e = running
                     .get_mut(&r.model_index)
                     .expect("follow-up without an opener");
@@ -735,6 +735,261 @@ fn bug087_pioneer_mp40_streams_its_burst_one_event_per_tick() {
         "each burst streams over its duration: {events} events, {openers} bursts"
     );
     assert!(complete >= 10, "{complete}");
+    assert!(late_hits > 0, "rounds land as the burst fires them, not all with the first");
+}
+
+/// Pioneers in the middle of their first bursts at Conscripts ten metres off who do not
+/// shoot back.
+fn mid_burst() -> Option<(SimWorld, SquadId, SquadId)> {
+    let (_, mut w) = live_pair(Faction::Wehrmacht, Faction::Soviet)?;
+    let a = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
+    put(&mut w, a, 0.0, -60.0);
+    let b = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+    put(&mut w, b, 0.0, -50.0);
+    w.squads.get_mut(&b).unwrap().hold_fire = true;
+    Some((w, a, b))
+}
+
+fn rounds_after_the_first(w: &mut SimWorld, a: SquadId, b: SquadId, secs: u32) -> u32 {
+    let mut late = 0;
+    for _ in 0..secs * SIM_TICK_HZ {
+        w.step();
+        let of_a = w.last_burst_rounds.iter().filter(|r| r.squad_id == a && r.follow_up);
+        late += of_a.map(|r| r.rounds).sum::<u32>();
+        w.squads.get_mut(&b).unwrap().model_hps.iter_mut().for_each(|h| *h = 80.0);
+    }
+    late
+}
+
+/// Hold Fire with an attack order: the bursts at the ordered target are fired to their end.
+#[test]
+fn live_hold_fire_lets_an_ordered_burst_finish() {
+    let Some((mut w, a, b)) = mid_burst() else { return };
+    let free = rounds_after_the_first(&mut w.clone(), a, b, 12);
+    w.squads.get_mut(&a).unwrap().hold_fire = true;
+    assert_eq!(rounds_after_the_first(&mut w.clone(), a, b, 12), 0, "nothing without an order");
+    w.apply_commands(0, &[SimCommand::AttackSquad { squad_id: a, target_id: b }]);
+    let ordered = rounds_after_the_first(&mut w, a, b, 12);
+    assert!(ordered * 2 > free && free > 20, "{ordered} rounds of {free}");
+}
+
+/// A man who falls takes his burst with him; the bursts of the men behind him go on, under
+/// their new places.
+#[test]
+fn live_a_burst_follows_its_soldier() {
+    let Some((mut w, a, _)) = mid_burst() else { return };
+    let running = |w: &SimWorld| -> BTreeMap<u32, u32> {
+        w.m53.bursts.iter().filter(|b| b.squad_id == a).map(|b| (b.model_index, b.next_tick)).collect()
+    };
+    while !(running(&w).contains_key(&0) && running(&w).keys().any(|m| *m > 0)) {
+        w.step();
+        assert!(w.tick < 60 * u64::from(SIM_TICK_HZ), "never two at once");
+    }
+    let before = running(&w);
+    let h = w.state_hash();
+    kill_model_at(w.squads.get_mut(&a).unwrap(), 0);
+    assert_ne!(w.state_hash(), h);
+    let (mut shots, mut shooters, mut rows) = Default::default();
+    w.m53_step_bursts(&mut shots, &mut shooters, &mut rows);
+    let want: BTreeMap<u32, u32> = before
+        .iter()
+        .filter(|(m, _)| **m > 0)
+        .map(|(m, t)| (m - 1, t + 1))
+        .filter(|(m, t)| w.m53.bursts.iter().any(|b| b.model_index == *m && b.ticks > *t) || *t < 8)
+        .collect();
+    assert_eq!(running(&w), want, "from {before:?}");
+    assert!(w.squads[&a].fallen.is_empty());
+}
+
+/// A burst that reached only the nearest man keeps to him; the next bursts of its squad, fired
+/// from closer up, do not take over where it was fired from.
+#[test]
+fn live_a_stragglers_burst_does_not_bind_the_next() {
+    let Some((mut w, a, b)) = mid_burst() else { return };
+    let mut taken = 0.0;
+    for _ in 0..20 * SIM_TICK_HZ {
+        // Every burst already in the air was fired at a man who is long gone.
+        for s in &mut w.m53.bursts {
+            s.load.straggler = Some((500.0, 500.0, 1.0));
+        }
+        w.step();
+        for s in w.m53.bursts.iter().filter(|s| s.next_tick == 1) {
+            assert_eq!(s.load.straggler, None);
+        }
+        let t = w.squads.get_mut(&b).unwrap();
+        taken += t.max_models as f32 * t.hp_per_model - t.total_hp();
+        t.model_hps = vec![t.hp_per_model; t.max_models as usize];
+        t.models = t.max_models;
+    }
+    let _ = a;
+    assert!(taken > 0.0, "the opening rounds still land");
+}
+
+/// A machine gun that packs up stops in the middle of its burst, and a crew that bails out
+/// ends its gun's burst and the ones flying at its hull.
+#[test]
+fn live_a_burst_ends_with_its_gun() {
+    let Some((mut w, _, b)) = mid_burst() else { return };
+    let mg = w.spawn_squad(0, SquadRole::MachineGun).unwrap();
+    put(&mut w, mg, 0.0, -75.0);
+    let of = |w: &SimWorld, id: SquadId| w.m53.bursts.iter().filter(|s| s.squad_id == id).count();
+    while of(&w, mg) == 0 {
+        w.step();
+        assert!(w.tick < 60 * u64::from(SIM_TICK_HZ), "the gun never fired");
+    }
+    let mut packed = w.clone();
+    packed.squads.get_mut(&mg).unwrap().setup_progress = 0.0;
+    let (mut shots, mut shooters, mut rows) = Default::default();
+    let slices = packed.m53_step_bursts(&mut shots, &mut shooters, &mut rows);
+    assert!(slices.iter().all(|s| s.squad_id != mg) && of(&packed, mg) == 0);
+    w.after_vehicle_abandoned(b, 0.0, -50.0);
+    assert!(w.m53.bursts.iter().all(|s| s.target_id != b));
+}
+
+/// Pinned soldiers shoot at nothing: not at the squad before them, not at a building they
+/// were told to break, not at the ground.
+#[test]
+fn live_pinned_men_shoot_at_nothing_at_all() {
+    let Some((_, mut w)) = live_pair(Faction::Wehrmacht, Faction::Soviet) else { return };
+    let a = w.spawn_squad(0, SquadRole::EliteInfantry).unwrap();
+    // Panzergrenadiers with their Panzerschrecks, the ones who may attack the ground.
+    equip_slot_weapon(w.squads.get_mut(&a).unwrap(), SquadUpgrade::Panzerschreck);
+    let hq = w.buildings.iter().find(|b| b.owner == 1).map(|b| (b.id, b.x, b.z)).unwrap();
+    put(&mut w, a, hq.1, hq.2 - 14.0);
+    // The base guns would have the last word.
+    w.buildings.retain(|b| b.kind != BuildingKind::BaseBunker);
+    let shots = |pinned: bool, w: &SimWorld| {
+        let mut w = w.clone();
+        let mut n = 0;
+        for _ in 0..12 * SIM_TICK_HZ {
+            if pinned {
+                let sq = w.squads.get_mut(&a).unwrap();
+                sq.suppression = 1.0;
+            }
+            w.step();
+            n += w.last_shots.iter().filter(|s| s.shooter_id == Some(a)).count();
+        }
+        n
+    };
+    for order in [
+        SimCommand::AttackBuilding { squad_id: a, building_id: hq.0 },
+        SimCommand::AttackGround { squad_id: a, x: hq.1, z: hq.2 - 4.0 },
+    ] {
+        let mut told = w.clone();
+        told.apply_commands(0, std::slice::from_ref(&order));
+        assert_eq!(shots(true, &told), 0, "{order:?}");
+        assert!(shots(false, &told) > 0, "{order:?}: and unpinned they do");
+    }
+}
+
+/// The clocks of a squad's soldiers go with them too: a man behind the one who fell neither
+/// waits nor hurries, so he does not break off the burst he is firing.
+#[test]
+fn live_a_clock_follows_its_soldier() {
+    let Some((mut w, a, _)) = mid_burst() else { return };
+    let key = crate::combat::soldier_fire_cycles::fire_key(a, None);
+    while w.m52.fire.get(&key).is_none_or(|c| c.cooldowns.iter().filter(|c| **c > 0.5).count() < 3) {
+        w.step();
+        assert!(w.tick < 60 * u64::from(SIM_TICK_HZ));
+    }
+    let before = w.m52.fire[&key].clone();
+    kill_model_at(w.squads.get_mut(&a).unwrap(), 1);
+    w.settle_fallen(a, &mut Vec::new(), &mut BTreeMap::new());
+    let after = &w.m52.fire[&key];
+    let without = |v: &[f32]| [&v[..1], &v[2..]].concat();
+    assert_eq!(after.cooldowns, without(&before.cooldowns));
+    assert_eq!(after.mags.len(), before.mags.len() - 1);
+
+    // A dropped launcher leaves the rifles' clocks alone; one taken up costs the first of them.
+    for (carriers, gone) in [(2, 2), (1, 1)] {
+        let mut m52 = w.m52.clone();
+        let mut sq = w.squads[&a].clone();
+        equip_slot_weapon(&mut sq, SquadUpgrade::Panzerschreck);
+        sq.slot_weapons[0].carriers = carriers;
+        sq.models = 5;
+        m52.fire.get_mut(&key).unwrap().cooldowns = vec![1.0, 2.0, 3.0, 4.0];
+        m52.fire.get_mut(&key).unwrap().mags = vec![1; 4];
+        m52.drop_soldier(&sq, None, 0);
+        assert_eq!(m52.fire[&key].cooldowns.len(), 5 - gone, "{carriers} left");
+    }
+}
+
+/// A man killed earlier in the same tick, before his squad fires: the bursts his comrades then
+/// open carry their new places, and the death is not counted against them again.
+#[test]
+fn live_a_death_before_the_volley_costs_one_burst_at_most() {
+    let Some((mut w, a, b)) = mid_burst() else { return };
+    let stream = |model_index| BurstStream {
+        by_soldier: true,
+        ..BurstStream::open(a, model_index, None, b, 0, WeaponStem::default(), 16, 2.0, None).1.unwrap()
+    };
+    w.m53.bursts = vec![stream(0), stream(2)];
+    let mut opened = vec![stream(1)];
+    let key = |model_index| crate::combat::burst_fire::BurstKey {
+        squad_id: a,
+        model_index,
+        slot: None,
+        hardpoint: None,
+        by_soldier: true,
+        opening: false,
+    };
+    let mut hits = BTreeMap::from([(0, vec![key(0), key(2)])]);
+    kill_model_at(w.squads.get_mut(&a).unwrap(), 0);
+    w.settle_fallen(a, &mut opened, &mut hits);
+    // Bursts opened from here on have the new places.
+    w.m53_open_bursts(opened);
+    assert_eq!(w.m53.bursts.iter().map(|b| b.model_index).collect::<Vec<_>>(), [1, 0]);
+    assert_eq!(hits[&0][1].model_index, 1);
+    let (mut shots, mut shooters, mut rows) = Default::default();
+    w.m53_step_bursts(&mut shots, &mut shooters, &mut rows);
+    assert_eq!(w.m53.bursts.len(), 2, "both still fire");
+    // The end of an old burst does not spend the one opened that tick.
+    w.m53.bursts = vec![stream(0)];
+    w.m53_spend_burst(key(0));
+    assert!(!w.m53.bursts[0].load.spent);
+    w.m53_spend_burst(crate::combat::burst_fire::BurstKey { opening: true, ..key(0) });
+    assert!(w.m53.bursts[0].load.spent);
+}
+
+/// Men who climb into a transport stop firing at once, and shells still on their way from a gun
+/// that has stopped do not burst.
+#[test]
+fn live_a_burst_ends_in_the_hold_and_with_the_autocannon() {
+    let Some((mut w, a, b)) = mid_burst() else { return };
+    while !w.m53.bursts.iter().any(|s| s.squad_id == a) {
+        w.step();
+    }
+    let mut rides = w.clone();
+    let truck = rides.spawn_squad(0, SquadRole::Halftrack).unwrap();
+    rides.squads.get_mut(&a).unwrap().boarded_in = Some(truck);
+    let (mut shots, mut shooters, mut rows) = Default::default();
+    let slices = rides.m53_step_bursts(&mut shots, &mut shooters, &mut rows);
+    assert!(slices.iter().all(|s| s.squad_id != a));
+
+    let gun = w.spawn_squad(0, SquadRole::ScoutVehicle).unwrap();
+    let round = crate::combat::burst_fire::LateRound {
+        tick: w.tick,
+        squad_id: gun,
+        target_id: b,
+        dx: 0.0,
+        dz: 0.0,
+        radius: 1.0,
+        damage: 10.0,
+        structure: 0.0,
+        direct: None,
+    };
+    let due = |stop: &dyn Fn(&mut Squad)| {
+        let mut w = w.clone();
+        w.m53.late_rounds = vec![round.clone()];
+        stop(w.squads.get_mut(&gun).unwrap());
+        w.late_rounds_due().len()
+    };
+    assert_eq!(due(&|_| {}), 1);
+    assert_eq!(due(&|s| s.crew_shocked_ticks = 40), 0, "shocked crew");
+    assert_eq!(due(&|s| s.hold_fire = true), 0, "Hold Fire");
+    w.m53.late_rounds = vec![round.clone()];
+    w.after_vehicle_abandoned(gun, 0.0, 0.0);
+    assert!(w.m53.late_rounds.is_empty());
 }
 
 // ---- BUG-088: Guards Firing Positions ---------------------------------------------------------

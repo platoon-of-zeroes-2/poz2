@@ -9,8 +9,13 @@
 //!   one [`crate::ShotEvent`], so a Pioneer's 2 s MP40 burst cracked once every 3.4 s. The
 //!   squad's fire rate already matched retail; now each burst is spread over its retail
 //!   duration, one shot event per tick ([`BurstStream`]), and
-//!   [`SimWorld::last_burst_rounds`] says how many rounds each event stands for. Damage is
-//!   still rolled once, on the burst's first event; the follow-ups never hit.
+//!   [`SimWorld::last_burst_rounds`] says how many rounds each event stands for.
+//! * **Each round lands when it is fired.** A burst's hits are rolled as it opens, and every
+//!   round then deals its damage and lays its suppression on its own tick ([`BurstLoad`]).
+//!   The whole burst used to land on its first tick: a machine gun suppressed a squad before
+//!   its second tracer flew, and a man fell at the start of the burst that killed him. A
+//!   burst cut short (its soldier killed, pinned or retreating, its target gone) loses the
+//!   rest of its rounds.
 //! * **Centaur (BUG-412).** A vehicle autocannon's burst streams its rounds.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
@@ -109,7 +114,7 @@ pub struct BurstRound {
     pub rounds: u32,
     /// Rounds in the whole burst.
     pub rounds_in_burst: u32,
-    /// A later tick of a burst already running: sound and tracer only, never a hit.
+    /// A later tick of a burst already running.
     pub follow_up: bool,
 }
 
@@ -130,6 +135,78 @@ pub struct BurstStream {
     /// Retail hardpoint of the gun that fires it ([`ShotEvent::hardpoint`]).
     #[serde(default)]
     pub hardpoint: Option<u8>,
+    /// What its rounds still to come do when they land.
+    #[serde(default)]
+    pub load: BurstLoad,
+    /// The opening shot event already stands for the whole burst (a vehicle's main machine
+    /// gun): the later rounds land without a shot event of their own.
+    #[serde(default)]
+    pub unseen: bool,
+    /// `model_index` names the soldier who fires it. Without it the burst is the squad's one
+    /// gun (a vehicle, a crewed weapon, a weapon one man carries), which outlives its gunner.
+    #[serde(default)]
+    pub by_soldier: bool,
+}
+
+/// What the rounds of a burst do as they land.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BurstLoad {
+    /// `(round of the burst, damage)` of every round that hits, in firing order.
+    pub hits: Vec<(u32, f32)>,
+    /// Suppression of one round after the shooter's own modifiers, before anybody's cover.
+    pub suppression: f32,
+    /// Damage scale on a hit that lands on a merged Conscript.
+    pub merged_mult: f32,
+    /// The weapon's sniped critical ([`crate::stats::WeaponStats::snipe_health_frac`]).
+    pub snipe: f32,
+    /// `(x, z, reach)` of a shot that reaches its target only through its nearest men
+    /// ([`crate::combat::model_reach`]).
+    pub straggler: Option<(f32, f32, f32)>,
+    /// Every round finds its own soldier (a vehicle's coaxial, hull or pintle gun), instead
+    /// of the whole burst flying at one.
+    pub scattered: bool,
+    /// The burst has felled its man: the rest of its hits are lost on him.
+    pub spent: bool,
+}
+
+/// Which burst a hit belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BurstKey {
+    pub squad_id: SquadId,
+    pub model_index: u32,
+    pub slot: Option<u8>,
+    pub hardpoint: Option<u8>,
+    /// [`BurstStream::by_soldier`].
+    pub by_soldier: bool,
+    /// A hit of the burst's opening rounds, not of a later tick: a soldier may open a burst on
+    /// the tick his last one ends.
+    pub opening: bool,
+}
+
+/// Where soldier `at` stands after soldier `gone` fell: `None` when it was him.
+fn after_a_death(at: u32, gone: u32) -> Option<u32> {
+    (at != gone).then_some(at - u32::from(at > gone))
+}
+
+/// What one burst's rounds of one tick do: a later slice of a burst opened before.
+pub(crate) struct BurstSlice {
+    pub squad_id: SquadId,
+    pub target_id: SquadId,
+    pub rounds: u32,
+    /// Damage of the rounds that hit, one entry per soldier struck.
+    pub hits: Vec<f32>,
+    /// The burst's load without its hits.
+    pub load: BurstLoad,
+    pub weapon: Box<crate::stats::WeaponStats>,
+    /// Its shot event in the list the caller keeps; `None` for an unseen slice.
+    pub shot_index: Option<usize>,
+    pub key: BurstKey,
+}
+
+/// The rounds of a `rounds`-round burst over `ticks` ticks fired on tick `k`.
+pub fn burst_span(rounds: u32, ticks: u32, k: u32) -> std::ops::Range<u32> {
+    let first: u32 = (0..k).map(|i| burst_share(rounds, ticks, i)).sum();
+    first..first + burst_share(rounds, ticks, k)
 }
 
 /// Rounds a `rounds`-round burst over `ticks` ticks fires on tick `k` (the first tick fires
@@ -178,6 +255,9 @@ impl BurstStream {
             ticks,
             next_tick: 1,
             hardpoint,
+            load: BurstLoad::default(),
+            unseen: false,
+            by_soldier: false,
         });
         (first, stream)
     }
@@ -188,8 +268,20 @@ impl SimWorld {
     // BUG-087: burst streams
     // -----------------------------------------------------------------------------------
 
-    /// Fire the next tick of every burst still running: one follow-up shot event each.
-    pub(crate) fn m53_step_bursts(&mut self) {
+    /// Fire the next tick of every burst still running: one follow-up shot event each into
+    /// `shots`, and what its rounds do.
+    pub(crate) fn m53_step_bursts(
+        &mut self,
+        shots: &mut Vec<ShotEvent>,
+        shooters: &mut Vec<crate::combat::soldier_fire_cycles::ShotShooter>,
+        rows: &mut Vec<BurstRound>,
+    ) -> Vec<BurstSlice> {
+        let mut slices = Vec::new();
+        let lost_men: Vec<SquadId> =
+            self.squads.values().filter(|s| !s.fallen.is_empty()).map(|s| s.id).collect();
+        for id in lost_men {
+            self.settle_fallen(id, &mut Vec::new(), &mut BTreeMap::new());
+        }
         let mut bursts = std::mem::take(&mut self.m53.bursts);
         for b in &mut bursts {
             let k = b.next_tick;
@@ -198,12 +290,17 @@ impl SimWorld {
                 b.next_tick = b.ticks;
                 continue;
             };
-            let target = self.squads.get(&b.target_id).filter(|t| t.models > 0);
+            let target = self
+                .squads
+                .get(&b.target_id)
+                .filter(|t| t.models > 0 && t.boarded_in.is_none());
+            let silenced = sq.state_fire().silent;
+            // Hold Fire keeps a squad from picking targets, not from the one it was given.
             let firing = sq.models > 0
                 && !sq.retreating
-                && !sq.hold_fire
-                && b.model_index < sq.models
-                && sq.boarded_in.is_none_or(|_| !sq.role.is_team_weapon());
+                && !silenced
+                && (!sq.hold_fire || sq.focus_target == Some(b.target_id))
+                && b.model_index < sq.models;
             let Some(target) = target.filter(|_| firing) else {
                 b.next_tick = b.ticks;
                 continue;
@@ -224,6 +321,13 @@ impl SimWorld {
                     b.next_tick = b.ticks;
                     continue;
                 }
+            } else if !self.burst_gun_works(sq, b.slot) {
+                b.next_tick = b.ticks;
+                continue;
+            }
+            if self.guns_off(sq) {
+                b.next_tick = b.ticks;
+                continue;
             }
             let rounds = burst_share(b.rounds_in_burst, b.ticks, k);
             if rounds == 0 {
@@ -237,30 +341,71 @@ impl SimWorld {
                     .map_or((sq.x, sq.z), |o| (sq.x + o.0, sq.z + o.1)),
             };
             let to = (target.x, target.z);
-            let shot_index = self.last_shots.len();
-            self.last_shots.push(ShotEvent {
+            let span = burst_span(b.rounds_in_burst, b.ticks, k);
+            let landed = b.load.hits.iter().filter(|(round, _)| span.contains(round)).map(|h| h.1);
+            let hits: Vec<f32> = if b.load.spent {
+                Vec::new()
+            } else if b.load.scattered {
+                landed.collect()
+            } else {
+                Some(landed.sum::<f32>()).filter(|d| *d > 0.0).into_iter().collect()
+            };
+            let struck = !hits.is_empty();
+            let weapon = match (secondary, b.slot) {
+                (Some(gun), _) => &gun.weapon,
+                (None, Some(i)) => sq
+                    .slot_weapons
+                    .get(i as usize)
+                    .map_or(&sq.weapon, |s| &s.weapon),
+                (None, None) => &sq.weapon,
+            };
+            let shot_index = shots.len();
+            slices.push(BurstSlice {
+                squad_id: b.squad_id,
+                target_id: b.target_id,
+                rounds,
+                hits,
+                load: BurstLoad {
+                    hits: Vec::new(),
+                    ..b.load.clone()
+                },
+                weapon: Box::new(weapon.clone()),
+                shot_index: (!b.unseen).then_some(shot_index),
+                key: BurstKey {
+                    squad_id: b.squad_id,
+                    model_index: b.model_index,
+                    slot: b.slot,
+                    hardpoint: b.hardpoint,
+                    by_soldier: b.by_soldier,
+                    opening: false,
+                },
+            });
+            if b.unseen {
+                continue;
+            }
+            shots.push(ShotEvent {
                 shooter_id: Some(b.squad_id),
                 hardpoint: b.hardpoint,
                 from,
                 to,
                 team: b.team,
                 is_cannon: false,
-                hit: false,
-                penetrated: false,
+                hit: struck,
+                penetrated: struck,
                 is_sniper: false,
                 sniper_kill: false,
                 weapon_stem: b.weapon_stem,
             });
             // The named soldier's (or main gun's) weapon; a secondary is named by its hardpoint.
             if secondary.is_none() {
-                self.last_shot_shooters.push(crate::combat::soldier_fire_cycles::ShotShooter {
+                shooters.push(crate::combat::soldier_fire_cycles::ShotShooter {
                     shot_index,
                     squad_id: b.squad_id,
                     model_index: b.model_index,
                     slot: b.slot,
                 });
             }
-            self.last_burst_rounds.push(BurstRound {
+            rows.push(BurstRound {
                 shot_index,
                 squad_id: b.squad_id,
                 model_index: b.model_index,
@@ -280,15 +425,120 @@ impl SimWorld {
         self.m53
             .ai_takeover_since
             .retain(|pid, _| players.get(*pid as usize).is_some_and(|p| p.ai_takeover));
+        slices
+    }
+
+    /// The men of squad `id` who fell since it last fired are gone from its bursts and clocks: a
+    /// soldier's burst dies with him, and the men behind him each move up a place with their
+    /// own bursts and clocks. `opened` are the bursts opened earlier this tick, `hits` what is
+    /// noted of whose burst struck. It runs before the squad fires again, because from then on
+    /// its new bursts carry the new places.
+    pub(crate) fn settle_fallen(
+        &mut self,
+        id: SquadId,
+        opened: &mut Vec<BurstStream>,
+        hits: &mut BTreeMap<usize, Vec<BurstKey>>,
+    ) {
+        let Some(sq) = self.squads.get_mut(&id).filter(|s| !s.fallen.is_empty()) else {
+            return;
+        };
+        let fallen = std::mem::take(&mut sq.fallen);
+        let sq = &self.squads[&id];
+        for gone in fallen {
+            for list in [&mut self.m53.bursts, &mut *opened] {
+                list.retain_mut(|b| {
+                    if b.squad_id != id || !b.by_soldier {
+                        return true;
+                    }
+                    let now = after_a_death(b.model_index, gone);
+                    b.model_index = now.unwrap_or(0);
+                    now.is_some()
+                });
+            }
+            for key in hits.values_mut().flatten() {
+                if key.squad_id == id && key.by_soldier {
+                    // Nobody's burst has the last index.
+                    key.model_index = after_a_death(key.model_index, gone).unwrap_or(u32::MAX);
+                }
+            }
+            for slot in std::iter::once(None).chain((0..sq.slot_weapons.len()).map(Some)) {
+                self.m52.drop_soldier(sq, slot, gone);
+            }
+        }
+    }
+
+    /// Whether everything `sq` carries is switched off: it rides in a closed hold, its men have
+    /// their hands full, white phosphorus blinds it, or its crew is out repairing.
+    pub(crate) fn guns_off(&self, sq: &Squad) -> bool {
+        !self.hold_lets_fire(sq)
+            || sq.m86.hands_full()
+            || self.m50.wp_guns_off.contains_key(&sq.id)
+            || self.m84.crew_repairs.contains_key(&sq.id)
+    }
+
+    /// Boarded passengers can fire only if their transport is open-topped, and a mortar or
+    /// machine gun carried in an M5 is packed up. BUG-403: retail `enable_trigger_attack_in_hold`
+    /// is false on every multiplayer transport: riders do not fire.
+    pub(crate) fn hold_lets_fire(&self, sq: &Squad) -> bool {
+        sq.boarded_in.is_none_or(|tid| {
+            !sq.role.is_team_weapon()
+                && self.squads.get(&tid).is_some_and(|t| {
+                    t.models > 0
+                        && t.is_open_topped_transport()
+                        && crate::vehicles::transports::riders_fire_from_hold(t)
+                })
+        })
+    }
+
+    /// Whether the squad's own weapon, or the one in `slot`, still fires the burst it opened: a
+    /// crewed gun that is packed up, a crew that is shocked or has bailed out, a gun switched
+    /// off and one that needs its man to stand still all stop.
+    fn burst_gun_works(&self, sq: &Squad, slot: Option<u8>) -> bool {
+        let gun = match slot {
+            Some(i) => sq.slot_weapons.get(i as usize).map(|s| &s.weapon),
+            None => Some(&sq.weapon),
+        };
+        let moving = sq.cur_speed > 0.4 || sq.target_pos.is_some();
+        sq.is_deployed()
+            && sq.weapon_online()
+            && sq.crew_shocked_ticks == 0
+            && !sq.is_disarmed()
+            && gun.is_some_and(|w| {
+                !(w.is_cannon && sq.main_gun_destroyed) && !(moving && w.disable_moving_firing)
+            })
+    }
+
+    /// The crew of `vehicle` has bailed out: its own bursts stop, and so do the ones that were
+    /// flying at it, since nobody shoots at an empty hull without an order to.
+    pub(crate) fn m53_drop_bursts_of(&mut self, vehicle: SquadId) {
+        self.m53.bursts.retain(|b| b.squad_id != vehicle && b.target_id != vehicle);
+        self.m53.late_rounds.retain(|r| r.squad_id != vehicle && r.target_id != vehicle);
+    }
+
+    /// The burst `key` has felled its man: the rest of its hits are lost.
+    pub(crate) fn m53_spend_burst(&mut self, key: BurstKey) {
+        for b in &mut self.m53.bursts {
+            let same = (b.squad_id, b.model_index, b.slot, b.hardpoint)
+                == (key.squad_id, key.model_index, key.slot, key.hardpoint);
+            if !b.load.scattered && same && key.opening == (b.next_tick == 1) {
+                b.load.spent = true;
+            }
+        }
     }
 
     /// The autocannon shells that burst this tick. The rest of a burst is lost with the gun
-    /// or with its target.
+    /// or with its target, and when the gun stops as [`Self::m53_step_bursts`] has it.
     pub(crate) fn late_rounds_due(&mut self) -> Vec<crate::combat::structure_guns::CannonBlast> {
+        let mut rounds = std::mem::take(&mut self.m53.late_rounds);
         let (tick, squads) = (self.tick, &self.squads);
         let mut due = Vec::new();
-        self.m53.late_rounds.retain(|r| {
-            let gun = squads.get(&r.squad_id).filter(|s| s.models > 0);
+        rounds.retain(|r| {
+            let gun = squads.get(&r.squad_id).filter(|s| {
+                s.models > 0
+                    && (!s.hold_fire || s.focus_target == Some(r.target_id))
+                    && self.burst_gun_works(s, None)
+                    && !self.guns_off(s)
+            });
             let target = squads.get(&r.target_id).filter(|s| s.models > 0);
             let (Some(gun), Some(target)) = (gun, target) else {
                 return false;
@@ -309,6 +559,7 @@ impl SimWorld {
             });
             false
         });
+        self.m53.late_rounds = rounds;
         // A round that flies at a target gone behind a house bursts on the house.
         for b in &mut due {
             let at = crate::behavioral_parity::AimedAt::Open;
@@ -357,6 +608,25 @@ impl SimWorld {
                     | u64::from(b.slot.unwrap_or(255)) << 32
                     | u64::from(b.hardpoint.unwrap_or(0)) << 40,
             );
+            out.push(
+                u64::from(b.load.suppression.to_bits()) << 4
+                    | u64::from(b.load.spent)
+                    | u64::from(b.load.scattered) << 1
+                    | u64::from(b.unseen) << 2
+                    | u64::from(b.by_soldier) << 3,
+            );
+            out.push(
+                u64::from(b.load.merged_mult.to_bits()) << 32 | u64::from(b.load.snipe.to_bits()),
+            );
+            for v in b.load.straggler.iter().flat_map(|&(x, z, reach)| [x, z, reach]) {
+                out.push(u64::from(v.to_bits()));
+            }
+            for &(round, damage) in &b.load.hits {
+                out.push(u64::from(round) << 32 | u64::from(damage.to_bits()));
+            }
+        }
+        for (&id, sq) in &self.squads {
+            out.extend(sq.fallen.iter().map(|&i| 0x5302_0000_0000_0000 | u64::from(id) << 8 | u64::from(i)));
         }
         for r in &self.m53.late_rounds {
             out.push(r.tick << 32 | u64::from(r.squad_id));

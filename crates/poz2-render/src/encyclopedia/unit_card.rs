@@ -1,6 +1,6 @@
 //! What a unit card says about a unit, as numbers and words, before anything is drawn.
 
-use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_dps_against};
+use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_dps_against, fielded_dps_on_foot};
 use poz2_sim::penetration_ratio;
 use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats, WeaponStats};
 
@@ -58,9 +58,11 @@ impl Targets {
 /// Infantry in the open: target size 1, armor 1.
 pub(super) const SOLDIER: (f32, f32) = (1.0, 1.0);
 
-/// What a unit does to `(size, armor)` at `dist` m, everything firing.
-fn dps_at(unit: &Fielded, (size, armor): (f32, f32), dist: f32) -> f32 {
-    unit.arms.iter().map(|(count, w)| *count as f32 * fielded_dps_against(w, dist, size, armor)).sum()
+/// What a unit does to `(size, armor)` at `dist` m, everything firing. [`SOLDIER`] is the one
+/// target on foot: a weapon's own row against infantry counts there, as it does in a match.
+fn dps_at(unit: &Fielded, target: (f32, f32), dist: f32) -> f32 {
+    let one = if target == SOLDIER { fielded_dps_on_foot } else { fielded_dps_against };
+    unit.arms.iter().map(|(count, w)| *count as f32 * one(w, dist, target.0, target.1)).sum()
 }
 
 /// [`dps_at`] each band of its main weapon.
@@ -78,7 +80,7 @@ fn reach_of(unit: &Fielded) -> f32 {
 
 /// One weapon against infantry at its own three bands.
 pub(super) fn weapon_dps(w: &WeaponStats) -> [f32; 3] {
-    std::array::from_fn(|band| fielded_dps_against(w, fielded_band_distance(w, band), SOLDIER.0, SOLDIER.1))
+    std::array::from_fn(|band| fielded_dps_on_foot(w, fielded_band_distance(w, band), SOLDIER.0, SOLDIER.1))
 }
 
 #[derive(Debug, Clone, PartialEq)]

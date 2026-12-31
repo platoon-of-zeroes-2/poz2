@@ -523,7 +523,7 @@ fn a_lost_weapon_is_bought_again_at_its_full_price() {
 
 /// Command experience `player` has gathered in the match.
 fn command_xp(w: &SimWorld, player: usize) -> f32 {
-    w.players[player].command_points as f32 * CP_XP_PER_POINT + w.players[player].command_xp
+    w.players[player].command_points as f32 * w.stats.tuning.command_point_cost(0) + w.players[player].command_xp
 }
 
 /// Kills and losses pay a man's price to both sides, buildings theirs; a capture pays nothing.

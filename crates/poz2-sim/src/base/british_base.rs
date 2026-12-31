@@ -120,10 +120,6 @@ pub struct M82State {
     /// BUG-467: how often each pending Garrison order re-walked to its door.
     #[serde(default)]
     pub(crate) garrison_repaths: BTreeMap<SquadId, u8>,
-    /// BUG-468: `(attacker, target)` shots this tick that reach the target only through
-    /// soldiers away from its centre: the attacker's position and reach.
-    #[serde(skip)]
-    pub(crate) straggler_fire: BTreeMap<(SquadId, SquadId), (f32, f32, f32)>,
 }
 
 impl SimWorld {

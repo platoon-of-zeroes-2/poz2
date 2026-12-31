@@ -6,6 +6,7 @@
 //!   BUG-598), and do something with a turn before the next one ([`AiM85::turns_again`],
 //!   BUG-602).
 
+use crate::ai::ai_elite::Unit;
 use poz2_map::portable_math::PortableMath;
 use crate::{
     dist_sq, wrap_angle, BuildingKind, BuildingTech, Faction, ObservedEnemy, ObservedSquad,
@@ -842,6 +843,37 @@ fn own_light(army: Faction) -> Option<LightPlan> {
         tech,
         mp,
         fuel,
+        line: LINE_BEFORE_LIGHT,
+    })
+}
+
+/// Squads an army has before its light vehicle ...
+pub(crate) const LINE_BEFORE_LIGHT: usize = 3;
+/// ... and the British and the Soviets, whose sections and guns leave them with two for long.
+const EARLY_LINE: usize = 2;
+
+/// [`crate::ai_ladder::Rule::EarlyArmour`]: the AEC of the British and the T-70 of the Soviets,
+/// before the next tier and whatever the strategy is. Both hunt infantry; they had fuel for one
+/// in minute six and the first vehicle in minute twelve. The British won 17 of 48 matches one
+/// against one with it instead of 2.
+pub(crate) fn early_light(obs: &PlayerObservation, army: Faction) -> Option<LightPlan> {
+    let (unit, building, tech) = match army {
+        Faction::British => (
+            Unit::Role(SquadRole::AssaultGun),
+            BuildingKind::Barracks,
+            Some(BuildingTech::BritishAecRequisition),
+        ),
+        Faction::Soviet => (Unit::Variant(crate::UnitVariant::T70), BuildingKind::MotorPool, None),
+        _ => return None,
+    };
+    let (mp, _, fuel) = unit.cost(obs);
+    Some(LightPlan {
+        order: unit.command(),
+        building,
+        tech,
+        mp,
+        fuel,
+        line: EARLY_LINE,
     })
 }
 
@@ -861,6 +893,7 @@ impl AiM85 {
             tech,
             mp,
             fuel,
+            line: enough,
         } = self.light.clone().or_else(|| own_light(army))?;
         if !obs.built_structures.contains(&building)
             || self
@@ -882,7 +915,7 @@ impl AiM85 {
             .iter()
             .filter(|s| s.role == SquadRole::LineInfantry)
             .count();
-        if wheels > 0 || line < 3 {
+        if wheels > 0 || line < enough {
             return None;
         }
         let r = &obs.resources;

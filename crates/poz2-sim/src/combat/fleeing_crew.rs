@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::SquadRole;
 use crate::retail_mechanics::{FLEEING_CREW_MAX_SECS, FLEEING_CREW_SPEED, FleeingCrewman};
 use crate::{
-    DEAL_DAMAGE_XP_MULT, DamageSource, RETREAT_RECEIVED_ACCURACY_MULT, SIM_DT, SimWorld, Squad,
+    DamageSource, RETREAT_RECEIVED_ACCURACY_MULT, SIM_DT, SimWorld, Squad,
     SquadId, TeamId, TickerKind, dist_sq, stats,
 };
 
@@ -160,7 +160,7 @@ impl SimWorld {
             FleeingCrewVitals {
                 hp: sq.model_hps.get(i).copied().filter(|h| *h > 0.0).unwrap_or(sq.hp_per_model),
                 target_size: sq.target_size,
-                xp_per_hp: sq.xp_value_per_hp(),
+                xp_per_hp: sq.xp_value_per_hp(&self.stats.tuning),
                 squad_name: sq.display_name.clone(),
                 role: sq.role,
                 is_mortar: sq.weapon.is_mortar,
@@ -277,7 +277,7 @@ impl SimWorld {
             false,
         );
         if let Some(shooter) = source.and_then(|s| s.squad_id) {
-            self.award_squad_vet_xp(shooter, taken * v.xp_per_hp * DEAL_DAMAGE_XP_MULT);
+            self.award_squad_vet_xp(shooter, taken * v.xp_per_hp * self.stats.tuning.deal_damage_xp);
             if dead && let Some(sq) = self.squads.get_mut(&shooter) {
                 sq.infantry_kills = sq.infantry_kills.saturating_add(1);
             }

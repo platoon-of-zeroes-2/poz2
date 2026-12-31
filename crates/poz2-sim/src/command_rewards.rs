@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{cp_xp_required, BuildingKind, PlayerId, SimWorld, SquadId};
+use crate::{BuildingKind, PlayerId, SimWorld, SquadId};
 
 /// Who stood at the end of the last tick, and who hurt whom since.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -56,8 +56,8 @@ impl SimWorld {
             return;
         };
         p.command_xp += xp;
-        while p.command_xp >= cp_xp_required(p.command_points) {
-            p.command_xp -= cp_xp_required(p.command_points);
+        while p.command_xp >= self.stats.tuning.command_point_cost(p.command_points) {
+            p.command_xp -= self.stats.tuning.command_point_cost(p.command_points);
             p.command_points = p.command_points.saturating_add(1);
         }
     }
@@ -67,7 +67,7 @@ impl SimWorld {
         let Some((faction, team)) = self.players.get(owner as usize).map(|p| (p.faction, p.team)) else {
             return;
         };
-        let xp = crate::building_construction_xp(faction, kind) as f32;
+        let xp = crate::building_construction_xp(&self.stats.tuning, faction, kind) as f32;
         let enemies: Vec<PlayerId> =
             self.players.iter().filter(|p| p.team != team).map(|p| p.id).collect();
         for &e in &enemies {
@@ -94,7 +94,7 @@ impl SimWorld {
             .squads
             .values()
             .filter(|s| s.models > 0 && !s.abandoned_vehicle)
-            .map(|s| (s.id, (s.models, s.xp_value_per_hp() * s.hp_per_model, s.owner)))
+            .map(|s| (s.id, (s.models, s.xp_value_per_hp(&self.stats.tuning) * s.hp_per_model, s.owner)))
             .collect();
     }
 }

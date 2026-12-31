@@ -165,9 +165,7 @@ impl Page<'_> {
     fn passives(&self, p: &mut ChildSpawnerCommands, pane: &Pane) {
         for passive in &pane.fielded.passives {
             let color = if passive.on { PAPER } else { MUTED };
-            // A match that does not play it yet must not surprise anybody.
-            let unfought = if passive.fought { "" } else { ". Matches here do not play this yet" };
-            let words = format!("{}: {}{unfought}", passive.name, passive.words);
+            let words = format!("{}: {}", passive.name, passive.words);
             text(p, &words, 15.0, color, None, if passive.on { Face::Strong } else { Face::Body });
         }
     }
@@ -625,10 +623,8 @@ impl Page<'_> {
                     let why = match state {
                         AbilityState::Ready if a.is_passive => {
                             let does = pane.fielded.passives.iter().find(|p| p.ability == a.stem);
-                            does.map_or_else(|| "Passive".into(), |p| match (p.on, p.fought) {
-                                (true, true) => p.words.clone(),
-                                (true, false) => "In force, but not in matches yet".into(),
-                                (false, _) => "Passive, not in force".into(),
+                            does.map_or_else(|| "Passive".into(), |p| {
+                                if p.on { p.words.clone() } else { "Passive, not in force".into() }
                             })
                         }
                         AbilityState::Ready => return price(c, self.icons, [a.cost_mp, a.cost_mun, a.cost_fuel], 14.0, MUTED),

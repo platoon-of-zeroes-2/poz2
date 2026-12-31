@@ -71,6 +71,20 @@ const ENOUGH_WORTH: f32 = 0.6;
 const GUARD_VICTORY: f32 = 0.040;
 const GUARD_FUEL: f32 = 0.018;
 const GUARD_REACH_M: f32 = 60.0;
+/// The opening ([`crate::ai_ladder::Rule::GroundFirst`]): for so long (s) income is worth this
+/// many times more, falling to its usual worth, because it pays for the rest of the match ...
+const OPENING_SECS: f32 = 300.0;
+const OPENING_INCOME: f32 = 2.5;
+/// ... and a second squad on its way to a quiet victory point is worth this share.
+const OPENING_SECOND: f32 = 0.35;
+/// A free point that costs a squad no more than this many metres of detour is taken in passing
+/// ([`crate::ai_ladder::Rule::OnTheWay`]), when the goal is at least this much further off.
+const PASSING_DETOUR_M: f32 = 14.0;
+const PASSING_AHEAD_M: f32 = 25.0;
+/// With a tank of its own in the field ([`crate::ai_ladder::Rule::ArmourOut`]) an army wants fuel
+/// this much less, and the victory points this much more.
+const ARMOUR_OUT_FUEL: f32 = 0.8;
+const ARMOUR_OUT_VICTORY: f32 = 1.3;
 /// Anything worth less is no errand.
 const WORTH_NOTHING: f32 = 0.004;
 
@@ -108,6 +122,8 @@ pub struct AiM85 {
     ground: Vec<Ground>,
     /// The decision model's factor for each point of the observation; empty without it.
     pub(crate) leans: Vec<f32>,
+    /// ... and its scales on the rules of this module.
+    pub(crate) posture: crate::ai_decision_model::Posture,
     /// What a unit of fuel, a unit of munitions and a victory point are worth now.
     pub(crate) want: Want,
     /// When each gun was last turned to an enemy, and when it was last sent to a post.
@@ -165,6 +181,13 @@ pub struct AiM85 {
     pub(crate) guns_want_company: bool,
     /// The points they were sent to.
     pub(crate) gun_points: Vec<PointId>,
+    /// How much of the opening is left, one to nothing; nothing without
+    /// [`crate::ai_ladder::Rule::GroundFirst`].
+    pub(crate) opening: f32,
+    /// Free points are taken in passing ([`crate::ai_ladder::Rule::OnTheWay`]).
+    pub(crate) in_passing: bool,
+    /// The army has a tank in the field ([`crate::ai_ladder::Rule::ArmourOut`]).
+    pub(crate) armour_out: bool,
 }
 
 /// How much more a victory point is worth to take, and to guard, than on an even score.
@@ -194,6 +217,8 @@ pub(crate) struct LightPlan {
     pub tech: Option<BuildingTech>,
     pub mp: f32,
     pub fuel: f32,
+    /// Rifle squads that come first.
+    pub line: usize,
 }
 
 /// An enemy squad on one spot.
@@ -209,7 +234,7 @@ pub(crate) struct Want {
     pub(crate) fuel: f32,
     pub(crate) munitions: f32,
     /// A victory point to take ...
-    victory: f32,
+    pub(crate) victory: f32,
     /// ... and one of ours to hold on to.
     victory_ours: f32,
 }
@@ -389,9 +414,12 @@ impl AiM85 {
             worth(lead)
         };
         let behind = (obs.enemy_vp - obs.own_vp) as f32 / 500.0;
-        let score = (1.0 + (behind * VICTORY_BEHIND).clamp(-0.3, 0.9)) * self.clock.take;
+        let score = (1.0 + (behind * VICTORY_BEHIND).clamp(-0.3, 0.9))
+            * self.clock.take
+            * if self.armour_out { ARMOUR_OUT_VICTORY } else { 1.0 };
         Want {
-            fuel: if obs.resources.fuel > 250.0 { 0.6 } else { 1.0 },
+            fuel: (if obs.resources.fuel > 250.0 { 0.6 } else { 1.0 })
+                * if self.armour_out { ARMOUR_OUT_FUEL } else { 1.0 },
             munitions: if obs.resources.munitions > 250.0 {
                 0.2
             } else if obs.resources.munitions < 50.0 {
@@ -424,11 +452,13 @@ impl AiM85 {
             PointKind::Strategic => (3.0, 5.0, 0.0),
             PointKind::Victory => (0.0, 0.0, 1.0),
         };
-        let mut worth = fuel * w.fuel + munitions * w.munitions;
+        let p = self.posture;
+        let early = 1.0 + (OPENING_INCOME - 1.0) * self.opening;
+        let mut worth = (fuel * w.fuel + munitions * w.munitions) * p.income * early;
         if !g.linked {
             worth *= 0.4;
         }
-        worth += victory * if g.ours { w.victory_ours } else { w.victory };
+        worth += victory * p.victory * if g.ours { w.victory_ours } else { w.victory };
 
         let d = dist_sq(sq.x, sq.z, g.at.0, g.at.1).sqrt();
         let others = g.help.iter().filter(|h| h.0 != sq.id);
@@ -448,7 +478,7 @@ impl AiM85 {
             };
             return if count == 0 && !g.mate {
                 let gun = if g.lone_guns.is_empty() { 1.0 } else { GUARD_A_GUN };
-                gun * guard / (1.0 + (d + extra_m) / GUARD_REACH_M)
+                gun * guard * p.guard / (1.0 + (d + extra_m) / GUARD_REACH_M)
             } else {
                 0.0
             };
@@ -462,15 +492,18 @@ impl AiM85 {
         if g.foe <= 0.0 {
             rate *= match count {
                 0 => 1.0,
-                1 if g.kind == PointKind::Victory => SECOND_ON_VICTORY,
-                2 if g.kind == PointKind::Victory => THIRD_ON_VICTORY,
+                1 if g.kind == PointKind::Victory && self.opening > 0.0 => {
+                    OPENING_SECOND * p.company
+                }
+                1 if g.kind == PointKind::Victory => SECOND_ON_VICTORY * p.company,
+                2 if g.kind == PointKind::Victory => THIRD_ON_VICTORY * p.company,
                 _ => CROWDED,
             };
             if g.mate {
                 rate *= 0.15;
             }
         } else {
-            let odds = g.foe / (friends + strength(sq)).max(0.1);
+            let odds = g.foe / p.bold / (friends + strength(sq)).max(0.1);
             rate *= ODDS_WORTH.iter().find(|o| odds <= o.0).map_or(0.0, |o| o.1);
             if friends >= g.foe * ENOUGH_FRIENDS {
                 rate *= ENOUGH_WORTH;
@@ -572,7 +605,40 @@ impl AiM85 {
             })
             .filter(|r| r.0 > WORTH_NOTHING)
             .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))?;
-        obs.points.iter().find(|p| p.id == best.1)
+        let id = self.in_passing(sq, best.1, claimed).unwrap_or(best.1);
+        obs.points.iter().find(|p| p.id == id)
+    }
+
+    /// [`crate::ai_ladder::Rule::OnTheWay`]: the free point beside the way of `sq` to `goal`,
+    /// the first it comes to. A goal somebody fights for does not wait.
+    fn in_passing(
+        &self,
+        sq: &ObservedSquad,
+        goal: PointId,
+        claimed: &[PointId],
+    ) -> Option<PointId> {
+        if !self.in_passing || sq.role.is_vehicle() {
+            return None;
+        }
+        let goal = self.ground.iter().find(|g| g.id == goal)?;
+        if goal.foe > 0.0 {
+            return None;
+        }
+        let gap = |a: (f32, f32), b: (f32, f32)| dist_sq(a.0, a.1, b.0, b.1).sqrt();
+        let here = (sq.x, sq.z);
+        let way = gap(here, goal.at);
+        (self.ground.iter())
+            .filter(|g| g.id != goal.id && !g.ours && g.foe <= 0.0 && !g.mate)
+            .filter(|g| !claimed.contains(&g.id) && g.help.iter().all(|h| h.0 == sq.id))
+            .map(|g| (gap(here, g.at), gap(g.at, goal.at), g.id))
+            .filter(|(to, on, _)| to + on - way <= PASSING_DETOUR_M && way - to >= PASSING_AHEAD_M)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)))
+            .map(|p| p.2)
+    }
+
+    /// The share of the opening that is left at `tick`.
+    pub(crate) fn opening_left(tick: u64) -> f32 {
+        (1.0 - tick as f32 / SEC as f32 / OPENING_SECS).max(0.0)
     }
 
     /// BUG-552: whether a squad on its way had better go somewhere else by now, for ground

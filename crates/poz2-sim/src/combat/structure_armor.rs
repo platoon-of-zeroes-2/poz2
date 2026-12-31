@@ -383,6 +383,7 @@ impl SimWorld {
                 * row_acc
                 * target.target_size
                 * vet.accuracy_mult
+                * attacker.state_fire().accuracy
                 * if moving { w.moving_acc_mult } else { 1.0 }
         };
         let ratio = penetration_ratio(pen * row_pen * vet.penetration_mult, target.armor);
@@ -400,7 +401,8 @@ impl SimWorld {
         let shell = w.is_cannon && w.aoe_radius > 0.0;
         let aoe_pen = weapon_aoe_penetration(w);
         let mut out = StructureVolley::default();
-        for _ in 0..shooters * w.rounds_in_burst(dist, moving) {
+        let burst_roll = self.structure_roll(attacker.id);
+        for _ in 0..shooters * w.rounds_this_burst(dist, moving, burst_roll) {
             if self.structure_roll(attacker.id) <= accuracy {
                 out.hit = true;
                 if shot_penetrates(self.structure_roll(attacker.id), ratio) {
@@ -447,7 +449,8 @@ impl SimWorld {
         let Some(sq) = self.squads.get_mut(&squad_id) else {
             return;
         };
-        let vet = sq.vet_mods();
+        let (vet, state) = (sq.vet_mods(), sq.state_fire());
+        let (cooldown_mult, reload_mult) = (vet.cooldown_mult * state.cooldown, vet.reload_mult * state.reload);
         let moving = sq.cur_speed > 0.4 || sq.target_pos.is_some();
         match slot.and_then(|i| sq.slot_weapons.get_mut(i)) {
             Some(sw) => {
@@ -456,8 +459,8 @@ impl SimWorld {
                     &mut sw.mag_remaining,
                     dist,
                     moving,
-                    vet.cooldown_mult,
-                    vet.reload_mult,
+                    cooldown_mult,
+                    reload_mult,
                 );
             }
             None => {
@@ -466,8 +469,8 @@ impl SimWorld {
                     &mut sq.mag_remaining,
                     dist,
                     moving,
-                    vet.cooldown_mult,
-                    vet.reload_mult,
+                    cooldown_mult,
+                    reload_mult,
                 );
             }
         }
@@ -634,6 +637,24 @@ impl SimWorld {
         }
     }
 
+    /// The cover rows of an indirect shell of `source`: its weapon's own `cover_table`, with
+    /// the shares of [`Self::shell_cover_mults`]. `None` for a grenade or a tank's shell.
+    pub(crate) fn shell_cover_rows(
+        &self,
+        source: &DamageSource,
+        shell: bool,
+    ) -> Option<crate::stats::WeaponCoverTable> {
+        let (heavy, hold) = self.shell_cover_mults(source, shell)?;
+        let mut rows = source
+            .squad_id
+            .and_then(|id| self.squads.get(&id))
+            .map_or_else(crate::stats::WeaponCoverTable::default, |s| s.weapon.cover_table);
+        rows.heavy.damage_multiplier = heavy;
+        rows.garrison.damage_multiplier = hold;
+        rows.light.damage_multiplier = 1.0;
+        Some(rows)
+    }
+
     /// Hand the next blast its firing weapon's own structure profile and shell damage.
     pub(crate) fn note_blast_shell(&mut self, w: &WeaponStats) {
         self.m70.blast_shell = Some(BlastShell {
@@ -643,6 +664,24 @@ impl SimWorld {
                 ..w.structure.clone()
             },
         });
+    }
+
+    /// Hand the next blast the numbers of the gun `w` that fired it: its shell against
+    /// structures and hulls, what cover does to it (`cover_table`, red cover included) and what
+    /// it deals its own side.
+    pub(crate) fn arm_gun_blast(&mut self, w: &WeaponStats) {
+        self.note_blast_shell(w);
+        self.m72.blast_armor = Some(crate::abilities::ability_orders::BlastArmor {
+            pen: weapon_aoe_penetration(w),
+            chip: w.deflection_damage_multiplier,
+        });
+        self.m70.blast_cover = (!w.weapon_stem.is_empty()).then_some(w.cover_table);
+        self.m55.blast_ff = w.aoe_friendly.map(Into::into);
+    }
+
+    pub(crate) fn disarm_gun_blast(&mut self) {
+        self.m70.blast_cover = None;
+        self.m55.blast_ff = None;
     }
 
     /// Expected damage a second of `w` against `target` at `dist`, over whole magazines.

@@ -11,7 +11,7 @@ use poz2_rgd::{RgdTable, RgdValue};
 use poz2_vfs::Vfs;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, wrap_angle, CoverLevel, DamageSource, ShotEvent, SimWorld, SquadId};
-use crate::combat::burst_fire::{BurstRound, BurstStream};
+use crate::combat::burst_fire::{BurstLoad, BurstRound, BurstStream};
 use crate::combat::weapon_stem::WeaponStem;
 use crate::squads::squad_visual_states::{
     spawn_upgrade_stems, upgrade_root, walk_animator_states, AnimatorState, PintleVisualKind,
@@ -800,7 +800,22 @@ impl SimWorld {
             } else {
                 (tx, tz)
             };
-            let rounds = w.rounds_in_burst(dist, moving);
+            let burst_salt = 0xb125_7100 ^ u32::from(sw.hardpoint);
+            let rounds = w.rounds_this_burst(dist, moving, crate::det_roll(self.tick, tank.id, burst_salt));
+            // A machine gun's rounds land over its burst ([`BurstLoad`]).
+            let burst_secs = w.burst_secs(dist, moving);
+            let streams = !w.is_cannon
+                && !flame
+                && !bursts
+                && rounds > 1
+                && crate::combat::burst_fire::burst_ticks(burst_secs) > 1;
+            let opening = if streams {
+                let ticks = crate::combat::burst_fire::burst_ticks(burst_secs);
+                crate::combat::burst_fire::burst_share(rounds, ticks, 0)
+            } else {
+                rounds
+            };
+            let mut later_hits: Vec<(u32, f32)> = Vec::new();
             let mut total = 0.0f32;
             let mut hits = Vec::new();
             let mut any_hit = false;
@@ -853,6 +868,8 @@ impl SimWorld {
                         suppresses: round == 0,
                         gun: Some(Box::new(w.clone())),
                     });
+                } else if dealt > 0.0 && round >= opening {
+                    later_hits.push((round, dealt));
                 } else if dealt > 0.0 {
                     total += dealt;
                     hits.push(dealt);
@@ -864,6 +881,7 @@ impl SimWorld {
                 self.open_flame_burst(&tank, &target, secs, &jet_rounds, false, Some(sw.hardpoint));
             }
             let shot_idx = shots.len();
+            let mut opened: Option<BurstStream> = None;
             // A machine gun's burst streams its rounds over its retail duration, one shot
             // event a tick like a soldier's: a tank's 3 s coaxial burst was one flash.
             if !w.is_cannon && !flame && !bursts {
@@ -875,7 +893,7 @@ impl SimWorld {
                     tank.team,
                     WeaponStem::new(&sw.weapon_stem),
                     rounds,
-                    w.burst_secs(dist, moving),
+                    burst_secs,
                     Some(sw.hardpoint),
                 );
                 burst_rows.push(BurstRound {
@@ -886,7 +904,7 @@ impl SimWorld {
                     rounds_in_burst: stream.as_ref().map_or(first, |b| b.rounds_in_burst),
                     follow_up: false,
                 });
-                new_bursts.extend(stream);
+                opened = stream;
             }
             shots.push(ShotEvent {
                 shooter_id: Some(attacker_id),
@@ -931,9 +949,19 @@ impl SimWorld {
                     &self.squads[&tid],
                     w,
                     per_round,
-                    rounds,
+                    opening,
                 )
             };
+            new_bursts.extend(opened.map(|b| BurstStream {
+                load: BurstLoad {
+                    hits: later_hits,
+                    suppression: supp_round,
+                    merged_mult: 1.0,
+                    scattered: true,
+                    ..BurstLoad::default()
+                },
+                ..b
+            }));
             if total > 0.0 || supp > 0.0 || structural > 0.0 {
                 damage_events.push((
                     attacker_id,
@@ -952,7 +980,7 @@ impl SimWorld {
             let burst = crate::combat::suppression::SuppressionBurst {
                 weapon: w,
                 per_round: supp_round,
-                rounds,
+                rounds: opening,
                 team: tank.team,
                 from: (tank.x, tank.z),
             };

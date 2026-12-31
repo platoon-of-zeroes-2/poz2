@@ -1598,3 +1598,63 @@ fn obersoldaten_ir_stg44_holds_two_slots() {
     let guns = sq.slot_weapons.iter().filter(|s| s.weapon.weapon_stem == u.weapon_stem);
     assert_eq!(guns.map(|s| s.carriers).sum::<u32>(), 2);
 }
+
+/// A requirement that lists sets of upgrades is met by a whole set, not by one of its members:
+/// the Riflemen's anti-tank rifle grenade, on the card and by the quick order.
+#[test]
+fn live_the_rifle_at_grenade_needs_a_whole_set_of_upgrades() {
+    let Some(db) = live_db() else { return };
+    let spec = db.squad_kits["riflemen_squad_mp"].ability("rifleman_at_rifle_grenade_vet").unwrap().clone();
+    assert!(spec.player_sets.iter().any(|s| s.len() == 2), "{:?}", spec.player_sets);
+    let sets: Vec<Vec<BuildingTech>> = spec
+        .player_sets
+        .iter()
+        .map(|set| {
+            let tech = |u: &String| *BuildingTech::ALL.iter().find(|t| t.retail_blueprint() == u).expect(u);
+            set.iter().map(tech).collect()
+        })
+        .collect();
+    let mut w = duel(Faction::UsForces, Faction::Okw);
+    w.stats = db;
+    let bp = w.stats.retail_unit_blueprint("riflemen_squad_mp").unwrap().clone();
+    let id = w.spawn_blueprint(0, bp).unwrap();
+    let locked = |w: &mut SimWorld, owned: &[BuildingTech]| {
+        w.players[0].building_techs = owned.iter().copied().collect();
+        let card = w.ability_lock(&w.squads[&id], &spec) == Some(AbilityLockReason::Tech);
+        assert_eq!(card, !w.m60_snare_unlocked(0), "{owned:?}: the card and the quick order disagree");
+        card
+    };
+    assert!(locked(&mut w, &[]));
+    for set in &sets {
+        assert!(!locked(&mut w, set), "{set:?}");
+        for one in set.iter().filter(|_| set.len() > 1) {
+            assert!(locked(&mut w, &[*one]), "{one:?} alone");
+        }
+    }
+}
+
+/// A squad fits an upgrade once and any number of squads may have it: no upgrade on a squad's
+/// card has a `upgrade_bag/local_max_limit` above one or a `global_max_limit`, so the sim needs
+/// no counting.
+#[test]
+fn live_no_squad_upgrade_is_counted() {
+    let Some(vfs) = live_vfs() else { return };
+    let db = ArmyStatsDb::load_from_vfs(&vfs);
+    let files: BTreeMap<String, String> = vfs
+        .iter()
+        .map(|e| e.vfs_path.clone())
+        .filter(|p| p.starts_with("attrib/upgrade/") && p.ends_with(".rgd"))
+        .map(|p| (p.rsplit('/').next().unwrap().trim_end_matches(".rgd").to_string(), p))
+        .collect();
+    let mut seen = BTreeSet::new();
+    for u in db.squad_kits.values().flat_map(|k| &k.upgrades) {
+        let Some(path) = files.get(&u.stem).filter(|_| seen.insert(&u.stem)) else { continue };
+        let root = poz2_rgd::RgdFile::parse(&vfs.read(path).unwrap()).unwrap().root;
+        let limit = |k: &str| {
+            root.get_path(&["upgrade_bag", k]).and_then(poz2_rgd::RgdValue::as_f32).unwrap_or(0.0)
+        };
+        assert!(limit("local_max_limit") <= 1.0, "{}", u.stem);
+        assert_eq!(limit("global_max_limit"), 0.0, "{}", u.stem);
+    }
+    assert!(seen.len() > 80, "{}", seen.len());
+}

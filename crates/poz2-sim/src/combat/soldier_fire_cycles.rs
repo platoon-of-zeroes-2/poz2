@@ -125,6 +125,29 @@ fn fit(cycle: &mut ModelFireCycle, count: usize, mag: u32, mean: f32, tick: u64,
     cycle.mags.truncate(count);
 }
 
+impl M52State {
+    /// Soldier `gone` of `sq` has fallen: his clock on weapon `slot` goes, the others keep
+    /// theirs. When a man with a slot weapon falls, the first man behind takes it up and leaves
+    /// the clocks of the squad's own weapon.
+    pub(crate) fn drop_soldier(&mut self, sq: &Squad, slot: Option<usize>, gone: u32) {
+        let Some(cycle) = self.fire.get_mut(&fire_key(sq.id, slot)) else {
+            return;
+        };
+        let carriers = |n: usize| sq.slot_weapons.iter().take(n).map(|s| s.carriers).sum::<u32>();
+        let first = carriers(slot.unwrap_or(sq.slot_weapons.len()));
+        let at = match gone.checked_sub(first) {
+            Some(k) => k as usize,
+            // The weapon is gone with him if fewer men carry one than the clocks tell.
+            None if cycle.cooldowns.len() > sq.models.saturating_sub(first) as usize => 0,
+            None => return,
+        };
+        if at < cycle.cooldowns.len() {
+            cycle.cooldowns.remove(at);
+            cycle.mags.remove(at);
+        }
+    }
+}
+
 impl SimWorld {
     /// Advance one tick of weapon `slot`'s per-soldier clocks on squad `id` and say whether
     /// any of its soldiers is ready. `None` when the weapon fires as one gun.

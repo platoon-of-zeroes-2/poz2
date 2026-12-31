@@ -220,6 +220,7 @@ impl SimWorld {
 
     /// Side effects of a fresh abandonment: passengers climb out, the kicker shows.
     pub(crate) fn after_vehicle_abandoned(&mut self, vehicle_id: SquadId, x: f32, z: f32) {
+        self.m53_drop_bursts_of(vehicle_id);
         if self
             .squads
             .get(&vehicle_id)

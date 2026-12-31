@@ -4,7 +4,7 @@ use crate::*;
 use crate::combat::veterancy_and_ballistics_tests::{live, Live};
 use poz2_rgd::RgdValue;
 
-fn world_with(db: ArmyStatsDb, f0: Faction, f1: Faction) -> SimWorld {
+pub(super) fn world_with(db: ArmyStatsDb, f0: Faction, f1: Faction) -> SimWorld {
     let mut w = SimWorld::from_map_with_setup(
         gameplay_tests::test_map(false),
         db,
@@ -22,7 +22,7 @@ fn world_with(db: ArmyStatsDb, f0: Faction, f1: Faction) -> SimWorld {
     w
 }
 
-fn put(w: &mut SimWorld, id: SquadId, x: f32, z: f32) {
+pub(super) fn put(w: &mut SimWorld, id: SquadId, x: f32, z: f32) {
     gameplay_tests::place(w, id, x, z);
     let sq = w.squads.get_mut(&id).unwrap();
     sq.order = OrderKind::None;
@@ -34,14 +34,14 @@ fn put(w: &mut SimWorld, id: SquadId, x: f32, z: f32) {
     sq.desired_facing = None;
 }
 
-fn squad(w: &mut SimWorld, pid: PlayerId, role: SquadRole, x: f32, z: f32) -> SquadId {
+pub(super) fn squad(w: &mut SimWorld, pid: PlayerId, role: SquadRole, x: f32, z: f32) -> SquadId {
     let id = w.spawn_squad(pid, role).expect("spawned");
     put(w, id, x, z);
     id
 }
 
 /// A squad that never shoots back and cannot die, so a long timeline stays one squad.
-fn target(w: &mut SimWorld, pid: PlayerId, role: SquadRole, x: f32, z: f32) -> SquadId {
+pub(super) fn target(w: &mut SimWorld, pid: PlayerId, role: SquadRole, x: f32, z: f32) -> SquadId {
     let id = squad(w, pid, role, x, z);
     let sq = w.squads.get_mut(&id).unwrap();
     sq.hold_fire = true;
@@ -49,58 +49,13 @@ fn target(w: &mut SimWorld, pid: PlayerId, role: SquadRole, x: f32, z: f32) -> S
     id
 }
 
-fn fill_cover(w: &mut SimWorld, cover: CoverLevel) {
+pub(super) fn fill_cover(w: &mut SimWorld, cover: CoverLevel) {
     let cell = match cover {
         CoverLevel::Open => 0,
         CoverLevel::Light => 1,
         CoverLevel::Heavy => 2,
     };
     w.map_mut().cover.cells.fill(cell);
-}
-
-/// Seconds from an HMG's first burst until its target is first yellow and first red.
-#[derive(Debug, Clone, Copy)]
-struct Timeline {
-    first_shot: Option<f32>,
-    yellow: Option<f32>,
-    red: Option<f32>,
-}
-
-fn hmg_timeline(
-    db: &ArmyStatsDb,
-    mg: Faction,
-    foe: Faction,
-    foe_role: SquadRole,
-    cover: CoverLevel,
-    gap: f32,
-    secs: f32,
-) -> Timeline {
-    let mut w = world_with(db.clone(), mg, foe);
-    fill_cover(&mut w, cover);
-    let gun = squad(&mut w, 0, SquadRole::MachineGun, 0.0, -60.0);
-    w.squads.get_mut(&gun).unwrap().setup_progress = 1.0;
-    let t = target(&mut w, 1, foe_role, 0.0, -60.0 + gap);
-    let mut tl = Timeline {
-        first_shot: None,
-        yellow: None,
-        red: None,
-    };
-    for tick in 0..(secs * SIM_TICK_HZ as f32) as u32 {
-        w.step();
-        let now = (tick + 1) as f32 * SIM_DT;
-        if tl.first_shot.is_none() && w.last_shots.iter().any(|s| s.team == w.squads[&gun].team) {
-            tl.first_shot = Some(now);
-        }
-        let sq = &w.squads[&t];
-        let since = tl.first_shot.map(|f| now - f);
-        if tl.yellow.is_none() && sq.suppression_status != SuppressionStatus::Normal {
-            tl.yellow = since;
-        }
-        if tl.red.is_none() && sq.suppression_status == SuppressionStatus::Pinned {
-            tl.red = since;
-        }
-    }
-    tl
 }
 
 fn near(a: f32, b: f32, eps: f32) -> bool {
@@ -831,7 +786,7 @@ fn live_squad_suppression_profile_matches_the_archive() {
             "{stem}"
         );
         for (key, cover, garrison) in [
-            ("tp_open", CoverLevel::Open, false),
+            ("tp_defcover", CoverLevel::Open, false),
             ("tp_light", CoverLevel::Light, false),
             ("tp_heavy", CoverLevel::Heavy, false),
             ("tp_garrison_cover", CoverLevel::Open, true),
@@ -846,76 +801,65 @@ fn live_squad_suppression_profile_matches_the_archive() {
     }
 }
 
+/// `area_effect/suppression` is a share of `suppression/amount`: hand and rifle grenades,
+/// satchels and mortars author bands of nothing and suppress no one; a rocket launcher authors
+/// both and suppresses.
 #[test]
-fn live_mortar_and_grenade_blasts_carry_area_suppression() {
+fn live_mortar_and_grenade_blasts_lay_no_suppression() {
     let Some(l) = live() else { return };
-    let grw = &l
-        .db
-        .get_for_faction(Faction::Wehrmacht, SquadRole::Mortar)
-        .weapon;
-    assert_eq!(grw.aoe_suppression, [1.0, 0.75, 0.5], "{}", grw.name);
-    for weapon in [
+    let laid = |stem: &str| {
+        let ws = crate::stats::decode_retail_weapon(&l.vfs, stem).unwrap_or_else(|| panic!("{stem}"));
+        let near = live_f32(&l, &l.weapons[stem], &["weapon_bag", "area_effect", "suppression", "near"]);
+        assert_eq!(ws.aoe_suppression[0], near, "{stem}: the band as authored");
+        crate::combat::suppression::blast_suppression_weapon(&ws).map(|w| (w.aoe_suppression, near * ws.suppression_per_shot))
+    };
+    for stem in [
         "stielgranate_grenade_mp",
         "mk2_mp",
         "tommy_mills_bomb",
         "grenadier_kar_98k_rifle_grenade_mp",
         "penal_troop_satchel_charge_at_skillshot_mp",
+        "molotov_cocktail_weapon_mp",
+        "grw34_81mm_mortar_mp",
+        "m1_81mm_mortar_team_mp",
     ] {
-        let wp = &l.weapons[weapon];
-        for band in ["near", "mid", "far"] {
-            let v = live_f32(&l, wp, &["weapon_bag", "area_effect", "suppression", band]);
-            assert!(
-                near(v, crate::combat::suppression::GRENADE_AREA_SUPPRESSION, 1e-4),
-                "{weapon} {band}: {v}"
-            );
-        }
+        assert!(laid(stem).is_none(), "{stem}");
     }
-    let molotov = &l.weapons["molotov_cocktail_weapon_mp"];
-    assert_eq!(
-        live_f32(
-            &l,
-            molotov,
-            &["weapon_bag", "area_effect", "suppression", "near"]
-        ),
-        0.0
-    );
+    // Every weapon that authors both lays the product, and there are some.
+    let both: Vec<&String> = l
+        .weapons
+        .iter()
+        .filter(|(k, _)| k.ends_with("_mp"))
+        .filter(|(_, p)| {
+            let root = l.rgd(p).root;
+            let v = |k: &[&str]| root.get_path(k).and_then(RgdValue::as_f32).unwrap_or(0.0);
+            v(&["weapon_bag", "suppression", "amount"]) > 0.0
+                && v(&["weapon_bag", "area_effect", "suppression", "near"]) > 0.0
+        })
+        .map(|(k, _)| k)
+        .collect();
+    assert!(both.len() > 10, "{both:?}");
+    for stem in both {
+        let Some((bands, want)) = laid(stem) else {
+            panic!("{stem}: no blast suppression");
+        };
+        assert!(near(bands[0], want, 1e-4), "{stem}: {bands:?} against {want}");
+    }
 }
 
 #[test]
-fn blast_suppression_follows_the_payload() {
-    let grenade =
-        crate::combat::suppression::blast_suppression_weapon(GrenadePayload::Blast, false, Some(&WeaponStats::default()))
-            .expect("frag");
-    assert_eq!(grenade.aoe_suppression, [crate::combat::suppression::GRENADE_AREA_SUPPRESSION; 3]);
-    for p in [
-        GrenadePayload::BundleGrenade,
-        GrenadePayload::RifleGrenade,
-        GrenadePayload::SatchelCharge,
-    ] {
-        assert!(
-            crate::combat::suppression::blast_suppression_weapon(p, false, Some(&WeaponStats::default())).is_some(),
-            "{p:?}"
-        );
-    }
-    for p in [GrenadePayload::Molotov, GrenadePayload::IncendiaryGrenade] {
-        assert!(
-            crate::combat::suppression::blast_suppression_weapon(p, false, Some(&WeaponStats::default())).is_none(),
-            "{p:?}"
-        );
-    }
-    assert!(crate::combat::suppression::blast_suppression_weapon(GrenadePayload::Blast, false, None).is_none());
-    // A mortar lays its own weapon's bands, or none.
-    assert!(
-        crate::combat::suppression::blast_suppression_weapon(GrenadePayload::Blast, true, Some(&WeaponStats::default()))
-            .is_none()
-    );
-    let grw = WeaponStats {
-        aoe_suppression: [1.0, 0.75, 0.5],
-        ..WeaponStats::default()
+fn blast_suppression_is_the_amount_through_its_bands() {
+    let laid = |amount: f32, bands: [f32; 3]| {
+        crate::combat::suppression::blast_suppression_weapon(&WeaponStats {
+            suppression_per_shot: amount,
+            aoe_suppression: bands,
+            ..WeaponStats::default()
+        })
+        .map(|w| w.aoe_suppression)
     };
-    let shell =
-        crate::combat::suppression::blast_suppression_weapon(GrenadePayload::Blast, true, Some(&grw)).expect("mortar");
-    assert_eq!(shell.aoe_suppression, [1.0, 0.75, 0.5]);
+    assert_eq!(laid(0.0, [1.0, 0.75, 0.5]), None, "bands of nothing");
+    assert_eq!(laid(0.4, [0.0; 3]), None, "a round that only suppresses what it hits");
+    assert_eq!(laid(0.4, [1.0, 0.75, 0.5]), Some([0.4, 0.3, 0.2]));
     // Bands fall off across the blast and stop at its edge.
     let profile = crate::stats::AoeProfile::default();
     assert_eq!(
@@ -940,92 +884,20 @@ fn blast_suppression_follows_the_payload() {
 }
 
 #[test]
-fn a_hand_grenade_suppresses_what_it_lands_on() {
-    for (cover, lo, hi) in [
-        (CoverLevel::Open, 0.05, 0.11),
-        (CoverLevel::Heavy, 0.0, 0.011),
-    ] {
-        let mut w = world_with(ArmyStatsDb::defaults(), Faction::Soviet, Faction::Wehrmacht);
-        fill_cover(&mut w, cover);
-        let gren = soviet_frag_squad(&mut w, "Guards Rifle Infantry", 0.0, 0.0);
-        let foe = target(&mut w, 1, SquadRole::LineInfantry, 0.0, 12.0);
-        let (fx, fz) = (w.squads[&foe].x, w.squads[&foe].z);
-        w.apply_commands(
-            0,
-            &[SimCommand::ThrowGrenade {
-                squad_id: gren,
-                x: fx,
-                z: fz,
-            }],
-        );
-        assert!(w.squads[&gren].pending_throw.is_some(), "no throw");
-        let mut peak = 0.0f32;
-        for _ in 0..(5 * SIM_TICK_HZ) {
-            w.step();
-            peak = peak.max(w.squads[&foe].suppression);
-        }
-        assert!(
-            peak > lo && peak <= hi,
-            "{cover:?}: grenade suppression {peak}"
-        );
-        assert_ne!(w.squads[&foe].suppression_status, SuppressionStatus::Pinned);
+fn a_hand_grenade_hurts_but_does_not_suppress() {
+    let mut w = world_with(ArmyStatsDb::defaults(), Faction::Soviet, Faction::Wehrmacht);
+    let gren = soviet_frag_squad(&mut w, "Guards Rifle Infantry", 0.0, 0.0);
+    let foe = target(&mut w, 1, SquadRole::LineInfantry, 0.0, 12.0);
+    w.squads.get_mut(&gren).unwrap().hold_fire = true;
+    let (fx, fz) = (w.squads[&foe].x, w.squads[&foe].z);
+    let full: f32 = w.squads[&foe].model_hps.iter().sum();
+    w.apply_commands(0, &[SimCommand::ThrowGrenade { squad_id: gren, x: fx, z: fz }]);
+    assert!(w.squads[&gren].pending_throw.is_some(), "no throw");
+    for _ in 0..(5 * SIM_TICK_HZ) {
+        w.step();
+        assert_eq!(w.squads[&foe].suppression, 0.0);
     }
-}
-
-#[test]
-fn live_hmgs_suppress_at_once_but_pin_only_after_several_bursts() {
-    let Some(l) = live() else { return };
-    for (mg, foe) in [
-        (Faction::Wehrmacht, Faction::Soviet),
-        (Faction::Soviet, Faction::Wehrmacht),
-        (Faction::British, Faction::Wehrmacht),
-        (Faction::UsForces, Faction::Okw),
-        (Faction::Okw, Faction::UsForces),
-    ] {
-        let open = hmg_timeline(
-            &l.db,
-            mg,
-            foe,
-            SquadRole::LineInfantry,
-            CoverLevel::Open,
-            25.0,
-            30.0,
-        );
-        assert!(open.first_shot.is_some(), "{mg:?}: never fired");
-        let yellow = open.yellow.expect("yellow in the open");
-        let red = open.red.expect("pinned in the open");
-        assert!(yellow <= 2.0, "{mg:?}: yellow after {yellow} s");
-        assert!(
-            (5.0..=15.0).contains(&red),
-            "{mg:?}: pinned after {red} s ({open:?})"
-        );
-        let light = hmg_timeline(
-            &l.db,
-            mg,
-            foe,
-            SquadRole::LineInfantry,
-            CoverLevel::Light,
-            25.0,
-            30.0,
-        );
-        assert!(
-            light.red.is_none(),
-            "{mg:?}: pinned in light cover ({light:?})"
-        );
-        let heavy = hmg_timeline(
-            &l.db,
-            mg,
-            foe,
-            SquadRole::LineInfantry,
-            CoverLevel::Heavy,
-            25.0,
-            30.0,
-        );
-        assert!(
-            heavy.yellow.is_none(),
-            "{mg:?}: suppressed in heavy cover ({heavy:?})"
-        );
-    }
+    assert!(w.squads[&foe].model_hps.iter().sum::<f32>() < full, "it never went off");
 }
 
 #[test]
@@ -1059,13 +931,13 @@ fn pinned_squad(w: &mut SimWorld, pid: PlayerId, x: f32, z: f32) -> SquadId {
 fn a_pinned_squad_out_of_combat_recovers_after_the_noncombat_delay() {
     let mut w = world_with(ArmyStatsDb::defaults(), Faction::Soviet, Faction::Wehrmacht);
     let id = pinned_squad(&mut w, 0, 0.0, 0.0);
-    // In combat: 0.008/s x 0.75 (open), so 7 s take only 0.042.
+    // In combat: 0.008/s x 1 (open), so 7 s take only 0.056.
     for _ in 0..(13 * SIM_TICK_HZ / 2) {
         w.step();
     }
     let sq = &w.squads[&id];
     assert!(
-        near(sq.suppression, 0.65 - 6.5 * 0.006, 0.002),
+        near(sq.suppression, 0.65 - 6.5 * 0.008, 0.002),
         "{}",
         sq.suppression
     );
@@ -1089,9 +961,9 @@ fn a_pinned_squad_under_rifle_fire_stays_in_combat() {
     }
     let sq = &w.squads[&id];
     assert!(sq.last_damaged_tick.is_some(), "never shot");
-    // No 50x: twelve seconds of in-combat recovery only (0.072).
+    // No 50x: twelve seconds of in-combat recovery only (0.096).
     assert!(
-        sq.suppression > 0.65 - 12.0 * 0.006 - 0.01,
+        sq.suppression > 0.65 - 12.0 * 0.008 - 0.01,
         "{}",
         sq.suppression
     );
@@ -1116,7 +988,7 @@ fn noncombat_clock_runs_from_the_latest_combat() {
 fn cover_speeds_in_combat_recovery() {
     // Retail `cover_info` recover multipliers on the 0.008/s base.
     for (cover, per_sec) in [
-        (CoverLevel::Open, 0.006),
+        (CoverLevel::Open, 0.008),
         (CoverLevel::Light, 0.02),
         (CoverLevel::Heavy, 0.04),
     ] {

@@ -112,9 +112,6 @@ pub const BRITISH_MEDICS: &str = "brit_medic_squad_mp";
 /// own `max_squad_cap` 1, see [`crate::SimWorld::officer_cap_reached`]).
 pub const BRITISH_OFFICER: &str = "air_support_officer_squad_mp";
 
-/// `squad_capture_strategic_point_ext/capture_rate_multiplier` of the [`BRITISH_OFFICER`].
-pub const OFFICER_CAPTURE_RATE: f32 = 1.25;
-
 /// The [`BRITISH_SPEC_ROSTER`] row of `sbps`, if it is one.
 pub fn british_spec_unit(sbps: &str) -> Option<&'static crate::RetailRosterUnit> {
     BRITISH_SPEC_ROSTER.iter().find(|u| u.sbps == sbps)

@@ -171,18 +171,18 @@ impl SimWorld {
 
 // ---- construction speed (BUG-152) ------------------------------------------------------
 
-/// Retail `tuning/building_info/build_decrease`: each further builder on a site works this
-/// much less than the one before him.
-pub const RETAIL_BUILD_DECREASE: f32 = 0.025;
 /// Retail `engineer_ext` `max_engineers`: no site takes more than eight builders.
 pub const RETAIL_MAX_BUILDERS: u32 = 8;
 
 /// How many "builder seconds" of a retail `cost_ext/time_cost/time_seconds` `builders` men
 /// put in each second: the first man 1.0, the second 0.975, the third 0.95 and so on, up to
 /// eight. Four pioneers work 3.85 times as fast as one, six conscripts 5.625 times.
-pub fn retail_builder_rate(builders: u32) -> f32 {
+///
+/// `decrease` is `tuning.rgd` `building_info/build_decrease`
+/// ([`crate::match_tuning::MatchTuning::build_decrease`]).
+pub fn retail_builder_rate(builders: u32, decrease: f32) -> f32 {
     (0..builders.min(RETAIL_MAX_BUILDERS))
-        .map(|i| 1.0 - RETAIL_BUILD_DECREASE * i as f32)
+        .map(|i| 1.0 - decrease * i as f32)
         .sum()
 }
 

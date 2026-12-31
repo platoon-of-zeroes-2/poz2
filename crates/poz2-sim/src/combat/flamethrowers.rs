@@ -219,15 +219,17 @@ impl SimWorld {
         if self.m60.flame_rounds.is_empty() {
             return;
         }
+        let mut rounds = std::mem::take(&mut self.m60.flame_rounds);
         let (tick, squads) = (self.tick, &self.squads);
         let mut due = Vec::new();
-        self.m60.flame_rounds.retain(|r| {
+        rounds.retain(|r| {
             let tank = squads.get(&r.squad_id).filter(|s| {
                 s.models > 0
                     && !s.abandoned_vehicle
-                    && !s.hold_fire
+                    && (!s.hold_fire || s.focus_target == Some(r.target_id))
                     && !s.is_disarmed()
-                    && !(r.portable && s.retreating)
+                    && !(r.portable && (s.retreating || s.state_fire().silent))
+                    && !self.guns_off(s)
             });
             let target = squads.get(&r.target_id).filter(|t| t.models > 0);
             let (Some(tank), Some(target)) = (tank, target) else {
@@ -246,6 +248,7 @@ impl SimWorld {
             due.push(r.clone());
             false
         });
+        self.m60.flame_rounds = rounds;
         for r in due {
             self.land_flame_round(&r);
         }
@@ -303,10 +306,7 @@ impl SimWorld {
     ) {
         // Neither sandbags nor stone walls stop flame: the KV-8's cover rows are all 1.0, the
         // portable ones even burn men behind heavy cover harder (x1.25).
-        self.m70.blast_cover = Some((
-            w.cover_table.heavy.damage_multiplier,
-            w.cover_table.garrison.damage_multiplier,
-        ));
+        self.m70.blast_cover = Some(w.cover_table);
         let friendly = self.m26.ff_override.replace(FLAME_FRIENDLY_SHARE);
         self.m21.flame_splash = true;
         self.apply_aoe_blast_hit(at.0, at.1, w.aoe_radius, damage, 0.0, Some(source), 0.0, w.aoe, None);

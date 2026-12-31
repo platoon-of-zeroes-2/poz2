@@ -282,7 +282,7 @@ fn seeds_spread_over_all_four_strategies_of_every_army() {
 
 /// The strategy the armies and the size of the game ask for (Milestone 86).
 fn by_the_game(obs: &PlayerObservation, faction: Faction, seed: u64) -> &'static str {
-    let s = crate::ai_meta::strategy(obs, faction, seed).expect("a strategy");
+    let s = crate::ai_meta::strategy(obs, faction, seed, true).expect("a strategy");
     s.key
 }
 
@@ -311,9 +311,8 @@ fn a_rank_sixteen_plus_ai_names_its_strategy_after_its_first_think() {
                 ai.strategy_name().unwrap()
             })
             .collect();
-        // (All four but for the Soviets and the US Forces, who leave one at home one against
-        // one.)
-        let at_home = matches!(faction, Faction::Soviet | Faction::UsForces);
+        // (All four but for the Soviets, who leave one at home one against one.)
+        let at_home = faction == Faction::Soviet;
         assert_eq!(
             names.len(),
             4 - usize::from(at_home),
@@ -1640,7 +1639,8 @@ fn the_macro_never_orders_what_it_cannot_pay_for() {
 fn the_four_strategies_of_an_army_field_different_openings() {
     // Against nobody: what each strategy has bought differs by minute twelve. (Every opening
     // starts with four rifle squads: BUG-552, M85; and those of the Oberkommando West with two
-    // infantry guns: BUG-625, M86.)
+    // infantry guns: BUG-625, M86.) Two armies differ less since issue 140: all British strategies
+    // save for the AEC first, and the decision model evens out the plans of the Ostheer.
     let minutes = 12;
     for (level, faction) in [16u8, 20]
         .into_iter()
@@ -1677,8 +1677,12 @@ fn the_four_strategies_of_an_army_field_different_openings() {
             );
             seen.insert(tally);
         }
+        let least = match faction {
+            Faction::British | Faction::Wehrmacht => 2,
+            _ => 3,
+        };
         assert!(
-            seen.len() >= 3,
+            seen.len() >= least,
             "L{level} {faction:?}: its four strategies field only {} different armies by minute {minutes}",
             seen.len()
         );

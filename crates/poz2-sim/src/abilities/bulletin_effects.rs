@@ -42,10 +42,10 @@ pub struct M70State {
     /// Wall panels of the map houses read from the live archive, by house (BUG-301).
     #[serde(default)]
     pub houses: BTreeMap<u32, crate::garrison::house_durability::HousePanels>,
-    /// What the shell bursting now deals soldiers in heavy cover and inside a hold
-    /// ([`SimWorld::shell_cover_mults`]); `None` for a grenade or a charge.
+    /// The `cover_table` of the round bursting now: what soldiers in each kind of cover take
+    /// of it ([`SimWorld::shell_cover_rows`]); `None` for a blast with no weapon file.
     #[serde(skip)]
-    pub(crate) blast_cover: Option<(f32, f32)>,
+    pub(crate) blast_cover: Option<crate::stats::WeaponCoverTable>,
     /// The mortar, howitzer or launcher whose shell is bursting now
     /// ([`SimWorld::reveal_shelling`]).
     #[serde(skip)]

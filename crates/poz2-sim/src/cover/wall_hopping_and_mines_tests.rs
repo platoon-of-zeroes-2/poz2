@@ -799,7 +799,9 @@ fn live_langres_ai_match_never_walks_infantry_through_a_wall() {
             .values()
             .filter(|s| !s.role.is_vehicle() && s.models > 0)
         {
-            let inside = sq.garrisoned_in.is_some() || sq.boarded_in.is_some();
+            // BUG-499: a squad called in walks through the scenery along the map's edge.
+            let walks_on = w.m21.walk_ons.contains_key(&sq.id);
+            let inside = sq.garrisoned_in.is_some() || sq.boarded_in.is_some() || walks_on;
             let mut pts = vec![(sq.x, sq.z)];
             pts.extend(
                 sq.slot_offsets
@@ -3019,6 +3021,12 @@ fn every_army_snares_a_tank_in_range() {
             match faction {
                 Faction::Soviet => w.players[0].unlocked_at_grenade = true,
                 Faction::Okw => finished_building(&mut w, 0, BuildingKind::SupportDepot),
+                // The rifle AT grenade takes both officers (or a command post's research).
+                Faction::UsForces => {
+                    use crate::BuildingTech as T;
+                    finished_building(&mut w, 0, BuildingKind::Barracks);
+                    w.players[0].building_techs.extend([T::UsfActivatePlatoon, T::UsfActivateCompany]);
+                }
                 _ => finished_building(&mut w, 0, BuildingKind::Barracks),
             }
         }

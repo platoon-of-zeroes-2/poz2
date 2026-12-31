@@ -18,8 +18,7 @@ use crate::protocol::RETAIL_ROSTER;
 use crate::stats::{WeaponStats, clamp_shot_distance};
 use crate::{
     ArmyStatsDb, BunkerUpgrade, CoverLevel, Faction, FieldDefense, FieldDefenseKind, OrderKind,
-    PINNED_ACCURACY_MULT, PINNED_FIRE_RATE_MULT, PlayerId, SIM_DT, SUPPRESSED_ACCURACY_MULT,
-    SUPPRESSED_COOLDOWN_MULT, SimWorld, Squad, SquadId, SquadRole, SuppressionState, TeamId,
+    PlayerId, SIM_DT, SimWorld, Squad, SquadId, SquadRole, TeamId,
     TickerKind, UnitBlueprintStats, VetRankModifiers, building_obstacle_radius, combat,
     deflection_chip_damage, dist_sq, garrison_shell_damage_mult, is_rear_armor_hit,
     penetration_ratio, slot_weapon_carriers, squads,
@@ -1003,11 +1002,8 @@ impl SimWorld {
         let at = clamp_shot_distance(dist, 0.0, w.range_far.max(0.0));
         let (cover_acc, cover_dmg) = self.cover_against(w, t, cover.0, cover.1);
         let (received_acc, received_dmg) = combat::structure_guns::received_fire_mods(t, w);
-        let (state_acc, state_cooldown) = match a.suppression_state() {
-            SuppressionState::Suppressed if a.role.is_infantry() => (SUPPRESSED_ACCURACY_MULT, SUPPRESSED_COOLDOWN_MULT),
-            SuppressionState::Pinned if a.role.is_infantry() => (PINNED_ACCURACY_MULT, 1.0 / PINNED_FIRE_RATE_MULT),
-            _ => (1.0, 1.0),
-        };
+        let state = a.state_fire();
+        let state_acc = if state.silent { 0.0 } else { state.accuracy };
         let hit = (w.interp_accuracy(at)
             * t.target_size.max(0.5)
             * vet.accuracy_mult
@@ -1023,11 +1019,11 @@ impl SimWorld {
         let bounced = deflection_chip_damage(through, w.deflection_damage_multiplier);
         let per_hit = (pen * through + (1.0 - pen) * bounced) * received_dmg * cover_dmg;
         let (section_cd, section_reload) = self.section_fire_mults(a);
-        let rounds = w.rounds_in_burst(at, moving) as f32;
+        let rounds = w.burst_rounds_exact(at, moving);
         let shots = w.mag_size.max(1) as f32;
-        let shot = w.effective_shot_cycle_secs(at, moving, vet.cooldown_mult * section_cd).max(0.15);
-        let reload = w.effective_reload_cycle_secs(at, vet.reload_mult * section_reload).max(0.15);
-        let magazine_secs = ((shots - 1.0) * shot + reload) * state_cooldown;
+        let shot = w.effective_shot_cycle_secs(at, moving, vet.cooldown_mult * section_cd * state.cooldown).max(0.15);
+        let reload = w.effective_reload_cycle_secs(at, vet.reload_mult * section_reload * state.reload).max(0.15);
+        let magazine_secs = (shots - 1.0) * shot + reload;
         let dps = if reachable { gun.guns as f32 * rounds * shots * hit * per_hit / magazine_secs } else { 0.0 };
         GunReadout { name: w.name.clone(), guns: gun.guns, hit_chance: hit, pen_chance: pen, dps }
     }

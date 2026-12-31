@@ -969,6 +969,12 @@ fn trains(ai: &mut TacticalAiController, obs: &PlayerObservation) -> Option<Squa
 
 #[test]
 fn bug537_riflemen_come_before_a_second_squad_of_engineers() {
+    // The ladder itself, without the decision model's leaning to riflemen.
+    let ladder = || {
+        let mut ai = level(10);
+        ai.m86.rules = ai.m86.rules.without(crate::ai_ladder::Rule::DecisionModel);
+        ai
+    };
     let mut obs = bare(Faction::Wehrmacht);
     obs.tick = 300 * SEC;
     // Enough for a squad beside the 100 set aside for the Battle Phase.
@@ -982,17 +988,17 @@ fn bug537_riflemen_come_before_a_second_squad_of_engineers() {
     obs.own_squads
         .extend((0..4).map(|i| riflemen(10 + i, -60.0, 30.0 + 6.0 * i as f32)));
     // BUG-624 (M86): the mortar came after the third.
-    assert_eq!(trains(&mut level(10), &obs), Some(SquadRole::Mortar));
+    assert_eq!(trains(&mut ladder(), &obs), Some(SquadRole::Mortar));
     obs.own_squads
         .push(squad(3, SquadRole::Mortar, -60.0, 10.0));
     assert_eq!(
-        trains(&mut level(10), &obs),
+        trains(&mut ladder(), &obs),
         Some(SquadRole::LineInfantry),
         "four squads: a fifth"
     );
     obs.own_squads.push(riflemen(14, -60.0, 60.0));
     assert_eq!(
-        trains(&mut level(10), &obs),
+        trains(&mut ladder(), &obs),
         Some(SquadRole::Pioneer),
         "five squads: more engineers"
     );
@@ -2334,6 +2340,7 @@ fn bug552_a_strategy_has_its_own_light_vehicle() {
         tech: None,
         mp: 260.0,
         fuel: 70.0,
+        line: 3,
     });
     assert_eq!(
         m85.light_vehicle(&obs, Faction::Soviet),

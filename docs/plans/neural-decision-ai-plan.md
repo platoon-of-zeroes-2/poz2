@@ -50,6 +50,10 @@ Resume from local branch `wip/ai-honing` (`2b5f752`) rebased on `main` (see [ai-
 
 ---
 
+**Status (2026-12-31):** done as `poz2 ai-evolve`: integer weights evolved by self-play one against one and two against two, shipped in `ai_decision_weights.rs` and on from level 10 (see [ai-honing-findings.md](ai-honing-findings.md), section 3). Four against four needs weights of its own.
+
+---
+
 ## Safety & Hygiene Rules for Overnight Run
 
 - Check `free -h`, `nvidia-smi`, and `journalctl -k -b | grep -iE "Oops|rcu.*stall"` before starting any heavy GPU/CPU phase.

@@ -1323,8 +1323,9 @@ impl TacticalAiController {
             .and_then(|key| strategies_for(faction).iter().find(|s| s.key == key))
             .or_else(|| {
                 let by_mode = self.m86.has(crate::ai_ladder::Rule::ModeStrategy);
+                let fresh = self.m86.has(crate::ai_ladder::Rule::FreshBooks);
                 by_mode
-                    .then(|| crate::ai_meta::strategy(obs, faction, seed))
+                    .then(|| crate::ai_meta::strategy(obs, faction, seed, fresh))
                     .flatten()
             })
             .unwrap_or_else(|| pick_strategy(seed, obs.player_id, faction));
@@ -1369,10 +1370,15 @@ impl TacticalAiController {
         faction: Faction,
     ) -> Option<Vec<TechStep>> {
         let strategy = self.strategy()?;
-        if let Some(path) = self.okw_guns_first(faction) {
+        let lean = (self.m86.has(crate::ai_ladder::Rule::LeanTech))
+            .then(|| crate::ai_spending::lean_path(faction))
+            .flatten();
+        if lean.is_none()
+            && let Some(path) = self.okw_guns_first(faction)
+        {
             return Some(path);
         }
-        let path = own_path(faction);
+        let path = lean.unwrap_or_else(|| own_path(faction));
         let own_order = match faction {
             Faction::Wehrmacht | Faction::British => true,
             Faction::Okw => self
@@ -1429,6 +1435,7 @@ impl TacticalAiController {
                 },
                 mp,
                 fuel,
+                line: crate::ai_vehicle_tactics::LINE_BEFORE_LIGHT,
             })
         })
     }

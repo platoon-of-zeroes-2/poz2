@@ -1,7 +1,7 @@
 //! Milestone 75 lane A: JD's playtest fixes in the sim (BUG-402 to BUG-414). The live tests
 //! return early when the install is not mounted.
 use crate::combat::veterancy_and_ballistics_tests::live;
-use crate::abilities::execution_audit_tests::{put, range_world, spawn};
+use crate::abilities::execution_audit_tests::{army_of, put, range_world, spawn};
 use crate::*;
 
 fn steps(w: &mut SimWorld, secs: f32) {
@@ -87,12 +87,12 @@ fn live_hold(l: &crate::combat::veterancy_and_ballistics_tests::Live, stem: &str
     None
 }
 
-/// BUG-410: [`crate::abilities::grenade_aim::SHARED_ABILITY_TIMERS`] is the archive's: every listed ability
-/// names one `ability_bag.shared_timer`, and the squad carries them all.
+/// BUG-410: every kit ability carries its file's `ability_bag/shared_timer` and
+/// `shared_timer_player_wide`.
 #[test]
-fn live_m75_shared_ability_timers_match_the_archive() {
+fn live_kit_abilities_carry_their_files_shared_timer() {
     let Some(l) = live() else { return };
-    let mut timer: std::collections::HashMap<String, String> = Default::default();
+    let mut files: BTreeMap<String, (String, bool)> = BTreeMap::new();
     for e in l.vfs.iter() {
         let p = e.vfs_path.as_str();
         if !p.starts_with("attrib/abilities/") || !p.ends_with(".rgd") {
@@ -101,24 +101,117 @@ fn live_m75_shared_ability_timers_match_the_archive() {
         let stem = p.rsplit('/').next().unwrap().trim_end_matches(".rgd").to_string();
         let Ok(bytes) = l.vfs.read(p) else { continue };
         let Ok(r) = RgdFile::parse(&bytes) else { continue };
-        if let Some(t) = r
-            .root
-            .get_path(&["ability_bag", "shared_timer"])
-            .and_then(RgdValue::as_str)
-            .filter(|t| !t.is_empty())
-        {
-            timer.insert(stem, t.to_string());
+        let of = |k: &str| r.root.get_path(&["ability_bag", k]);
+        let timer = of("shared_timer").and_then(RgdValue::as_str).unwrap_or_default();
+        let wide = of("shared_timer_player_wide").and_then(RgdValue::as_bool).unwrap_or(false);
+        files.insert(stem, (timer.to_string(), wide));
+    }
+    let mut sharing = 0;
+    for (squad, kit) in l.db.squad_kits.iter() {
+        for a in &kit.abilities {
+            let Some((timer, wide)) = files.get(&a.stem) else { continue };
+            assert_eq!((&a.shared_timer, a.shared_timer_player_wide), (timer, *wide), "{squad}: {}", a.stem);
+            sharing += usize::from(!timer.is_empty());
         }
     }
-    for (squad, abilities) in crate::abilities::grenade_aim::SHARED_ABILITY_TIMERS {
-        let names: Vec<_> = abilities.iter().map(|a| timer.get(*a).cloned()).collect();
-        assert!(names[0].is_some(), "{squad}: {} has no shared timer", abilities[0]);
-        assert!(names.iter().all(|n| *n == names[0]), "{squad}: {names:?}");
-        let sbps = l.rgd(&l.sbps[*squad]);
-        let list = format!("{:?}", sbps.root.get_path(&["squad_ability_ext", "abilities"]));
-        for a in *abilities {
-            assert!(list.contains(a), "{squad} lacks {a}");
+    assert!(sharing > 80, "{sharing}");
+}
+
+/// Paying for one ability of a shared timer starts the others, and only those: in every army,
+/// for every squad with two or more abilities on one timer.
+#[test]
+fn live_abilities_of_one_timer_recharge_together() {
+    let Some(l) = live() else { return };
+    let mut checked = 0;
+    for (squad, kit) in l.db.squad_kits.iter() {
+        let pair = kit.abilities.iter().find(|a| {
+            !a.shared_timer.is_empty()
+                && !a.shared_timer_player_wide
+                && a.recharge_secs > 0.0
+                && crate::abilities::squad_kit_actions::toggled_recharge(&a.stem).is_none()
+                && kit.abilities.iter().any(|b| b.stem != a.stem && b.shared_timer == a.shared_timer)
+        });
+        let Some(used) = pair else { continue };
+        let army = army_of(&l.db, squad);
+        let mut w = range_world(&l.db, army, 7);
+        let Some(id) = spawn(&mut w, &l, 0, squad, 0.0, 0.0, 0.0) else { continue };
+        assert!(w.pay_kit_ability(id, used), "{squad}: {}", used.stem);
+        let cds = &w.m23.squads[&id].ability_cooldowns;
+        for a in &kit.abilities {
+            let cd = cds.get(&a.stem).copied().unwrap_or(0.0);
+            if a.shared_timer == used.shared_timer {
+                assert!(cd >= used.recharge_secs, "{squad}: {} at {cd} after {}", a.stem, used.stem);
+            } else {
+                assert!(cd == 0.0 || w.is_snare_ability(&w.squads[&id], a), "{squad}: {} at {cd} after {}", a.stem, used.stem);
+            }
         }
+        checked += 1;
+    }
+    assert!(checked >= 30, "{checked}");
+}
+
+/// The plain grenade order puts the grenade it threw and the smoke of its timer on recharge,
+/// not a grenade only a commander brings that comes first in the kit.
+#[test]
+fn live_the_grenade_button_runs_the_timer_of_what_it_threw() {
+    let Some(l) = live() else { return };
+    for (squad, thrown, smoke) in [
+        ("panzer_grenadier_squad_mp", "panzer_grenadier_bundled_grenade_mp", "model_24_smoke_grenade_panzergrenadiers_mp"),
+        ("jaeger_officer_squad_mp", "grenadier_rifle_grenade_ability_mp", "model_24_smoke_grenade_command_squad_mp"),
+    ] {
+        let mut w = range_world(&l.db, Faction::Wehrmacht, 7);
+        let id = spawn(&mut w, &l, 0, squad, 0.0, 0.0, 0.0).expect(squad);
+        crate::abilities::execution_audit_tests::grant(&mut w, id, &["player:battle_phase_2_mp".to_string()]);
+        w.apply_commands(0, &[SimCommand::ThrowGrenade { squad_id: id, x: 0.0, z: 16.0 }]);
+        assert!(w.squads[&id].grenade_cd_secs > 0.0, "{squad} threw nothing");
+        let cds = &w.m23.squads[&id].ability_cooldowns;
+        for stem in [thrown, smoke] {
+            assert!(cds.get(stem).is_some_and(|c| *c > 0.0), "{squad}: {stem} ready, {cds:?}");
+        }
+        assert!(!cds.contains_key("blinding_grenade"), "{squad}: {cds:?}");
+        assert!(w.squads[&id].smoke_cd_secs > 0.0, "{squad}");
+    }
+}
+
+/// A player-wide timer holds back the abilities of other squads that are player-wide too, not
+/// the ones that only reuse its name: the Valentine's battery call and a Sexton's own barrages.
+#[test]
+fn live_a_player_wide_timer_leaves_its_namesakes_alone() {
+    let Some(l) = live() else { return };
+    let find = |pred: &dyn Fn(&crate::squad_kits::RetailAbilitySpec) -> bool| {
+        l.db.squad_kits.iter().find_map(|(s, k)| k.abilities.iter().find(|a| pred(a)).map(|a| (s.clone(), a.clone())))
+    };
+    let (caller, call) = find(&|a| a.stem == "valentine_artillery_sexton_victor_target_concentration_barrage_mp").unwrap();
+    let (gun, own) = find(&|a| a.shared_timer == call.shared_timer && !a.shared_timer_player_wide).unwrap();
+    assert!(call.shared_timer_player_wide);
+    let mut w = range_world(&l.db, Faction::British, 7);
+    let ids = [&caller, &caller, &gun].map(|s| spawn(&mut w, &l, 0, s, 0.0, 0.0, 0.0).unwrap());
+    assert!(w.pay_kit_ability(ids[0], &call));
+    let cd = |id: SquadId, stem: &str| w.m23.squads.get(&id).and_then(|s| s.ability_cooldowns.get(stem)).copied().unwrap_or(0.0);
+    assert!(cd(ids[1], &call.stem) > 0.0, "the other {caller} has to wait");
+    assert_eq!(cd(ids[2], &own.stem), 0.0, "{gun}: {}", own.stem);
+    assert_eq!(w.squads[&ids[2]].barrage_cd_secs, 0.0, "{gun}");
+}
+
+/// A barrage puts the other barrages of its timer, and the plain barrage order, on recharge.
+#[test]
+fn live_a_barrage_holds_back_the_others_of_its_timer() {
+    let Some(l) = live() else { return };
+    for (squad, first, other) in [
+        ("hm-120_38_mortar_squad_mp", "sync_mortar_barrage_120mm_mp", "mortar_delayed_barrage_120mm_vet_mp"),
+        ("m1_75mm_pack_howitzer_squad_mp", "pack_howitzer_75mm_barrage_ability_heat_mp", "pack_howitzer_75mm_barrage_ability_mp"),
+    ] {
+        let mut w = range_world(&l.db, army_of(&l.db, squad), 7);
+        let id = spawn(&mut w, &l, 0, squad, 0.0, 0.0, 0.0).unwrap();
+        w.squads.get_mut(&id).unwrap().vet_level = 5;
+        w.squads.get_mut(&id).unwrap().vet_xp = 1.0e6;
+        steps(&mut w, 4.0);
+        w.activate_squad_ability(0, id, first, (0.0, 60.0), None, None);
+        steps(&mut w, 12.0);
+        let cds = &w.m23.squads[&id].ability_cooldowns;
+        assert!(cds.get(first).is_some_and(|c| *c > 0.0), "{squad} never fired: {cds:?}");
+        assert!(cds.get(other).is_some_and(|c| *c > 0.0), "{squad}: {other} ready, {cds:?}");
+        assert!(w.squads[&id].barrage_cd_secs > 0.0, "{squad}");
     }
 }
 

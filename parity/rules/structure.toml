@@ -84,38 +84,6 @@ crate = "poz2-sim"
 # --- hand-typed copies of the global tuning file ------------------------------------------------
 
 [[constant]]
-retail = "combat/point_blank_range"
-poz2 = "POINT_BLANK_RANGE_M"
-
-[[constant]]
-retail = "reward/deal_damage_xp_multiplier"
-poz2 = "DEAL_DAMAGE_XP_MULT"
-
-[[constant]]
-retail = "reward/take_damage_xp_multiplier"
-poz2 = "TAKE_DAMAGE_XP_MULT"
-
-[[constant]]
-retail = "reward/resource_multiplier/fuel"
-poz2 = "XP_PER_FUEL"
-
-[[constant]]
-retail = "reward/resource_multiplier/manpower"
-poz2 = "XP_PER_MANPOWER"
-
-[[constant]]
-retail = "command_point_system/command_point_cost_table/command_point_01"
-poz2 = "CP_XP_PER_POINT"
-
-[[constant]]
-retail = "building_info/build_decrease"
-poz2 = "RETAIL_BUILD_DECREASE"
-
-[[constant]]
-retail = "combat/attacker_fow_area_reveal_radius"
-poz2 = "EMPLACEMENT_REVEAL_M"
-
-[[constant]]
 retail = "ui/hp_fade_begin_distance"
 poz2 = "HP_FADE_BEGIN_DISTANCE"
 
@@ -155,16 +123,6 @@ by_shape = { artillery_attack = "collect_artillery" }
 #
 # check    a check of checks.py, or the name of an embedded table
 # symbol   what covers them; when it is gone the names count again
-
-[[covered]]
-check = "capture"
-names = ["kubelwagen_squad_mp"]
-symbol = "KUBELWAGEN_CAPTURE_RATE"
-
-[[covered]]
-check = "capture"
-names = ["air_support_officer_squad_mp"]
-symbol = "OFFICER_CAPTURE_RATE"
 
 [[covered]]
 check = "suppression"

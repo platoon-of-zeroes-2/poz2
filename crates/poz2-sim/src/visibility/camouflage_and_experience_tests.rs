@@ -627,19 +627,19 @@ fn live_xp_rewards_match_the_tuning_file() {
     let t = l.rgd("attrib/tuning/tuning.rgd");
     assert_eq!(
         rgd_f32(&t, &["reward", "deal_damage_xp_multiplier"]),
-        Some(DEAL_DAMAGE_XP_MULT)
+        Some(l.db.tuning.deal_damage_xp)
     );
     assert_eq!(
         rgd_f32(&t, &["reward", "take_damage_xp_multiplier"]),
-        Some(TAKE_DAMAGE_XP_MULT)
+        Some(l.db.tuning.take_damage_xp)
     );
     assert_eq!(
         rgd_f32(&t, &["reward", "resource_multiplier", "manpower"]),
-        Some(XP_PER_MANPOWER)
+        Some(l.db.tuning.xp_per_manpower)
     );
     assert_eq!(
         rgd_f32(&t, &["reward", "resource_multiplier", "fuel"]),
-        Some(XP_PER_FUEL)
+        Some(l.db.tuning.xp_per_fuel)
     );
     assert_eq!(
         rgd_f32(&t, &["reward", "resource_multiplier", "munition"]),

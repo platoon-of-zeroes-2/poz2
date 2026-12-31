@@ -235,6 +235,7 @@ fn live_issue98_a_t34_fires_its_coaxial_and_hull_guns_together() {
     let (coax, hull) = (of(SecondaryMount::Coaxial), of(SecondaryMount::Hull));
     let (mut together, mut late) = (false, BTreeMap::<u8, u32>::new());
     let mut sums = BTreeMap::<u8, (u32, u32)>::new();
+    let mut late_hits = 0u32;
     for _ in 0..12 * SIM_TICK_HZ {
         put(&mut w, tank, 0.0, 0.0, 0.0);
         put(&mut w, men, 0.0, 18.0, 0.0);
@@ -251,7 +252,7 @@ fn live_issue98_a_t34_fires_its_coaxial_and_hull_guns_together() {
             now.insert(hp);
             let r = w.last_burst_rounds.iter().find(|r| r.shot_index == i).expect("its rounds");
             if r.follow_up {
-                assert!(!s.hit, "damage is dealt once, with the first row");
+                late_hits += u32::from(s.hit);
                 *late.entry(hp).or_default() += 1;
                 sums.get_mut(&hp).unwrap().0 += r.rounds;
             } else {
@@ -263,6 +264,7 @@ fn live_issue98_a_t34_fires_its_coaxial_and_hull_guns_together() {
         together |= now.len() == 2;
     }
     assert!(together, "never at once");
+    assert!(late_hits > 0, "a burst's rounds land as it fires them");
     assert!(late.len() == 2 && late.values().all(|n| *n > 4), "{late:?}");
 }
 

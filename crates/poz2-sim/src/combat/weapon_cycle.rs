@@ -97,7 +97,20 @@ pub struct RetailWeaponCycle {
     pub reload_duration: f32,
     pub reload_mult: Nmf,
     pub deflection_damage_multiplier: f32,
-    pub has_deflection_damage: bool,
+}
+
+/// Share of its damage a round of `weapon_bag` still deals when the plate stops it:
+/// `deflection/deflection_damage_multiplier`, or nothing where `deflection/has_deflection_damage`
+/// is off. `None` when the file has no `deflection` block.
+///
+/// Both readers looked for the two fields at the root of the bag, where no weapon has them, so
+/// a Panzerschreck, a bazooka or a Brummbär's shell that bounced did nothing at all.
+pub(crate) fn deflection_share(wb: &RgdTable) -> Option<f32> {
+    let t = wb.get("deflection").and_then(RgdValue::as_table)?;
+    if !t.get("has_deflection_damage").and_then(RgdValue::as_bool)? {
+        return Some(0.0);
+    }
+    Some(t.get("deflection_damage_multiplier").and_then(RgdValue::as_f32)?.max(0.0))
 }
 
 fn avg_min_max(t: Option<&RgdTable>) -> Option<f32> {
@@ -139,14 +152,6 @@ impl RetailWeaponCycle {
             .get_path(&["burst", "can_burst"])
             .and_then(RgdValue::as_bool)
             .unwrap_or(false);
-        let has_defl = wb
-            .get("has_deflection_damage")
-            .map(|v| {
-                v.as_bool()
-                    .or_else(|| v.as_f32().map(|x| x > 0.0))
-                    .unwrap_or(false)
-            })
-            .unwrap_or(true);
         Self {
             stem: stem.to_ascii_lowercase(),
             damage,
@@ -192,14 +197,7 @@ impl RetailWeaponCycle {
             reload_frequency: avg_min_max(tab(&["reload", "frequency"])).unwrap_or(0.0),
             reload_duration: avg_min_max(tab(&["reload", "duration"])).unwrap_or(0.0),
             reload_mult: Nmf::read(tab(&["reload", "duration_multiplier"]), 1.0),
-            deflection_damage_multiplier: if has_defl {
-                num(&["deflection_damage_multiplier"])
-                    .unwrap_or(0.0)
-                    .max(0.0)
-            } else {
-                0.0
-            },
-            has_deflection_damage: has_defl,
+            deflection_damage_multiplier: deflection_share(wb).unwrap_or(0.0),
         }
     }
 
@@ -319,6 +317,12 @@ pub fn fielded_dps_against(w: &WeaponStats, dist: f32, size: f32, armor: f32) ->
     let bounced = crate::deflection_chip_damage(1.0, w.deflection_damage_multiplier).min(1.0);
     let dps = fielded_cyclic_dps(w, dist) * hits * (through + (1.0 - through) * bounced);
     if dps.is_finite() { dps } else { 0.0 }
+}
+
+/// [`fielded_dps_against`] a squad on foot: with the weapon's `target_type_table` row for
+/// infantry, which an AT gun's shell or a tank's coaxial gun may have.
+pub fn fielded_dps_on_foot(w: &WeaponStats, dist: f32, size: f32, armor: f32) -> f32 {
+    fielded_dps_against(w, dist, size * w.infantry_acc_mult, armor) * w.infantry_dmg_mult
 }
 
 /// Seconds until a vehicle secondary fires again after a shot, counting its magazine down:

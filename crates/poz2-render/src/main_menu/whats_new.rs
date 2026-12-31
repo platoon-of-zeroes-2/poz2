@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.98.3";
+const RELEASE: &str = "v0.99.0";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Smoother Vehicle Pathing", "60-69% less wall clipping, 89-93% less tank overlap, cleaner reverses & queues."),
-    ("Smarter Group Move Orders", "Multi-squad right-clicks near walls no longer drop spread goals behind cover."),
-    ("Gritty WW2 Lighting & Fill", "Cool sky shade & warm sun keep soldiers legible on Hamburg rain & winter snow."),
-    ("Glowing Fire & Combat VFX", "Fixed unlit fire glow, fuller explosion plumes, amber tracers & cleaner flames."),
-    ("Balanced Borders & Fog", "Painted territory lines, softer rings, and cool slate Fog of War at zero FPS cost."),
+    ("Stronger Multi-Mode AI", "Evolved Decision Model & tactics beat prior AI 71% in 1v1, 57% in 2v2 & 55% in 4v4."),
+    ("Retail Suppression Parity", "Per-squad thresholds, recovery & immunity, per-round burst hits & pinned limits."),
+    ("AoE & Fire-Cycle Accuracy", "Weapon-file AoE/deflection, FOW scatter, fractional bursts & unified Encyclopedia DPS."),
+    ("Live Penal To the Last Man", "Soviet Penal Vet 1 passive now plays live in matches alongside per-squad cap rates."),
+    ("Shared Timers & Tuning", "Shared ability timers, tuning.rgd globals, Riflemen AT gating & coaxial gun tracking."),
 ];
 
 /// One button of the link strip.

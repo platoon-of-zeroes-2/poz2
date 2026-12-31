@@ -220,7 +220,8 @@ impl AiM85 {
             (low && odds > 0.6) || (close < 10.0 && odds > 1.2)
         } else {
             // Retreats at higher health, or already at bad odds, lost more than they saved.
-            sq.hp_ratio < 0.4 && odds > 0.8
+            let careful = self.posture.careful;
+            sq.hp_ratio < 0.4 * careful && odds > 0.8 / careful
         }
     }
 }

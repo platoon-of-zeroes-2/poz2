@@ -118,6 +118,8 @@ fn live_every_indirect_shell_is_its_archive_weapon() {
             .unwrap();
         let f = |p: &str| num(w, p).unwrap_or(0.0);
         let c = &s.cycle;
+        let bounces = w.get_path(&["deflection", "has_deflection_damage"]).and_then(RgdValue::as_bool);
+        let bounces = f32::from(bounces == Some(true));
         for (what, have, want) in [
             ("damage", c.damage, mean(w, "damage")),
             ("ready", c.ready_aim, mean(w, "aim/ready_aim_time")),
@@ -163,7 +165,7 @@ fn live_every_indirect_shell_is_its_archive_weapon() {
             (
                 "chip",
                 c.deflection_damage_multiplier,
-                f("deflection_damage_multiplier").max(0.0) * f32::from(c.has_deflection_damage),
+                f("deflection/deflection_damage_multiplier").max(0.0) * bounces,
             ),
         ] {
             d.num(format!("{stem} {what}"), have, want);
@@ -1378,8 +1380,8 @@ fn live_every_auto_fired_shell_bursts_as_its_weapon() {
     assert!(fired.len() >= 6, "{fired:?}");
 }
 
-/// BUG-503: beside the same shell a friend loses the weapon's `damage_friendly` share of
-/// what an enemy does; a howitzer shell wears a wreck down, a smoke round does not.
+/// BUG-503: beside the same shell a friend loses the weapon's `damage_friendly` where an
+/// enemy loses its `damage`; a howitzer shell wears a wreck down, a smoke round does not.
 #[test]
 fn a_shell_spares_friends_and_wears_wrecks_by_its_weapon() {
     let book = offline_book();
@@ -1409,7 +1411,7 @@ fn a_shell_spares_friends_and_wears_wrecks_by_its_weapon() {
             continue;
         }
         let share = lost[0] / lost[1];
-        let want = s.friendly.near;
+        let want = s.friendly.near / s.aoe_damage.near;
         assert!(
             (share - want).abs() < 0.02 + 0.1 * want,
             "{stem}: {share:.3}, retail {want}"

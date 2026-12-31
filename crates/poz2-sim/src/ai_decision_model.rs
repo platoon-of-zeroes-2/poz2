@@ -7,6 +7,8 @@
 //!   ([`crate::ai_objectives`]): above one it draws them, below one it does not.
 //! * **Army.** Five leanings (infantry, anti-tank guns, machine guns, mortars, armour) move the
 //!   next unit by one place at most, within the caps of [`CAPS`].
+//! * **Posture.** Six scales ([`Posture`]) on what the rules already weigh: victory points,
+//!   income, a second squad on one flag, bad odds, when to run, and what is guarded.
 //!
 //! **What it sees** is the player's own observation: his army, his bank, the flags on the map,
 //! and enemies his team sees or saw in the last half minute. Nothing here reads the world.
@@ -15,8 +17,9 @@
 //! integers in a fixed order: `i16` weights, `i64` sums, a clamp for the hidden units. The same
 //! observation gives the same bits on every machine.
 //!
-//! **Where the weights come from**: `examples/ai_model_tuner.rs` plays matches between two
-//! copies of the AI with weights moved at random, and keeps the direction that wins tickets.
+//! **Where the weights come from**: `poz2 ai-evolve` plays matches between two copies of the AI
+//! with weights moved at random, one against one up to four against four, keeps the
+//! direction the rubric scores higher, and proves every generation against the AI without it.
 
 use std::sync::Arc;
 
@@ -31,22 +34,27 @@ use SquadRole as R;
 /// Whole parts of one: weights and features are multiples of 1/1024.
 pub const ONE: i32 = 1024;
 /// Features of the whole field, and of one capture point.
-pub const FIELD: usize = 24;
+pub const FIELD: usize = 28;
 pub const SECTOR: usize = 20;
 /// The first features of the field that the sector network sees as well.
-pub const CONTEXT: usize = 8;
+pub const CONTEXT: usize = 10;
 pub const HIDDEN: usize = 8;
 const SECTOR_IN: usize = SECTOR + CONTEXT;
-/// Infantry, anti-tank guns, machine guns, mortars, armour; the flanks; attack.
-pub const LEANINGS: usize = 7;
+/// Infantry, anti-tank guns, machine guns, mortars, armour; the flanks; attack; and the six of
+/// [`Posture`].
+pub const LEANINGS: usize = 13;
 const FLANK: usize = 5;
 const ATTACK: usize = 6;
+const POSTURE: usize = 7;
 const SECTOR_WEIGHTS: usize = SECTOR_IN * HIDDEN + HIDDEN + HIDDEN + SECTOR_IN + 1;
 const FIELD_WEIGHTS: usize =
     FIELD * HIDDEN + HIDDEN + HIDDEN * LEANINGS + FIELD * LEANINGS + LEANINGS;
 /// All weights of the model.
 pub const WEIGHTS: usize = SECTOR_WEIGHTS + FIELD_WEIGHTS;
 
+/// The model leads armies of teams up to this size. It learned on those: three sets of weights
+/// that won there scored 44 to 47 of the rubric four against four, where 50 is without them.
+const TEAM: usize = 2;
 /// It thinks this often.
 const EVERY_TICKS: u64 = SEC;
 /// A sector is worth this many times more or less at most.
@@ -55,7 +63,7 @@ const MOST: f32 = 2.5;
 const LEANS: i32 = ONE * 2 / 5;
 /// The unit each leaning asks for, and how many of it the army has at most because of it.
 const CAPS: [(SquadRole, usize); 4] = [
-    (R::LineInfantry, 7),
+    (R::LineInfantry, 5),
     (R::AtGun, 3),
     (R::MachineGun, 3),
     (R::Mortar, 2),
@@ -65,6 +73,10 @@ const ARMOUR: usize = 4;
 const LINE: usize = 3;
 /// Enemies this near (m) to a point count for it.
 const NEAR_M: f32 = 50.0;
+/// The opening is over after this long (s): until then ground is worth the most.
+const OPENING_SECS: f32 = 360.0;
+/// The middle of a match (s), and how far from it (s) counts as the middle.
+const MIDDLE_SECS: (f32, f32) = (720.0, 480.0);
 
 /// The weights: the sector network, then the field network, each as inputs to hidden units
 /// (hidden unit by hidden unit), hidden biases, hidden units to outputs, inputs to outputs,
@@ -159,6 +171,10 @@ pub fn field_features(obs: &PlayerObservation) -> [i32; FIELD] {
         .filter(|s| s.retreating || s.suppression >= 0.5 || s.hp_ratio < 0.5)
         .count();
     let r = &obs.resources;
+    let secs = obs.tick as f32 / SEC as f32;
+    let team = (obs.m85.m86.roster.iter())
+        .filter(|s| s.team == obs.team)
+        .count();
     [
         obs.tick as f32 / (1800 * SEC) as f32,
         (obs.own_vp - obs.enemy_vp) as f32 / 500.0,
@@ -168,6 +184,8 @@ pub fn field_features(obs: &PlayerObservation) -> [i32; FIELD] {
         share(own(&on_foot), 8.0) - share(foe(&on_foot), 8.0),
         r.munitions / 300.0,
         share(hurt, obs.own_squads.len().max(1) as f32),
+        (1.0 - secs / OPENING_SECS).max(0.0),
+        share(team.saturating_sub(1), 3.0),
         obs.own_vp as f32 / 500.0,
         held(PointKind::Munition),
         held(PointKind::Strategic),
@@ -184,6 +202,8 @@ pub fn field_features(obs: &PlayerObservation) -> [i32; FIELD] {
         share(foe(&is(R::MachineGun)), 4.0),
         share(foe(&armour), 4.0),
         share(obs.m71.allies.len(), 24.0),
+        (1.0 - (secs - MIDDLE_SECS.0).abs() / MIDDLE_SECS.1).max(0.0),
+        1.0 - obs.enemy_vp as f32 / 500.0,
     ]
     .map(whole)
 }
@@ -255,6 +275,58 @@ pub struct Advice {
     /// A factor for every point of the observation, in its order.
     pub sectors: Vec<f32>,
     pub leanings: [i32; LEANINGS],
+    pub posture: Posture,
+}
+
+/// How the army carries itself: factors on scales the rules have, one without an opinion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Posture {
+    /// What a victory point is worth ...
+    pub victory: f32,
+    /// ... and what one is that brings fuel or munitions.
+    pub income: f32,
+    /// What a second and a third squad on their way to one flag are worth.
+    pub company: f32,
+    /// Enemies count for this much less when a squad picks its ground.
+    pub bold: f32,
+    /// Squads break off a lost fight at this many times the health.
+    pub careful: f32,
+    /// What it is worth to stand by a flag nobody contests.
+    pub guard: f32,
+}
+
+impl Default for Posture {
+    fn default() -> Self {
+        Self {
+            victory: 1.0,
+            income: 1.0,
+            company: 1.0,
+            bold: 1.0,
+            careful: 1.0,
+            guard: 1.0,
+        }
+    }
+}
+
+impl Posture {
+    fn of(leanings: &[i32; LEANINGS]) -> Self {
+        let f = |i: usize| factor(leanings[POSTURE + i]);
+        Self {
+            victory: f(0),
+            income: f(1),
+            company: f(2),
+            bold: f(3),
+            careful: f(4),
+            guard: f(5),
+        }
+    }
+}
+
+/// A lean as a factor: `ONE` doubles, `-ONE` halves, [`MOST`] is the end of it either way.
+fn factor(lean: i32) -> f32 {
+    let x = lean as f32 / ONE as f32;
+    let f = if x >= 0.0 { 1.0 + x } else { 1.0 / (1.0 - x) };
+    f.clamp(1.0 / MOST, MOST)
 }
 
 /// What each hidden unit looks for: `(features with their weights, bias)`. A unit is a clamped
@@ -291,17 +363,17 @@ const SECTOR_UNITS: [Unit8; HIDDEN] = [
 ];
 const FIELD_UNITS: [Unit8; HIDDEN] = [
     // More enemy armour than guns against it.
-    (&[(22, 1.0), (15, -1.0)], 0.0),
+    (&[(24, 1.0), (17, -1.0)], 0.0),
     // More enemy machine guns than mortars.
-    (&[(21, 1.0), (17, -1.0)], 0.0),
+    (&[(23, 1.0), (19, -1.0)], 0.0),
     // More enemy infantry than own.
-    (&[(19, 1.0), (14, -1.0)], 0.0),
+    (&[(21, 1.0), (16, -1.0)], 0.0),
     // Late, and no armour of its own.
     (&[(0, 1.0), (4, -1.0)], -0.5),
     // Manpower, munitions and fuel that nobody uses.
-    (&[(11, 2.0)], -1.0),
+    (&[(13, 2.0)], -1.0),
     (&[(6, 2.0)], -1.0),
-    (&[(12, 2.0)], -1.0),
+    (&[(14, 2.0)], -1.0),
     // Behind on tickets.
     (&[(1, -3.0)], 0.0),
 ];
@@ -340,8 +412,15 @@ impl DecisionWeights {
         let straight = from_hidden + HIDDEN;
         out.extend((0..SECTOR).map(|i| (straight + i, format!("sector input {i}"))));
         let from_hidden = SECTOR_WEIGHTS + FIELD * HIDDEN + HIDDEN;
+        let straight = from_hidden + HIDDEN * LEANINGS;
         let bias = SECTOR_WEIGHTS + FIELD_WEIGHTS - LEANINGS;
+        // The clock, the lead in tickets, the opening, the size of the team.
+        const WHEN: [(usize, &str); 5] =
+            [(0, "late"), (1, "ahead"), (8, "opening"), (9, "team"), (26, "middle")];
         for l in 0..LEANINGS {
+            out.extend(
+                (WHEN.iter()).map(|(i, name)| (straight + l * FIELD + i, format!("leaning {l} {name}"))),
+            );
             out.extend((0..HIDDEN).map(|k| {
                 (
                     from_hidden + l * HIDDEN + k,
@@ -376,12 +455,14 @@ impl DecisionWeights {
                 let lean = out[0]
                     + ((leanings[FLANK] * own[8]) >> 10)
                     + ((leanings[ATTACK] * attack) >> 10);
-                let x = lean as f32 / ONE as f32;
-                let factor = if x >= 0.0 { 1.0 + x } else { 1.0 / (1.0 - x) };
-                factor.clamp(1.0 / MOST, MOST)
+                factor(lean)
             })
             .collect();
-        Advice { sectors, leanings }
+        Advice {
+            sectors,
+            posture: Posture::of(&leanings),
+            leanings,
+        }
     }
 }
 
@@ -398,6 +479,12 @@ impl AiM86 {
     /// Ask the model, once a second. Without it every factor is one.
     pub(crate) fn think_it_over(&mut self, obs: &PlayerObservation) {
         if !self.has(Rule::DecisionModel) {
+            return;
+        }
+        let team = (obs.m85.m86.roster.iter())
+            .filter(|s| s.team == obs.team)
+            .count();
+        if team > TEAM {
             return;
         }
         if self

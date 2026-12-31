@@ -10,10 +10,13 @@
 //! kind of tactical order was used.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use poz2_map::ScenarioMap;
+use poz2_sim::ai_decision_model::DecisionWeights;
 use poz2_sim::ai_ladder::{RULES, RuleSet};
 use poz2_sim::match_play::match_metrics::{ai_with_terrain, BattleCounts, BattleProbe};
 use poz2_sim::{
@@ -26,6 +29,15 @@ use crate::ai_bench::{ARMIES, DRAW_VP, army, in_parallel, open, short, workers};
 
 const ALLIES: [Faction; 3] = [Faction::Soviet, Faction::UsForces, Faction::British];
 const AXIS: [Faction; 2] = [Faction::Wehrmacht, Faction::Okw];
+/// Every Allied army against every Axis army.
+pub(crate) const RETAIL_PAIRS: [(Faction, Faction); 6] = [
+    (Faction::Soviet, Faction::Wehrmacht),
+    (Faction::UsForces, Faction::Okw),
+    (Faction::British, Faction::Wehrmacht),
+    (Faction::Soviet, Faction::Okw),
+    (Faction::UsForces, Faction::Wehrmacht),
+    (Faction::British, Faction::Okw),
+];
 
 /// One of the two AIs compared.
 #[derive(Debug, Clone)]
@@ -35,12 +47,15 @@ pub struct Player {
     pub rules: RuleSet,
     pub commander: Option<u32>,
     pub strategy: Option<&'static str>,
-    pub wish: Option<(SquadRole, usize, usize)>,
+    pub wishes: Vec<(SquadRole, usize, usize)>,
+    /// Weights of the decision model in place of those of the game.
+    pub weights: Option<Arc<DecisionWeights>>,
 }
 
 impl Player {
-    /// `default,+rule,-rule,L12,cmd=<id>,strat=<key>,want=<role>:<after>:<many>` (`none`: no
-    /// Milestone 86 rule; `want=mortar:2:1`: a mortar after two line squads).
+    /// `default,+rule,-rule,L12,cmd=<id>,strat=<key>,want=<role>:<after>:<many>,weights=<file>`
+    /// (`none`: no Milestone 86 rule; `want=mortar:2:1`: a mortar after two line squads;
+    /// `weights=` also switches the decision model on).
     pub fn parse(spec: &str, level: u8) -> Result<Self> {
         let words: Vec<&str> = spec.split(',').map(str::trim).collect();
         let mut level = level.clamp(1, 20);
@@ -55,7 +70,8 @@ impl Player {
             rules: RuleSet::for_level(level),
             commander: None,
             strategy: None,
-            wish: None,
+            wishes: Vec::new(),
+            weights: None,
         };
         let rule = |key: &str| RuleSet::find(key).with_context(|| format!("no rule {key}"));
         for w in words {
@@ -73,13 +89,53 @@ impl Player {
             } else if let Some(key) = w.strip_prefix("strat=") {
                 out.strategy = Some(strategy_key(key)?);
             } else if let Some(unit) = w.strip_prefix("want=") {
-                out.wish = Some(wish(unit)?);
+                out.wishes.push(wish(unit)?);
+            } else if let Some(path) = w.strip_prefix("weights=") {
+                out.use_weights(Arc::new(read_weights(path)?))?;
             } else if !w.is_empty() && w != "default" && !w.starts_with('L') {
-                bail!("what is {w:?}? (default, none, +rule, -rule, L12, cmd=, strat=, want=)");
+                bail!("what is {w:?}? (default, none, +rule, -rule, L12, cmd=, strat=, want=, weights=)");
             }
         }
         Ok(out)
     }
+
+    /// Play with these weights of the decision model.
+    pub(crate) fn use_weights(&mut self, w: Arc<DecisionWeights>) -> Result<()> {
+        self.rules = self.rules.with(RuleSet::find("decision-model").context("no model")?);
+        self.weights = Some(w);
+        Ok(())
+    }
+
+    fn plays_like(&self, o: &Self) -> bool {
+        self.level == o.level
+            && self.rules == o.rules
+            && self.commander == o.commander
+            && self.strategy == o.strategy
+            && self.wishes == o.wishes
+            && self.weights == o.weights
+    }
+}
+
+/// Weights of the decision model: `game`, `untaught`, or a file of whole numbers.
+pub fn read_weights(path: &str) -> Result<DecisionWeights> {
+    let w = match path {
+        "game" => DecisionWeights::default(),
+        "untaught" => DecisionWeights::untaught(),
+        _ => DecisionWeights(
+            std::fs::read_to_string(path)
+                .with_context(|| path.to_string())?
+                .split_whitespace()
+                .map(|n| n.parse().with_context(|| format!("{path}: {n:?} is no weight")))
+                .collect::<Result<_>>()?,
+        ),
+    };
+    anyhow::ensure!(
+        w.0.len() == poz2_sim::ai_decision_model::WEIGHTS,
+        "{path} has {} weights, not {}",
+        w.0.len(),
+        poz2_sim::ai_decision_model::WEIGHTS
+    );
+    Ok(w)
 }
 
 /// `mortar:2:1`: the role, after how many line squads, how many.
@@ -143,6 +199,15 @@ pub struct RubricOpts {
     pub verbose: bool,
     /// Only matches in which A plays this army.
     pub a_army: Option<Faction>,
+    /// Write every match and the sums of both sides to this file.
+    pub json: Option<PathBuf>,
+}
+
+impl RubricOpts {
+    /// The length of a match that nobody wins.
+    pub(crate) fn minutes(&self) -> f64 {
+        self.ticks as f64 / f64::from(SIM_TICK_HZ) / 60.0
+    }
 }
 
 /// Kinds of tactical orders counted ([`tactic`]).
@@ -214,6 +279,7 @@ const MARKS: [u64; 4] = [5, 10, 15, 20];
 #[derive(Debug, Clone, Default)]
 struct SideLog {
     battle: BattleCounts,
+    extra: Extra,
     /// Manpower (fuel times three) of the squads lost.
     lost_value: f64,
     vp: i32,
@@ -225,6 +291,62 @@ struct SideLog {
     idle_bank: u64,
     /// [`GROWTH`] at each of [`GROWTH_MARKS`].
     growth: [[f64; GROWTH.len()]; GROWTH_MARKS.len()],
+}
+
+/// Figures of the playtests that [`BattleCounts`] has no place for.
+#[derive(Debug, Clone, Default)]
+struct Extra {
+    /// Thinks, and the wall time they took: in all, and the longest (µs).
+    thinks: u64,
+    think_us: f64,
+    think_max_us: f64,
+    /// The same for building the observation.
+    observe_us: f64,
+    /// Points held in the first [`EARLY_MINUTES`], in minutes: victory, fuel, munitions, plain.
+    early_held: [f64; 4],
+    /// Retreats begun, and squads that died on the way home.
+    retreats: u32,
+    died_running: u32,
+    /// A seat that saw an armed enemy vehicle: how long until a gun or tank against it stood
+    /// in the field (0: it was there already), summed, seats that had an answer, seats without.
+    at_secs: f64,
+    at_answered: u32,
+    at_never: u32,
+    /// Vehicles by name: built, lost, men killed, vehicles killed, damage to infantry and to
+    /// vehicles.
+    armour: BTreeMap<String, [f64; 6]>,
+}
+
+/// The opening, for [`Extra::early_held`].
+const EARLY_MINUTES: u64 = 5;
+
+impl Extra {
+    fn add(&mut self, o: &Self) {
+        self.thinks += o.thinks;
+        self.think_us += o.think_us;
+        self.think_max_us = self.think_max_us.max(o.think_max_us);
+        self.observe_us += o.observe_us;
+        for (a, b) in self.early_held.iter_mut().zip(o.early_held) {
+            *a += b;
+        }
+        self.retreats += o.retreats;
+        self.died_running += o.died_running;
+        self.at_secs += o.at_secs;
+        self.at_answered += o.at_answered;
+        self.at_never += o.at_never;
+        for (name, row) in &o.armour {
+            let sum = self.armour.entry(name.clone()).or_default();
+            for (a, b) in sum.iter_mut().zip(row) {
+                *a += b;
+            }
+        }
+    }
+}
+
+/// An enemy that an anti-tank gun is the answer to.
+fn armed_vehicle(role: SquadRole) -> bool {
+    use SquadRole as R;
+    matches!(role, R::LightTank | R::TankDestroyer | R::AssaultGun)
 }
 
 /// How an army grows (`--growth`): at which minutes, and what is counted a player.
@@ -281,17 +403,20 @@ fn growth(world: &SimWorld, battle: &BattleProbe, team: usize, lost: f64) -> [f6
     g
 }
 
-struct Played {
+pub(crate) struct Played {
     /// Map, armies and seed: the same for the match with the seats changed.
     pair: (usize, (Faction, Faction), u64),
     armies: (Faction, Faction),
     /// Seat of side A.
     a_team: usize,
     won: Option<usize>,
-    minutes: f64,
+    pub(crate) minutes: f64,
+    /// The match ended by itself: tickets or bases gone, not the time.
+    pub(crate) decided: bool,
     logs: [SideLog; 2],
     survey: BTreeMap<String, u64>,
     line: String,
+    hash: String,
 }
 
 /// The share of `mine` in the two, a half when there is nothing.
@@ -353,7 +478,12 @@ impl Played {
         ]
     }
 
-    fn score(&self) -> f64 {
+    /// Whether side A won; `None` for a draw.
+    pub(crate) fn a_won(&self) -> Option<bool> {
+        self.won.map(|t| t == self.a_team)
+    }
+
+    pub(crate) fn score(&self) -> f64 {
         self.shares()
             .iter()
             .zip(SHARES)
@@ -362,11 +492,11 @@ impl Played {
     }
 }
 
-struct Job {
-    map: usize,
-    armies: (Faction, Faction),
-    seed: u64,
-    a_team: usize,
+pub(crate) struct Job {
+    pub map: usize,
+    pub armies: (Faction, Faction),
+    pub seed: u64,
+    pub a_team: usize,
 }
 
 fn value(role: SquadRole) -> f64 {
@@ -374,7 +504,7 @@ fn value(role: SquadRole) -> f64 {
     f64::from(mp + 3.0 * fuel)
 }
 
-fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &RubricOpts) -> Played {
+pub(crate) fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &RubricOpts) -> Played {
     let players: Vec<(u8, Faction)> = (0..opts.side * 2)
         .map(|i| {
             if i % 2 == 0 {
@@ -401,7 +531,10 @@ fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &Rub
             ai.m86.commander = who.commander.filter(|c| {
                 poz2_sim::RetailCommander::by_server_id(*c).is_some_and(|r| r.faction == army)
             });
-            ai.m86.wish = who.wish;
+            ai.m86.wishes.clone_from(&who.wishes);
+            if who.weights.is_some() {
+                ai.m86.brain.weights.clone_from(&who.weights);
+            }
             ai.m86.strategy = who.strategy.filter(|k| {
                 poz2_sim::ai_ladder::strategies_for(army)
                     .iter()
@@ -414,6 +547,10 @@ fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &Rub
     let mut logs: [SideLog; 2] = Default::default();
     let mut survey: BTreeMap<String, u64> = BTreeMap::new();
     let mut alive: BTreeMap<u32, (usize, f64)> = BTreeMap::new();
+    // Of each seat: when it first saw an armed vehicle, and whether that was answered.
+    let mut armor_seen: Vec<Option<u64>> = vec![None; world.players.len()];
+    let mut armor_answered = vec![false; world.players.len()];
+    let mut running: BTreeMap<u32, usize> = BTreeMap::new();
     for _ in 0..opts.ticks {
         if world.winner_team.is_some() {
             break;
@@ -421,14 +558,29 @@ fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &Rub
         let mut orders = Vec::new();
         for (pid, ai) in ais.iter_mut().enumerate() {
             if ai.thinks_at(world.tick) {
+                let begin = Instant::now();
                 let obs = world.observe(pid as u8);
+                let observed = begin.elapsed();
+                if armor_seen[pid].is_none()
+                    && obs.enemies.iter().any(|e| e.ticks_since_seen == 0 && armed_vehicle(e.role))
+                {
+                    armor_seen[pid] = Some(world.tick);
+                }
                 if opts.survey {
                     for c in &obs.m85.m86.hand {
                         let key = format!("{:?} {} {:?}", c.kind, c.stem, c.aim);
                         *survey.entry(key).or_default() += 1;
                     }
                 }
-                orders.push((pid, ai.decide(&obs)));
+                let begin = Instant::now();
+                let cmds = ai.decide(&obs);
+                let us = begin.elapsed().as_secs_f64() * 1e6;
+                let extra = &mut logs[team_of(&world, pid)].extra;
+                extra.thinks += 1;
+                extra.think_us += us;
+                extra.think_max_us = extra.think_max_us.max(us);
+                extra.observe_us += observed.as_secs_f64() * 1e6;
+                orders.push((pid, cmds));
             }
         }
         for (pid, cmds) in &orders {
@@ -465,6 +617,49 @@ fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &Rub
             }
             lives
         });
+        for (pid, seen) in armor_seen.iter().enumerate() {
+            let Some(since) = seen.filter(|_| !armor_answered[pid]) else {
+                continue;
+            };
+            let answer = world.squads.values().any(|s| {
+                usize::from(s.owner) == pid
+                    && s.models > 0
+                    && matches!(s.role, SquadRole::AtGun | SquadRole::TankDestroyer)
+            });
+            if answer {
+                armor_answered[pid] = true;
+                let extra = &mut logs[team_of(&world, pid)].extra;
+                extra.at_secs += (world.tick - since) as f64 / f64::from(SIM_TICK_HZ);
+                extra.at_answered += 1;
+            }
+        }
+        running.retain(|id, team| {
+            let lives = world.squads.get(id).filter(|s| s.models > 0);
+            if lives.is_none() && !world.last_recrewed_donor_ids.contains(id) {
+                logs[*team].extra.died_running += 1;
+            }
+            lives.is_some_and(|s| s.retreating)
+        });
+        for s in world.squads.values().filter(|s| s.retreating && s.models > 0) {
+            let team = usize::from(s.team.min(1));
+            if running.insert(s.id, team).is_none() {
+                logs[team].extra.retreats += 1;
+            }
+        }
+        if world.tick <= EARLY_MINUTES * 60 * u64::from(SIM_TICK_HZ) {
+            for p in &world.points {
+                if let Some(t) = p.owner_team {
+                    let kind = match p.kind {
+                        poz2_sim::PointKind::Victory => 0,
+                        poz2_sim::PointKind::Fuel => 1,
+                        poz2_sim::PointKind::Munition => 2,
+                        poz2_sim::PointKind::Strategic => 3,
+                    };
+                    logs[usize::from(t.min(1))].extra.early_held[kind] +=
+                        1.0 / (60.0 * f64::from(SIM_TICK_HZ));
+                }
+            }
+        }
         for p in &world.players {
             if p.resources.manpower > 400.0 {
                 logs[usize::from(p.team.min(1))].idle_bank += 1;
@@ -495,6 +690,27 @@ fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &Rub
                     fuel / opts.side as f64,
                     log.lost_value,
                 ];
+            }
+        }
+    }
+    for (pid, seen) in armor_seen.iter().enumerate() {
+        if seen.is_some() && !armor_answered[pid] {
+            logs[team_of(&world, pid)].extra.at_never += 1;
+        }
+    }
+    for (pid, stats) in world.match_stats.players.iter().enumerate() {
+        let armour = &mut logs[team_of(&world, pid)].extra.armour;
+        for (name, u) in stats.unit_stats.iter().filter(|(_, u)| u.is_vehicle) {
+            let row = [
+                f64::from(u.produced),
+                f64::from(u.lost),
+                f64::from(u.kills),
+                f64::from(u.vehicle_kills),
+                f64::from(u.infantry_damage),
+                f64::from(u.vehicle_damage),
+            ];
+            for (a, b) in armour.entry(name.clone()).or_default().iter_mut().zip(row) {
+                *a += b;
             }
         }
     }
@@ -531,6 +747,7 @@ fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &Rub
         armies: job.armies,
         a_team: job.a_team,
         won,
+        decided: world.winner_team.is_some(),
         minutes: world.tick as f64 / f64::from(SIM_TICK_HZ) / 60.0,
         line: format!(
             "{} v {} seed {:<6} A={} VP {:>4}/{:<4} A plays {} {:#018x}",
@@ -547,6 +764,7 @@ fn play(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, job: &Job, opts: &Rub
                 .join("; "),
             world.state_hash()
         ),
+        hash: format!("{:#018x}", world.state_hash()),
         logs,
         survey,
     }
@@ -586,6 +804,10 @@ fn play_all(vfs: &Vfs, opts: &RubricOpts) -> Result<Vec<Played>> {
                 for a_team in [0, 1] {
                     let plays = [armies.0, armies.1][a_team];
                     if opts.a_army.is_some_and(|f| f != plays) {
+                        continue;
+                    }
+                    // One AI against itself plays the same match in either seat.
+                    if a_team == 1 && opts.sides[0].plays_like(&opts.sides[1]) {
                         continue;
                     }
                     jobs.push(Job {
@@ -692,6 +914,7 @@ pub fn run(vfs: &Vfs, opts: &RubricOpts) -> Result<()> {
         for p in &played {
             let l = &p.logs[if of_a { p.a_team } else { 1 - p.a_team }];
             sum.battle.add(&l.battle);
+            sum.extra.add(&l.extra);
             sum.lost_value += l.lost_value;
             sum.idle_bank += l.idle_bank;
             sum.vp += l.vp;
@@ -747,6 +970,33 @@ pub fn run(vfs: &Vfs, opts: &RubricOpts) -> Result<()> {
     row("% of the time over 400 MP", &|l| {
         100.0 * l.idle_bank as f64 / l.battle.float_ticks.max(1) as f64
     });
+    row("retreats", &|l| f64::from(l.extra.retreats) / seats);
+    row("  of them died on the way %", &|l| {
+        100.0 * f64::from(l.extra.died_running) / f64::from(l.extra.retreats.max(1))
+    });
+    row("secs to answer the first armor", &|l| {
+        l.extra.at_secs / f64::from(l.extra.at_answered.max(1))
+    });
+    row("  never answered %", &|l| {
+        100.0 * f64::from(l.extra.at_never)
+            / f64::from((l.extra.at_never + l.extra.at_answered).max(1))
+    });
+    row("points held in the first 5 min", &|l| {
+        l.extra.early_held.iter().sum::<f64>() / played.len() as f64 / EARLY_MINUTES as f64
+    });
+    row("microseconds a think", &|l| {
+        l.extra.think_us / l.extra.thinks.max(1) as f64
+    });
+    row("  the longest", &|l| l.extra.think_max_us);
+    let decided = played.iter().filter(|p| p.decided).count();
+    println!(
+        "matches that ended before the time: {decided} of {}, {:.1} min a match",
+        played.len(),
+        played.iter().map(|p| p.minutes).sum::<f64>() / played.len() as f64
+    );
+    if let Some(path) = &opts.json {
+        write_json(path, opts, &played, (score, err))?;
+    }
     println!("\nover the matches that got so far (A | B)");
     println!("            matches     tickets        fuel earned    value lost");
     for (i, m) in MARKS.iter().enumerate() {
@@ -768,6 +1018,21 @@ pub fn run(vfs: &Vfs, opts: &RubricOpts) -> Result<()> {
             c(1, 1),
             c(0, 2),
             c(1, 2)
+        );
+    }
+    println!("\nvehicles: built and lost (A | B), and what each one built did (A | B)");
+    let names: std::collections::BTreeSet<&String> =
+        sums.iter().flat_map(|s| s.extra.armour.keys()).collect();
+    for name in names {
+        let row = |s: usize| sums[s].extra.armour.get(name).copied().unwrap_or_default();
+        let (a, b) = (row(0), row(1));
+        if a[0] + b[0] < 4.0 {
+            continue;
+        }
+        let each = |r: [f64; 6], i: usize| r[i] / r[0].max(1.0);
+        println!(
+            "  {name:<34} built {:>4} |{:>4}  lost {:>3} |{:>3}  men killed {:>4.1} |{:>4.1}  damage to infantry {:>4.0} |{:>4.0}  to vehicles {:>4.0} |{:>4.0}",
+            a[0], b[0], a[1], b[1], each(a, 2), each(b, 2), each(a, 4), each(b, 4), each(a, 5), each(b, 5),
         );
     }
     println!("\ntactical orders a player and match (A | B)");
@@ -840,6 +1105,81 @@ pub fn run(vfs: &Vfs, opts: &RubricOpts) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The figures of a report, for both sides, and one line a match.
+fn write_json(
+    path: &std::path::Path,
+    opts: &RubricOpts,
+    played: &[Played],
+    (score, err): (f64, Option<f64>),
+) -> Result<()> {
+    use serde_json::json;
+    let n = played.len().max(1) as f64;
+    let side = |of_a: bool| {
+        let mut sum = SideLog::default();
+        for p in played {
+            let l = &p.logs[if of_a { p.a_team } else { 1 - p.a_team }];
+            sum.battle.add(&l.battle);
+            sum.extra.add(&l.extra);
+            sum.lost_value += l.lost_value;
+        }
+        let (b, x) = (&sum.battle, &sum.extra);
+        let seats = f64::from(b.seats.max(1));
+        let floats = b.float_sum.map(|s| s / b.float_ticks.max(1) as f64);
+        let held = b.held.map(|h| h as f64 / b.ticks.max(1) as f64);
+        json!({
+            "float_mp_mun_fuel": floats,
+            "held_vp_fuel_mun_plain": held,
+            "early_held_vp_fuel_mun_plain": x.early_held.map(|h| h / n / EARLY_MINUTES as f64),
+            "squads_lost_a_seat": f64::from(b.lost[0] + b.lost[1]) / seats,
+            "enemy_squads_wiped_a_seat": f64::from(b.wiped_enemy) / seats,
+            "value_lost_a_seat": sum.lost_value / seats,
+            "reinforce_mp_a_seat": b.spent[1][0] / seats,
+            "vehicles_built_a_seat": f64::from(b.built[2]) / seats,
+            "vehicle_survival_pct": b.vehicle_survival_pct(),
+            "damage_ratio": b.damage_dealt / b.damage_taken.max(1.0),
+            "retreats_a_seat": f64::from(x.retreats) / seats,
+            "died_retreating_pct": 100.0 * f64::from(x.died_running) / f64::from(x.retreats.max(1)),
+            "at_answer_secs": x.at_secs / f64::from(x.at_answered.max(1)),
+            "at_never_pct": 100.0 * f64::from(x.at_never) / f64::from((x.at_never + x.at_answered).max(1)),
+            "ai_ms_a_think": x.think_us / x.thinks.max(1) as f64 / 1000.0,
+            "ai_ms_a_think_longest": x.think_max_us / 1000.0,
+            "observe_ms_a_think": x.observe_us / x.thinks.max(1) as f64 / 1000.0,
+            "ai_ms_a_tick_and_player": x.think_us / b.ticks.max(1) as f64 / 1000.0,
+        })
+    };
+    let count = |f: &dyn Fn(&Played) -> bool| played.iter().filter(|p| f(p)).count();
+    let won = count(&|p| p.won == Some(p.a_team));
+    let drawn = count(&|p| p.won.is_none());
+    let lead = |p: &Played| f64::from(p.logs[p.a_team].vp - p.logs[1 - p.a_team].vp);
+    let (margin, margin_err) = paired(played, lead);
+    let shares: BTreeMap<&str, f64> = SHARES
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| (*name, paired(played, |p| 100.0 * p.shares()[i]).0))
+        .collect();
+    let report = json!({
+        "a": opts.sides[0].name, "b": opts.sides[1].name,
+        "level": [opts.sides[0].level, opts.sides[1].level],
+        "side": opts.side, "maps": opts.maps, "seed": opts.seed, "seeds": opts.seeds,
+        "ticks": opts.ticks, "matches": played.len(),
+        "a_won_drawn_lost": [won, drawn, played.len() - won - drawn],
+        "a_win_pct": 100.0 * (won as f64 + 0.5 * drawn as f64) / n,
+        "vp_margin": margin, "vp_margin_error": margin_err,
+        "score": score, "score_error": err, "shares": shares,
+        "decided_pct": 100.0 * count(&|p| p.decided) as f64 / n,
+        "minutes": played.iter().map(|p| p.minutes).sum::<f64>() / n,
+        "side_a": side(true), "side_b": side(false),
+        "each": played.iter().map(|p| json!({
+            "map": opts.maps[p.pair.0], "armies": [short(p.armies.0), short(p.armies.1)],
+            "seed": p.pair.2, "a_team": p.a_team, "won": p.won.map(|t| t == p.a_team),
+            "lead": lead(p), "minutes": p.minutes, "decided": p.decided, "score": p.score(),
+            "hash": p.hash,
+        })).collect::<Vec<_>>(),
+    });
+    std::fs::write(path, serde_json::to_string_pretty(&report)?)
+        .with_context(|| path.display().to_string())
 }
 
 /// Whether the match was still on at `minute`.
@@ -987,6 +1327,7 @@ mod tests {
             "+nonsense",
             "strat=nonsense",
             "want=nonsense",
+            "weights=nonsense",
             "nonsense",
         ] {
             assert!(Player::parse(wrong, 20).is_err(), "{wrong}");

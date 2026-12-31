@@ -137,10 +137,13 @@ impl SimWorld {
                 let step = s.gait.steps.get(index).copied().unwrap_or_default();
                 // One held off his place by a neighbour steps back to it every tick: he stands.
                 // Taken for a walker he went into the other man again and again.
-                let in_place = !marching
-                    && s.gait.places.get(index).is_some_and(|g| {
-                        (g.0 - o.0).phypot(g.1 - o.1) < MAN_FLOOR_M
-                    });
+                // The same goes for one who waits there while his squad does its last steps; on
+                // the march there are no places.
+                let in_place = s
+                    .gait
+                    .places
+                    .get(index)
+                    .is_some_and(|g| (g.0 - o.0).phypot(g.1 - o.1) < MAN_FLOOR_M);
                 let hold = if fixed {
                     Hold::Fixed
                 } else if !in_place && step.0.phypot(step.1) > WALKING_M {

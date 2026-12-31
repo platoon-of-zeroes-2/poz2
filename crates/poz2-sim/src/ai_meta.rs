@@ -219,6 +219,32 @@ static LEAN: [(&str, [u32; 4]); 20] = [
     ("ukf-pyrotechnics-artillery-heavy", [3, 3, 3, 3]),
 ];
 
+/// [`crate::ai_ladder::Rule::FreshBooks`]: [`LEAN`] as `poz2 ai-rubric --choices strategies:okw`
+/// orders them now, one against one. Every army keeps a second and a third plan; the
+/// Oberkommando West's with the flak half-track wins twice as often as its others.
+static LEAN_NOW: [(&str, [u32; 4]); 20] = [
+    ("sov-sniper-maxim-t70", [2, 2, 2, 2]),
+    ("sov-penal-scoutcar-t34", [0, 1, 1, 1]),
+    ("sov-conscript-zis-su85", [3, 3, 3, 3]),
+    ("sov-guards-shock-katyusha", [3, 4, 4, 4]),
+    ("ost-mg42-sniper-222-p4", [1, 2, 2, 2]),
+    ("ost-grenadier-pak-panther", [4, 2, 2, 2]),
+    ("ost-pgren-ostwind-brummbar", [4, 2, 2, 2]),
+    ("ost-bunker-control-heavy", [1, 2, 2, 2]),
+    ("okw-volks-kubel-luchs", [1, 2, 2, 2]),
+    ("okw-raketen-flak-jagdpanzer", [7, 1, 1, 1]),
+    ("okw-obers-stuka-grind", [1, 3, 4, 4]),
+    ("okw-volks-flank-schwerer", [1, 3, 2, 2]),
+    ("usf-rifles-lieutenant-stuart", [2, 3, 2, 2]),
+    ("usf-captain-at-scott-jackson", [4, 3, 3, 3]),
+    ("usf-airborne-sherman-wolfpack", [2, 1, 1, 1]),
+    ("usf-triple-rifle-bar-blitz", [1, 3, 2, 2]),
+    ("ukf-carrier-vickers-aec-cromwell", [2, 1, 1, 1]),
+    ("ukf-sniper-vickers-mortar-firefly", [2, 3, 3, 3]),
+    ("ukf-section-sapper-6pdr-churchill", [3, 3, 3, 3]),
+    ("ukf-pyrotechnics-artillery-heavy", [3, 3, 3, 3]),
+];
+
 /// Whether an enemy plays `army`.
 fn faces(obs: &PlayerObservation, army: Faction) -> bool {
     obs.m85
@@ -229,12 +255,17 @@ fn faces(obs: &PlayerObservation, army: Faction) -> bool {
 }
 
 /// The strategies `army` plays in this game, and how often.
-fn weights(obs: &PlayerObservation, army: Faction) -> Vec<(&'static Strategy, u32)> {
+fn weights(
+    obs: &PlayerObservation,
+    army: Faction,
+    fresh: bool,
+) -> Vec<(&'static Strategy, u32)> {
     let size = Size::of(&obs.m85.m86.roster) as usize;
+    let table = if fresh { &LEAN_NOW } else { &LEAN };
     let mut out: Vec<(&'static Strategy, u32)> = strategies_for(army)
         .iter()
         .map(|s| {
-            let base = LEAN.iter().find(|l| l.0 == s.key).map_or(1, |l| l.1[size]);
+            let base = table.iter().find(|l| l.0 == s.key).map_or(1, |l| l.1[size]);
             let matchup = match s.key {
                 // Sections die to a sniper with a Panzerfaust beside him, and the first
                 // carrier runs into it.
@@ -257,8 +288,9 @@ pub(crate) fn strategy(
     obs: &PlayerObservation,
     army: Faction,
     seed: u64,
+    fresh: bool,
 ) -> Option<&'static Strategy> {
-    let all = weights(obs, army);
+    let all = weights(obs, army, fresh);
     let brothers: Vec<PlayerId> = obs
         .m85
         .m86
@@ -316,6 +348,24 @@ fn early(obs: &PlayerObservation, army: Faction) -> &'static [Wish] {
     }
 }
 
+/// [`crate::ai_ladder::Rule::FreshBooks`]: [`early`] as `poz2 ai-rubric --a want=...` found it
+/// once squads were pinned down as in retail. A mortar breaks up what a machine gun holds
+/// down, and comes sooner now: rubric 62 for the Wehrmacht with one after two squads (54 after
+/// four), 57 for the US Forces with one after the first and another after the third (49). The
+/// Oberkommando West does better with its fuel in armour than with two infantry guns.
+fn early_now(obs: &PlayerObservation, army: Faction) -> &'static [Wish] {
+    use SquadRole as R;
+    match army {
+        Faction::Wehrmacht if faces(obs, Faction::British) => {
+            &[(R::Mortar, 2, 1), (R::Sniper, 3, 1)]
+        }
+        Faction::Wehrmacht => &[(R::Mortar, 2, 1)],
+        Faction::UsForces => &[(R::Mortar, 1, 1), (R::Mortar, 3, 2)],
+        Faction::Okw => &[],
+        _ => early(obs, army),
+    }
+}
+
 /// A Universal Carrier is bought no later than this (s).
 const CARRIER_SECS: u64 = 300;
 
@@ -330,11 +380,12 @@ pub(crate) fn no_carrier(obs: &PlayerObservation, army: Faction) -> bool {
 }
 
 /// Units the matchup or the size of the game asks for on top of the army's ladder: `(role,
-/// whether it may delay the next tier)`. A bench can ask for another early unit (`wish`).
+/// whether it may delay the next tier)`. A bench can ask for other early units (`wishes`).
 pub(crate) fn matchup(
     obs: &PlayerObservation,
     army: Faction,
-    wish: Option<Wish>,
+    wishes: &[Wish],
+    fresh: bool,
     kubel: bool,
 ) -> Vec<(SquadRole, bool)> {
     let have = |role: SquadRole| {
@@ -343,7 +394,11 @@ pub(crate) fn matchup(
     };
     let line = have(SquadRole::LineInfantry);
     let tanks = have(SquadRole::LightTank) + have(SquadRole::TankDestroyer);
-    let wishes = wish.as_ref().map_or(early(obs, army), std::slice::from_ref);
+    let wishes = match wishes {
+        [] if fresh => early_now(obs, army),
+        [] => early(obs, army),
+        some => some,
+    };
     let mut out: Vec<(SquadRole, bool)> = wishes
         .iter()
         .filter(|(role, after, many)| line >= *after && have(*role) < *many)
@@ -420,12 +475,16 @@ mod tests {
                 assert!(!list.iter().any(|id| b.poor.contains(id)), "{army:?}");
             }
             for s in strategies_for(army) {
-                let row = LEAN.iter().find(|l| l.0 == s.key);
-                assert!(row.is_some(), "{} has no weights", s.key);
+                for table in [&LEAN, &LEAN_NOW] {
+                    let row = table.iter().find(|l| l.0 == s.key);
+                    assert!(row.is_some(), "{} has no weights", s.key);
+                }
             }
             for size in 0..4 {
                 let own = |l: &&(&str, [u32; 4])| strategies_for(army).iter().any(|s| s.key == l.0);
                 assert!(LEAN.iter().filter(own).any(|l| l.1[size] > 0));
+                // Nobody can be sure what an army will play.
+                assert!(LEAN_NOW.iter().filter(own).filter(|l| l.1[size] > 0).count() >= 3);
             }
         }
     }
@@ -444,7 +503,7 @@ mod tests {
             for p in 0..4 {
                 let obs = view(&ours, &theirs, p);
                 brought.push(commanders(&obs, army)[0]);
-                opened.push(strategy(&obs, army, 7).map(|s| s.key));
+                opened.push(strategy(&obs, army, 7, true).map(|s| s.key));
             }
             let all = brought.len();
             brought.sort_unstable();
@@ -466,32 +525,32 @@ mod tests {
         let vs = |foe: Faction| {
             let mut obs = view(&[Faction::Wehrmacht], &[foe], 0);
             obs.queued_roles = vec![SquadRole::LineInfantry; 4];
-            matchup(&obs, Faction::Wehrmacht, None, false)[0]
+            matchup(&obs, Faction::Wehrmacht, &[], false, false)[0]
         };
         assert_eq!(vs(Faction::British), (SquadRole::Sniper, true));
         assert_eq!(vs(Faction::Soviet), (SquadRole::Mortar, true));
 
         let mut us = view(&[Faction::UsForces], &[Faction::Okw], 0);
         us.queued_roles = vec![SquadRole::LineInfantry; 2];
-        let us_wants = |us: &PlayerObservation, wish| matchup(us, Faction::UsForces, wish, false);
-        assert_eq!(us_wants(&us, None), [(SquadRole::Mortar, true)]);
-        let wish = Some((SquadRole::MachineGun, 1, 2));
-        assert_eq!(us_wants(&us, wish), [(SquadRole::MachineGun, true)]);
+        let us_wants = |us: &PlayerObservation, wish: &[Wish]| matchup(us, Faction::UsForces, wish, false, false);
+        assert_eq!(us_wants(&us, &[]), [(SquadRole::Mortar, true)]);
+        let wish = [(SquadRole::MachineGun, 1, 2)];
+        assert_eq!(us_wants(&us, &wish), [(SquadRole::MachineGun, true)]);
         us.queued_roles.push(SquadRole::Mortar);
-        assert_eq!(us_wants(&us, None), [], "one is enough");
+        assert_eq!(us_wants(&us, &[]), [], "one is enough");
 
         let mut obs = view(&[Faction::Soviet; 4], &[Faction::Okw; 4], 0);
         assert_eq!(
-            matchup(&obs, Faction::Soviet, None, false),
+            matchup(&obs, Faction::Soviet, &[], false, false),
             [],
             "no tank yet"
         );
         obs.queued_roles.push(SquadRole::LightTank);
-        let late = matchup(&obs, Faction::Soviet, None, false);
+        let late = matchup(&obs, Faction::Soviet, &[], false, false);
         assert_eq!(late, [(SquadRole::RocketArtillery, false)]);
         // The Calliope comes with a commander, never out of the Motor Pool.
         obs.queued_roles.push(SquadRole::Mortar);
-        assert_eq!(matchup(&obs, Faction::UsForces, None, false), []);
+        assert_eq!(matchup(&obs, Faction::UsForces, &[], false, false), []);
     }
 
     #[test]

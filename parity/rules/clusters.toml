@@ -78,10 +78,10 @@ fix_class = "M"
 # --- combat fields -----------------------------------------------------------
 
 [cluster.tuning-rgd-unread]
-title = "The global tuning file is never loaded"
+title = "Constants of the global tuning file that are not read"
 severity = "combat"
 fix_class = "M"
-note = "Every global constant is either typed by hand or missing. Load the file once and read constants from it."
+note = "`match_tuning.rs` loads the file; these constants are still typed by hand or missing."
 
 [cluster.squad-suppression]
 title = "Suppression and pinning thresholds per squad"

@@ -255,6 +255,7 @@ impl SimWorld {
                 let (lx, lz) = walked_during_flight(&target, gun.flight_secs(dist));
                 (sx - lx, sz - lz)
             };
+            self.arm_gun_blast(gun);
             self.apply_aoe_blast_hit(
                 x,
                 z,
@@ -266,6 +267,7 @@ impl SimWorld {
                 gun.aoe,
                 hit.then_some((tid, direct)),
             );
+            self.disarm_gun_blast();
         }
         (any_hit, any_pen)
     }

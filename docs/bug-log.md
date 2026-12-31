@@ -2134,6 +2134,36 @@ Also: painted river ice breaks in the sim; the Pantherturm and German bunker cre
 
 **Open after Wave 2B**
 
-- **No match plays To the Last Man.** Retail gives it to the Penal Battalion at its first star, in one step for every man lost: accuracy, cooldown (not reload) and received accuracy. The Encyclopedia works it out and says that matches do not play it. Playing it changes the balance and with it the vanilla stats hash.
 - Alt and a number moves the selection to that group. Retail's Alt only empties the group, which here needs an empty selection.
 - `.sga` mods that change the steps of To the Last Man are not read: they are constants, checked against the archive by a `live_` test.
+
+### Unattended Stage 3B: retail parity of suppression, blasts, fire cycle and squad rules (#99)
+
+Every value below is read from the installed game; none is copied here. The offline tables are regenerated from it.
+
+| Found | Cause | Fix and its test |
+| --- | --- | --- |
+| Suppression built up and wore off too fast (Port of Hamburg playtest). | A burst laid all its suppression (and its damage) on its first tick, before its second tracer flew; and one typed set of thresholds and recovery rates served every squad. | `combat/suppression_profile.rs` reads `sbps` `squad_combat_behaviour_ext/suppression` per squad: thresholds, recovery in and out of combat and by cover, who cannot be suppressed. `BurstLoad` lets every round land when it is fired. `combat/suppression_duel_tests.rs` times five machine guns in three covers against their files. |
+| "AoE profiles seem wrong." | Friendly fire used a share by role; hand grenades and squad mortars suppressed although their files give an amount of zero; a bounced shell did a typed share. | Own-side bands, suppression bands and `deflection` come from the weapon. `combat/blast_shape_tests.rs` drops 30 weapons of all five armies at 49 points on clumped, spread and own squads. |
+| A gun firing at ground its side cannot see was as exact as at seen targets. | `scatter/fow_*` was not read, and Attack Ground with a flat gun never scattered at all. | `WeaponStats::aim_into_fog`, used by `m26_fire_attack_ground`; `live_shells_fired_into_the_fog_scatter`. |
+| "Weapon timing feels off", and the Encyclopedia's damage per second disagreed with matches. | Rounds per burst were rounded once per weapon, up to 16% off; the Encyclopedia had its own sum. | `rounds_this_burst` keeps the fraction over time, and the Encyclopedia uses the sim's `combat/weapon_cycle.rs`. `combat/squad_dps_tests.rs` compares nine squads near, mid and far. |
+| Penals did not play To the Last Man. | Shown in the Encyclopedia only. | `squads/conditional_passives.rs`; the caveat on the page is gone. |
+| Infantry Sections, Sappers, Partisans and Stormtroopers took points at the common speed. | Two exceptions were typed, the field was not read. | `squads/capture_rates.rs`, from `squad_capture_strategic_point_ext`. |
+| Abilities of one group recharged on their own on 30 squads: a howitzer could fire two barrages in a row. | A typed list of 14 squads. | `ability_bag/shared_timer`, `shared_timer_player_wide` included; `live_abilities_of_one_timer_recharge_together`. |
+| Pinned soldiers still shot at buildings and at the ground they were told to. | The rule was checked for squads as targets only. | `step_combat` checks it first; `live_pinned_men_shoot_at_nothing_at_all`. |
+| Riflemen had their anti-tank rifle grenade with the first officer. | A requirement over sets of upgrades was flattened to "any one of them". | `RetailAbilitySpec::player_sets`; `live_the_rifle_at_grenade_needs_a_whole_set_of_upgrades`. |
+| Experience, command points, crowding of builders, point-blank range and the reveal of an attacker were typed. | `tuning.rgd` was never opened. | `match_tuning.rs`. |
+| A rocket launcher, Priest, Sexton or AVRE told to attack the ground fired a made-up shell, for nothing and without end. | The order was granted by role; `behaviour/attack_ground_type` was not read. | `WeaponStats::attack_ground`, asked by `squad_can_attack_ground`; `live_only_guns_whose_file_allows_it_shell_the_ground`. |
+| A suppressed mortar kept its full rate of fire, and suppressed men shot at buildings, field defences and the ground as if nothing happened. | The state's penalties were applied to shots at squads only. | `Squad::state_fire`, asked by every path that fires; `live_a_yellow_mortar_and_men_at_a_building_fire_slower`. |
+| A man's death cut short the burst of the man behind him. | The burst moved up a place with its soldier, his clock did not. | `settle_fallen`; `live_a_clock_follows_its_soldier`, `live_a_death_before_the_volley_costs_one_burst_at_most`. |
+| Men in a half-track, crews at a repair and bailed-out autocannons finished their bursts. | A running burst asked fewer questions than a new one. | `guns_off` and `burst_gun_works`, for bursts, late shells and flames alike; `live_a_burst_ends_in_the_hold_and_with_the_autocannon`. |
+| The fallen US Platoon post was worth its officer's dispatch, not its own price. | A test had the armored rifle command down as the Battalion post. | `building_cost_for_faction`; `live_bug293_construction_experience_matches_the_archive`. |
+| Men swayed 12 cm to and fro every tick where a squad came up to a wall another one held. | One who had reached his place counted as walking until his squad's middle arrived, so his neighbour threw him out again and again. | `gait.places` is kept on the last steps too, and `men_on_foot` asks it; `a_man_who_got_there_before_his_squad_does_not_sway`, `live_m85_men_walk_smoothly_in_a_fight`. |
+| The US mortar showed another symbol than retail. | A stale icon row. | `gui.rs`. |
+
+**Open after Stage 3B**
+
+- For the maintainer to decide: the gun state penalties on suppression exempt the gun itself for some machine guns and not for others (Maxim, DShK, HM-120, .50 cal), followed as written; the pace of a suppressed squad is still typed.
+- Not built: the upgrade-gated immunity to suppression (Paratroopers, Pathfinders, Commandos, Shock Troops); `incremental_target_table`; `moving_start_time` and `moving_end_time`; `damage_all_in_hold`; `can_harm_shooter`; `suppression_friendly`; `repair_decrease`; the modifier caps of `tuning.rgd`; `forward_assembly_fhq`.
+- Attack Ground with a flat gun is still exact on ground its side sees.
+- A squad trained while a player-wide timer runs has its button ready at once.

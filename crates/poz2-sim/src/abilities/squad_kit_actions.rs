@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use crate::*;
+use crate::abilities::grenade_aim::SharedUse;
 use crate::abilities::demo_charges::{
     demo_charge_is_player_triggered, demo_charge_plant_secs, DEMO_CHARGE_DAMAGE,
     DEMO_CHARGE_FUSE_SECS, DEMO_CHARGE_RADIUS_M, DemoCharge,
@@ -266,7 +267,7 @@ pub fn kit_allows_legacy_upgrade(kit: &RetailSquadKit, upgrade: SquadUpgrade) ->
 }
 
 /// Kit archetypes that may carry a legacy grenade payload.
-fn payload_archetypes(payload: GrenadePayload) -> &'static [AbilityArchetype] {
+pub(crate) fn payload_archetypes(payload: GrenadePayload) -> &'static [AbilityArchetype] {
     use AbilityArchetype as A;
     match payload {
         GrenadePayload::Blast => &[A::GrenadeFrag, A::GrenadeBundle],
@@ -424,7 +425,7 @@ impl SimWorld {
 
     /// A legacy order may fire a card ability when nothing but its cost holds it back (the
     /// legacy handler charges and checks that itself).
-    fn lock_allows_legacy(&self, sq: &Squad, a: &RetailAbilitySpec) -> bool {
+    pub(crate) fn lock_allows_legacy(&self, sq: &Squad, a: &RetailAbilitySpec) -> bool {
         matches!(
             self.ability_lock(sq, a),
             None | Some(AbilityLockReason::Resources)
@@ -759,7 +760,7 @@ impl SimWorld {
             self.snare_recharges(squad_id, recharge);
         }
         // M75 (BUG-410): retail `shared_timer` partners recharge with it.
-        self.m75_share_cooldown(squad_id, &spec.stem, recharge);
+        self.m75_share_cooldown(squad_id, SharedUse::Kit(&spec.stem), recharge);
         true
     }
 

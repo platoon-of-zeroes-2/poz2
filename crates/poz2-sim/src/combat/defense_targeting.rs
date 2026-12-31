@@ -213,6 +213,10 @@ impl SimWorld {
                 continue;
             }
             let mut gunner = sq.clone();
+            // Pinned men, and men in a closed hold or with their hands full, shoot at nothing.
+            if gunner.state_fire().silent || self.guns_off(&gunner) {
+                continue;
+            }
             let w = &gunner.weapon;
             let dist = d2.sqrt();
             let Some(target) = self.defense_target(did) else {

@@ -1,6 +1,7 @@
 //! The rosters and rules of particular squads.
 
 pub(crate) mod ambush_camouflage;
+pub mod capture_rates;
 pub mod conditional_passives;
 #[cfg(test)]
 mod conditional_passives_tests;

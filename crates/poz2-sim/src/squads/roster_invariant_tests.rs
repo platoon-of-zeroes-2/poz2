@@ -1123,12 +1123,13 @@ fn m58_the_british_hq_trains_the_vickers_and_the_universal_carrier() {
 #[test]
 fn m58_each_builder_adds_his_retail_share() {
     let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-    assert_eq!(construction::construction_rates::retail_builder_rate(0), 0.0);
-    assert!(near(construction::construction_rates::retail_builder_rate(1), 1.0));
-    assert!(near(construction::construction_rates::retail_builder_rate(4), 3.85), "four pioneers");
-    assert!(near(construction::construction_rates::retail_builder_rate(6), 5.625), "six conscripts");
+    let decrease = match_tuning::MatchTuning::default().build_decrease;
+    assert_eq!(construction::construction_rates::retail_builder_rate(0, decrease), 0.0);
+    assert!(near(construction::construction_rates::retail_builder_rate(1, decrease), 1.0));
+    assert!(near(construction::construction_rates::retail_builder_rate(4, decrease), 3.85), "four pioneers");
+    assert!(near(construction::construction_rates::retail_builder_rate(6, decrease), 5.625), "six conscripts");
     assert!(
-        near(construction::construction_rates::retail_builder_rate(8), construction::construction_rates::retail_builder_rate(30)),
+        near(construction::construction_rates::retail_builder_rate(8, decrease), construction::construction_rates::retail_builder_rate(30, decrease)),
         "retail max_engineers 8"
     );
 }
@@ -1245,10 +1246,10 @@ fn live_m58_base_buildings_have_their_retail_hit_points_and_build_time() {
     }
     let tuning = l.rgd("attrib/tuning/tuning.rgd");
     let decrease = f(&tuning.root, &["building_info", "build_decrease"]).unwrap_or(-1.0);
-    if (decrease - construction::construction_rates::RETAIL_BUILD_DECREASE).abs() > 1e-5 {
+    if (decrease - l.db.tuning.build_decrease).abs() > 1e-5 {
         bad.push(format!(
             "tuning build_decrease {decrease}, sim {}",
-            construction::construction_rates::RETAIL_BUILD_DECREASE
+            l.db.tuning.build_decrease
         ));
     }
     assert!(
@@ -1336,7 +1337,7 @@ fn timed_construction(
     }
     let did = w.field_defenses.last().unwrap().id;
     let models = w.squads[&id].models;
-    let want = row.build_secs / (construction::construction_rates::retail_builder_rate(models) * w.squad_construct_rate(id));
+    let want = row.build_secs / (construction::construction_rates::retail_builder_rate(models, w.stats.tuning.build_decrease) * w.squad_construct_rate(id));
     let mut started = None;
     for tick in 0..(120 * SIM_TICK_HZ) {
         w.step();

@@ -637,7 +637,7 @@ fn a_shell_fired_at_the_ground_fades_with_distance_too() {
 /// Command experience `player` has gathered in the match, less what time alone brought.
 fn earned(w: &SimWorld, player: usize) -> f32 {
     let p = &w.players[player];
-    p.command_points as f32 * CP_XP_PER_POINT + p.command_xp - w.tick as f32 * CP_XP_PASSIVE_PER_TICK
+    p.command_points as f32 * w.stats.tuning.command_point_cost(0) + p.command_xp - w.tick as f32 * CP_XP_PASSIVE_PER_TICK
 }
 
 /// Time pays every player alike; taking ground pays nobody.
@@ -657,7 +657,7 @@ fn ground_earns_no_command_experience() {
         assert!((earned(&w, p) - start).abs() < 0.5, "player {p}: {}", earned(&w, p) - start);
     }
     // A point about every seven minutes on time alone.
-    let minutes = CP_XP_PER_POINT / CP_XP_PASSIVE_PER_TICK / SIM_TICK_HZ as f32 / 60.0;
+    let minutes = w.stats.tuning.command_point_cost(0) / CP_XP_PASSIVE_PER_TICK / SIM_TICK_HZ as f32 / 60.0;
     assert!((6.0..8.0).contains(&minutes), "{minutes} min");
 }
 
@@ -701,7 +701,7 @@ fn a_base_building_pays_its_price() {
         }
     }
     assert!(w.has_building(0, BuildingKind::Barracks), "built");
-    let price = building_construction_xp(Faction::Soviet, BuildingKind::Barracks) as f32;
+    let price = building_construction_xp(&w.stats.tuning, Faction::Soviet, BuildingKind::Barracks) as f32;
     assert!(price > 50.0);
     assert!((earned(&w, 0) - start - price).abs() < 1.0, "{} for {price}", earned(&w, 0) - start);
 }

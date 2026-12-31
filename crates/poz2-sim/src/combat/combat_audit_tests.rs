@@ -269,7 +269,7 @@ fn live_mortars_fire_every_ten_to_thirteen_seconds() {
 #[test]
 fn retail_suppression_recovery_constants() {
     assert!((SUPPRESSION_RECOVER_PER_SEC - 0.008).abs() < 1e-6);
-    assert!((suppression_recover_mult(CoverLevel::Open, false) - 0.75).abs() < 1e-6);
+    assert!((suppression_recover_mult(CoverLevel::Open, false) - 1.0).abs() < 1e-6);
     assert!((suppression_recover_mult(CoverLevel::Light, false) - 2.5).abs() < 1e-6);
     assert!((suppression_recover_mult(CoverLevel::Heavy, false) - 5.0).abs() < 1e-6);
     assert!((suppression_recover_mult(CoverLevel::Open, true) - 500.0).abs() < 1e-6);

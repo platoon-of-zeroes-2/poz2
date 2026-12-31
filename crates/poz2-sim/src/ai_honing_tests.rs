@@ -2,7 +2,7 @@
 //! they are worth over whole matches, `examples/ai_discipline.rs` measures.
 use super::ai_tactics_tests::{bare, field, foe, gap, playing, point, squad, think, world};
 use crate::ai_battle_craft::{BorrowedGun, ForwardPoint, Infiltrator, LooseWeapon, WireAhead};
-use crate::ai_decision_model::{DecisionWeights, ONE, WEIGHTS, field_features, sector_features};
+use crate::ai_decision_model::{DecisionWeights, LEANINGS, ONE, WEIGHTS, field_features, sector_features};
 use crate::ai_ladder::{AiM86, Card, Posture, Rule, RuleSet, SEC};
 use crate::ai_ladder_tactics::Desk;
 use crate::ai_objectives::AiM85;
@@ -62,6 +62,207 @@ fn the_infantry_joins_a_gun_that_stands_out_front_alone() {
     obs.hq = (-110.0, 0.0);
     field(&mut obs, squad(3, R::LineInfantry, 4.0, 0.0));
     assert_eq!(goes(&obs, true), None);
+}
+
+// ---- the opening --------------------------------------------------------------------
+
+/// Where a rifle squad at `x` goes, with so much of the opening left, taking ground on its way.
+fn first_errand(obs: &PlayerObservation, opening: f32, in_passing: bool) -> Option<u32> {
+    use crate::ai_objectives::Wishes;
+    use crate::ai_team_lanes::LanePlan;
+    let mut m85 = AiM85::default();
+    m85.opening = opening;
+    m85.in_passing = in_passing;
+    m85.survey(obs);
+    m85.objective(obs, &obs.own_squads[0], Wishes::default(), &LanePlan::default())
+        .map(|p| p.id)
+}
+
+#[test]
+fn the_opening_takes_fuel_before_a_second_squad_goes_to_a_flag() {
+    assert_eq!(AiM85::opening_left(0), 1.0);
+    assert!(AiM85::opening_left(120 * SEC) < 1.0);
+    assert_eq!(AiM85::opening_left(20 * 60 * SEC), 0.0);
+    let mut obs = bare(Faction::Soviet);
+    obs.points = vec![
+        point(1, PointKind::Victory, 0.0, None, 0.0),
+        point(2, PointKind::Fuel, -100.0, None, 0.0),
+    ];
+    field(&mut obs, squad(1, R::LineInfantry, -45.0, 0.0));
+    // Somebody takes the flag already.
+    field(&mut obs, squad(2, R::LineInfantry, 0.0, 0.0));
+    assert_eq!(first_errand(&obs, 1.0, false), Some(2));
+    assert_eq!(first_errand(&obs, 0.0, false), Some(1), "two on a flag is right later on");
+}
+
+#[test]
+fn a_free_point_beside_the_way_is_taken_in_passing() {
+    let mut obs = bare(Faction::Soviet);
+    obs.points = vec![
+        point(1, PointKind::Victory, 60.0, None, 0.0),
+        point(2, PointKind::Strategic, 0.0, None, 0.0),
+    ];
+    field(&mut obs, squad(1, R::LineInfantry, -30.0, 0.0));
+    let mut detour = |x: f32, owner: Option<u8>| {
+        obs.points[1] = point(2, PointKind::Strategic, x, owner, 1.0);
+        first_errand(&obs, 0.0, true)
+    };
+    assert_eq!(detour(0.0, None), Some(2), "it lies on the way");
+    assert_eq!(detour(0.0, Some(0)), Some(1), "it is ours");
+    assert_eq!(detour(-80.0, None), Some(1), "it lies behind");
+}
+
+#[test]
+fn the_new_rules_are_for_those_who_know_the_map() {
+    for level in 1..=20 {
+        let rules = RuleSet::for_level(level);
+        assert_eq!(rules.has(Rule::GroundFirst), level >= 5, "{level}");
+        assert_eq!(rules.has(Rule::OnTheWay), level >= 5, "{level}");
+        assert_eq!(rules.has(Rule::LeanTech), level >= 10, "{level}");
+        assert_eq!(rules.has(Rule::FreshBooks), level >= 10, "{level}");
+        assert_eq!(rules.has(Rule::EarlyArmour), level >= 10, "{level}");
+    }
+}
+
+/// Once its tank is out an army wants the victory points more, and fuel less, than before.
+#[test]
+fn an_army_with_armour_out_fights_for_the_victory_points() {
+    let mut obs = bare(Faction::Soviet);
+    obs.points = vec![point(1, PointKind::Victory, 0.0, None, 0.0)];
+    let want = |out: bool| {
+        let mut m85 = AiM85::default();
+        m85.armour_out = out;
+        m85.survey(&obs);
+        m85.want
+    };
+    assert!(want(true).victory > want(false).victory);
+    assert!(want(true).fuel < want(false).fuel);
+}
+
+/// The British and the Soviets save for a light vehicle once two squads stand, not for the tier.
+#[test]
+fn the_british_and_the_soviets_have_a_light_vehicle_early() {
+    use crate::ai_vehicle_tactics::{Light, early_light};
+    use crate::{BuildingKind as B, BuildingTech};
+    let plan = |army: Faction, building: B, squads: u32, techs: &[BuildingTech]| {
+        let mut obs = bare(army);
+        obs.built_structures = vec![building];
+        obs.building_techs = techs.to_vec();
+        for id in 1..=squads {
+            field(&mut obs, squad(id, R::LineInfantry, -90.0, 6.0 * id as f32));
+        }
+        (obs.resources.manpower, obs.resources.fuel) = (600.0, 150.0);
+        let mut m85 = AiM85::default();
+        m85.light = early_light(&obs, army);
+        m85.light_vehicle(&obs, army)
+    };
+    let tech = BuildingTech::BritishAecRequisition;
+    let research = Some(Light::Order(SimCommand::ResearchBuildingTech { tech }));
+    assert_eq!(plan(Faction::British, B::Barracks, 2, &[]), research);
+    assert_eq!(plan(Faction::British, B::Barracks, 1, &[]), None, "nobody to go with it");
+    let car = Some(Light::Order(SimCommand::Produce { role: R::AssaultGun }));
+    assert_eq!(plan(Faction::British, B::Barracks, 2, &[tech]), car);
+    let variant = crate::UnitVariant::T70;
+    let tank = Some(Light::Order(SimCommand::ProduceVariant { variant }));
+    assert_eq!(plan(Faction::Soviet, B::MotorPool, 2, &[]), tank);
+    assert_eq!(plan(Faction::Soviet, B::SupportDepot, 2, &[]), None);
+    assert!(early_light(&bare(Faction::Okw), Faction::Okw).is_none());
+}
+
+/// With a tank about and no gun against it the bank is for the gun, however much the model
+/// wants riflemen.
+#[test]
+fn the_model_leaves_the_money_for_an_anti_tank_gun() {
+    let mut obs = bare(Faction::Wehrmacht);
+    obs.built_structures = vec![crate::BuildingKind::Barracks];
+    for id in 1..=3 {
+        field(&mut obs, squad(id, R::LineInfantry, -90.0, 6.0 * id as f32));
+    }
+    let buys = |obs: &PlayerObservation, tanks: usize| {
+        let needs = CounterNeeds {
+            tanks,
+            ..Default::default()
+        };
+        let mut ai = playing(Rule::DecisionModel);
+        ai.brain.advice.leanings[0] = ONE;
+        ai.mix(obs, Faction::Wehrmacht, needs, None, false, 0.0)
+    };
+    let rifles = Some(SimCommand::Produce {
+        role: R::LineInfantry,
+    });
+    assert_eq!(buys(&obs, 0), rifles);
+    assert_eq!(buys(&obs, 1), None, "it saves for the gun");
+    field(&mut obs, squad(4, R::AtGun, -90.0, 0.0));
+    assert_eq!(buys(&obs, 1), rifles, "it has one");
+}
+
+/// The model learned on small teams, and leaves bigger ones to the rules.
+#[test]
+fn the_model_leads_no_army_of_a_big_team() {
+    let advice = |mates: usize| {
+        let mut obs = bare(Faction::Soviet);
+        obs.points = vec![point(1, PointKind::Victory, 0.0, None, 0.0)];
+        obs.m85.m86.roster = (0..2 * mates as u8)
+            .map(|player| crate::ai_ladder::RosterSeat {
+                player,
+                team: player % 2,
+                army: Faction::Soviet,
+            })
+            .collect();
+        let mut ai = playing(Rule::DecisionModel);
+        ai.brain.weights = Some(std::sync::Arc::new(some_weights()));
+        ai.think_it_over(&obs);
+        ai.brain.advice.sectors.len()
+    };
+    assert_eq!([advice(1), advice(2), advice(3), advice(4)], [1, 1, 0, 0]);
+}
+
+/// The Oberkommando West's lean path leaves nothing out, and no other army has one.
+#[test]
+fn the_lean_path_goes_for_the_armour_and_leaves_nothing_out() {
+    use crate::BuildingKind as B;
+    use crate::ai::TechStep;
+    use crate::ai_spending::{lean_path, own_path};
+    let lean = lean_path(Faction::Okw).unwrap();
+    assert_eq!(lean[1], TechStep::Build(B::MotorPool));
+    let own = own_path(Faction::Okw);
+    assert!(lean.len() == own.len() && own.iter().all(|step| lean.contains(step)));
+    let others = [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::British];
+    assert!(others.into_iter().all(|army| lean_path(army).is_none()));
+}
+
+/// Every step of every path the computer follows is one the match lets it take, in that order.
+/// (A Tank Depot asked for before its Motor Pool kept the Soviets without a vehicle all match.)
+#[test]
+fn no_tech_path_asks_for_a_building_the_match_refuses() {
+    use crate::ai::TechStep;
+    for army in [Faction::Soviet, Faction::Okw] {
+        for strategy in crate::ai::ai_elite::strategies_for(army) {
+            for lean in [false, true] {
+                let mut w = world(vec![(0, army), (1, Faction::UsForces)]);
+                let mut obs = w.observe(0);
+                let rifles = squad(900, R::LineInfantry, obs.hq.0, obs.hq.1);
+                obs.own_squads = (0..5).map(|n| crate::ObservedSquad { id: 900 + n, ..rifles.clone() }).collect();
+                let mut ai = TacticalAiController::new_with_level(0, 20).with_strategy_seed(3);
+                ai.m86.strategy = Some(strategy.key);
+                let rules = ai.m86.rules;
+                ai.m86.rules = if lean {
+                    rules.with(Rule::LeanTech)
+                } else {
+                    rules.without(Rule::LeanTech)
+                };
+                ai.decide(&obs);
+                for step in ai.elite_path(&obs, army).unwrap() {
+                    let TechStep::Build(kind) = step else { continue };
+                    assert!(w.building_unlocked(0, kind), "{army:?} {}: {kind:?}", strategy.key);
+                    let mut b = w.buildings[0].clone();
+                    (b.id, b.owner, b.kind) = (b.id + 500 + kind as u32, 0, kind);
+                    w.buildings.push(b);
+                    assert!(w.has_building(0, kind), "{kind:?} stands");
+                }
+            }
+        }
+    }
 }
 
 // ---- fair ears ----------------------------------------------------------------------
@@ -557,15 +758,18 @@ fn the_model_gives_the_same_bits_every_time() {
     assert!(first.sectors.iter().all(|s| (0.4..=2.5).contains(s)));
 }
 
-const GOLDEN_SECTORS: [u32; 3] = [1_071_161_344, 1_072_635_904, 1_075_838_976];
-const GOLDEN_LEANINGS: [i32; 7] = [-1203, -2465, -2122, 861, -1305, 156, 834];
+const GOLDEN_SECTORS: [u32; 3] = [1_053_609_165, 1_053_609_165, 1_063_928_877];
+const GOLDEN_LEANINGS: [i32; LEANINGS] = [
+    569, -1897, -1134, -1079, -2263, 1099, -1093, 363, 1079, -1532, -1851, -599, -165,
+];
 
 #[test]
 fn the_model_without_an_opinion_changes_nothing() {
     for w in [DecisionWeights::zero(), DecisionWeights::untaught()] {
         let a = w.advise(&busy_field());
         assert!(a.sectors.iter().all(|s| *s == 1.0), "{a:?}");
-        assert_eq!(a.leanings, [0; 7]);
+        assert_eq!(a.leanings, [0; LEANINGS]);
+        assert_eq!(a.posture, crate::ai_decision_model::Posture::default());
     }
 }
 

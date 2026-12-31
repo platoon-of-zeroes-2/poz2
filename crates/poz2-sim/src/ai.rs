@@ -650,8 +650,18 @@ impl PlayerController for TacticalAiController {
         self.m85.late_men = self.m86.has(crate::ai_ladder::Rule::LateMerge)
             && obs.tick >= crate::ai_salvage_crew::LATE_SECS * u64::from(crate::SIM_TICK_HZ);
         self.m85.officers = self.m86.has(crate::ai_ladder::Rule::Officers);
+        self.m85.opening = if self.m86.has(crate::ai_ladder::Rule::GroundFirst) {
+            crate::ai_objectives::AiM85::opening_left(obs.tick)
+        } else {
+            0.0
+        };
+        self.m85.in_passing = self.m86.has(crate::ai_ladder::Rule::OnTheWay);
+        self.m85.armour_out = self.m86.has(crate::ai_ladder::Rule::ArmourOut)
+            && !obs.m71.allies.is_empty()
+            && obs.own_squads.iter().any(|s| ARMOR_ROLES.contains(&s.role));
         self.m86.think_it_over(obs);
         self.m85.leans.clone_from(&self.m86.brain.advice.sectors);
+        self.m85.posture = self.m86.brain.advice.posture;
         self.m85.survey(obs);
         self.base_heal_watch.retain(|w| {
             obs.own_squads.iter().any(|s| {
@@ -772,7 +782,7 @@ impl PlayerController for TacticalAiController {
                 }
                 continue;
             }
-            let runs = should_retreat(sq, obs, skill.preserves_squads)
+            let runs = should_retreat_at(sq, obs, skill.preserves_squads, self.m85.posture.careful)
                 || self.elite_overrun(sq, obs)
                 || (skill.preserves_squads && self.m85.breaks_off(obs, sq));
             if self.m86.sees_too_late(obs, sq.id, runs) {
@@ -812,7 +822,14 @@ impl PlayerController for TacticalAiController {
                 self.m85.path = self.elite_path(obs, army);
                 self.m85.light = self.elite_light(obs);
             } else {
-                self.m85.path = self.okw_guns_first(army);
+                let lean = self.m86.has(crate::ai_ladder::Rule::LeanTech);
+                self.m85.path = (lean.then(|| crate::ai_spending::lean_path(army)).flatten())
+                    .or_else(|| self.okw_guns_first(army));
+            }
+            if self.m86.has(crate::ai_ladder::Rule::EarlyArmour)
+                && let Some(light) = crate::ai_vehicle_tactics::early_light(obs, army)
+            {
+                self.m85.light = Some(light);
             }
             let light = if skill.counter_picks {
                 self.m85.light_vehicle(purse.after(&cmds), army)
@@ -841,7 +858,8 @@ impl PlayerController for TacticalAiController {
                     crate::ai_meta::matchup(
                         bank,
                         army,
-                        self.m86.wish,
+                        &self.m86.wishes,
+                        self.m86.has(crate::ai_ladder::Rule::FreshBooks),
                         self.m86.has(crate::ai_ladder::Rule::KubelScout),
                     )
                 } else {
@@ -3628,6 +3646,20 @@ pub(crate) fn should_retreat(
     obs: &PlayerObservation,
     preserve: bool,
 ) -> bool {
+    should_retreat_at(sq, obs, preserve, 1.0)
+}
+
+/// An army that thinks this little of its health leaves nobody but the last man go home.
+const DARING: f32 = 0.7;
+
+/// [`should_retreat`] for an army that goes home at `careful` times the usual health
+/// ([`crate::ai_decision_model::Posture::careful`]).
+fn should_retreat_at(
+    sq: &crate::ObservedSquad,
+    obs: &PlayerObservation,
+    preserve: bool,
+    careful: f32,
+) -> bool {
     if sq.role.is_vehicle() {
         return false;
     }
@@ -3646,12 +3678,12 @@ pub(crate) fn should_retreat(
         return false;
     }
     let model_risk = match sq.max_models {
-        4.. if !sq.role.is_team_weapon() => sq.models <= 2,
+        4.. if !sq.role.is_team_weapon() => sq.models <= if careful < DARING { 1 } else { 2 },
         2.. => sq.models <= 1,
         _ => false,
     };
     let under_fire = sq.suppression > 0.05 || enemy_is(obs, sq.x, sq.z, 38.0, 24, |_| true);
-    let low_hp = sq.hp_ratio < 0.32 && under_fire;
+    let low_hp = sq.hp_ratio < 0.32 * careful && under_fire;
     let pinned = sq.suppression >= 0.70;
     let hmg = enemy_is(obs, sq.x, sq.z, 42.0, 40, |role| {
         role == SquadRole::MachineGun
@@ -3668,7 +3700,7 @@ pub(crate) fn should_retreat(
         || low_hp
         || pinned_and_hurt
         || (pinned && hmg && !supported)
-        || (pinned && sq.hp_ratio < 0.68)
+        || (pinned && sq.hp_ratio < 0.68 * careful.min(1.0))
 }
 
 fn enemy_is(

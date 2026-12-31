@@ -1376,8 +1376,9 @@ fn defense_axis_follows_the_render_yaw_convention() {
 
 #[test]
 fn command_points_follow_the_flat_retail_curve() {
-    for cp in [0, 1, 5, 12, 31] {
-        assert_eq!(cp_xp_required(cp), 1032.0);
+    let tuning = match_tuning::MatchTuning::default();
+    for cp in [1, 5, 12, 31] {
+        assert_eq!(tuning.command_point_cost(cp), tuning.command_point_cost(0));
     }
     assert_eq!(CP_XP_PASSIVE_PER_TICK, 0.3075);
     let mut w = duel(Faction::Soviet, Faction::Wehrmacht);

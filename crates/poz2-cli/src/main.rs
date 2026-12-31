@@ -10,6 +10,7 @@ use poz2_sim::{ArmyStatsDb, Faction, MatchSetup, PlayerController, SIM_TICK_HZ, 
 use poz2_vfs::{ModOrigin, ModRegistry, Vfs, discover_coh2_install, native_mods_dir};
 
 mod ai_bench;
+mod ai_evolve;
 mod ai_rubric;
 mod audit_replay;
 mod deep_audit;
@@ -345,7 +346,7 @@ enum Commands {
     AiRubric {
         /// The AI judged: `default` or `none` (the rules of Milestone 85), then `+rule`,
         /// `-rule`, `L12`, `cmd=<server id>`, `strat=<key>`, `want=<role>:<after>:<many>`,
-        /// comma-separated
+        /// `weights=<file>`, comma-separated
         #[arg(long, default_value = "default", allow_hyphen_values = true)]
         a: String,
         /// The AI it plays against
@@ -396,6 +397,50 @@ enum Commands {
         /// Print one line per match
         #[arg(long)]
         verbose: bool,
+        /// Also write every match and the sums of both sides to this file, as JSON
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
+    /// Teach the AI's decision model by self-play: every generation moves its weights at random,
+    /// plays both ways against each other in either seat, and steps to where the rubric is higher
+    #[command(name = "ai-evolve")]
+    AiEvolve {
+        /// `map:players a side:ticks:directions a generation[:weight]`, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        fields: Vec<String>,
+        #[arg(long, default_value_t = 4)]
+        generations: u64,
+        /// Weights to begin with: `game`, `untaught` or a file
+        #[arg(long, default_value = "untaught")]
+        from: String,
+        /// Move only weights whose name holds one of these texts, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// How far a weight is moved to try it
+        #[arg(long, default_value_t = 0.3)]
+        sigma: f32,
+        /// How far a generation steps, in parts of that
+        #[arg(long, default_value_t = 0.5)]
+        step: f32,
+        /// How much of the generations before is remembered
+        #[arg(long, default_value_t = 0.8)]
+        keep: f32,
+        #[arg(long, default_value_t = 7)]
+        seed: u64,
+        #[arg(long, default_value_t = 20)]
+        level: u8,
+        /// What both sides play besides, as for `ai-rubric --a`
+        #[arg(long, default_value = "default", allow_hyphen_values = true)]
+        rules: String,
+        /// Folder for the weights of every generation
+        #[arg(long, default_value = "weights")]
+        out: PathBuf,
+        /// Matches at once (`0`: up to 12)
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+        /// Instead: print a file of weights as the source of `ai_decision_weights.rs`
+        #[arg(long)]
+        print: Option<String>,
     },
     /// Milestone 85: how smoothly infantry walks on Langres, Crossing in the Woods, Minsk
     /// Pocket and The Steppes: squads marching with nobody to fight, then AI matches
@@ -831,6 +876,7 @@ fn main() -> Result<()> {
         growth,
         a_army,
         verbose,
+        json,
     } = &cli.command
     {
         if *rules {
@@ -853,6 +899,7 @@ fn main() -> Result<()> {
             survey: *survey,
             growth: *growth,
             verbose: *verbose,
+            json: json.clone(),
             a_army: match a_army {
                 Some(q) => Some(ai_bench::army(q).with_context(|| format!("no army {q}"))?),
                 None => None,
@@ -862,6 +909,43 @@ fn main() -> Result<()> {
             Some(c) => ai_rubric::run_choices(&vfs, c, &opts),
             None => ai_rubric::run(&vfs, &opts),
         };
+    }
+    if let Commands::AiEvolve {
+        fields,
+        generations,
+        from,
+        only,
+        sigma,
+        step,
+        keep,
+        seed,
+        level,
+        rules,
+        out,
+        jobs,
+        print,
+    } = &cli.command
+    {
+        if let Some(path) = print {
+            return ai_evolve::print_source(path);
+        }
+        return ai_evolve::run(
+            &vfs,
+            &ai_evolve::EvolveOpts {
+                fields: fields.clone(),
+                generations: *generations,
+                from: from.clone(),
+                only: only.clone(),
+                sigma: *sigma,
+                step: *step,
+                keep: *keep,
+                seed: *seed,
+                level: *level,
+                rules: rules.clone(),
+                out: out.clone(),
+                jobs: *jobs,
+            },
+        );
     }
     if let Commands::MovementBench {
         ticks,
@@ -1642,7 +1726,7 @@ fn main() -> Result<()> {
         Commands::GameplayBench { .. } => {
             unreachable!("gameplay-bench is handled before the mod overlay");
         }
-        Commands::AiRubric { .. } => {
+        Commands::AiRubric { .. } | Commands::AiEvolve { .. } => {
             unreachable!("ai-rubric is handled before the mod overlay");
         }
         Commands::MovementBench { .. } => {

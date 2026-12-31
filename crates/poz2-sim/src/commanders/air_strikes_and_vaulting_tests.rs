@@ -868,14 +868,14 @@ fn live_vet_xp_matches_tuning_and_every_army_levels() {
     let tuning = l.rgd("attrib/tuning/tuning.rgd");
     let deal = find_value(&tuning.root, "deal_damage_xp_multiplier").and_then(RgdValue::as_f32);
     let take = find_value(&tuning.root, "take_damage_xp_multiplier").and_then(RgdValue::as_f32);
-    assert_eq!(deal, Some(DEAL_DAMAGE_XP_MULT), "retail deal-damage XP");
-    assert_eq!(take, Some(TAKE_DAMAGE_XP_MULT), "retail take-damage XP");
+    assert_eq!(deal, Some(l.db.tuning.deal_damage_xp), "retail deal-damage XP");
+    assert_eq!(take, Some(l.db.tuning.take_damage_xp), "retail take-damage XP");
     let res = parent_of(&tuning.root, "resource_multiplier")
         .and_then(|t| t.get("resource_multiplier"))
         .and_then(RgdValue::as_table)
         .expect("resource_multiplier");
-    assert_eq!(f(res, &["manpower"]), XP_PER_MANPOWER);
-    assert_eq!(f(res, &["fuel"]), XP_PER_FUEL);
+    assert_eq!(f(res, &["manpower"]), l.db.tuning.xp_per_manpower);
+    assert_eq!(f(res, &["fuel"]), l.db.tuning.xp_per_fuel);
     for faction in Faction::all() {
         let other = if faction == Faction::Soviet {
             Faction::Wehrmacht

@@ -10,7 +10,7 @@ use poz2_sim::{
     CommanderAbilityKind, CommanderId,
     CommanderSquadUpgrade, DoctrineUnlock, Faction, FactionTech, FieldDefenseKind,
     RetailRosterUnit, SimCommand, SimEventKind, SquadId, SquadRole, SquadUpgrade, TechUpgrade,
-    UnitVariant, building_cost_for_faction, cp_xp_required, faction_has_hq_medics,
+    UnitVariant, building_cost_for_faction, faction_has_hq_medics,
 };
 use poz2_sim::base::king_tiger_call_in::{
     KingTigerBlock, KING_TIGER, KING_TIGER_HEADQUARTERS, KING_TIGER_RECHARGE_SECS,
@@ -8255,7 +8255,7 @@ pub fn update_commander_hud(
         set_neq!(t.0, format!("{cp}"));
     }
     if let Ok(mut fill) = cp_fill_q.single_mut() {
-        set_neq!(fill.width, Val::Percent(p0.cp_progress() * 100.0));
+        set_neq!(fill.width, Val::Percent(p0.cp_progress(&sim.world.stats.tuning) * 100.0));
     }
     if let Ok(mut n) = picker_row_q.single_mut() {
         set_neq!(n.display, if picked { Display::None } else { Display::Flex });
@@ -10856,7 +10856,7 @@ const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 48] = [
         "m1_81mm_mortar_squad_mp",
         "Icons_units_unit_aef_mortar_crew",
         "Icons_portraits_unit_aef_mortar_crew_s_portrait",
-        "Icons_symbols_unit_aef_mortar_crew_symbol",
+        "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol",
     ),
     (
         "dodge_wc51_ambulance_squad_mp",
@@ -16759,14 +16759,14 @@ fn better_info_tooltip_body(
         }
         GuiAction::HoverCommandPoints => {
             let p = world.players.get(local_pid as usize)?;
-            let req = cp_xp_required(p.command_points).max(1.0);
+            let req = world.stats.tuning.command_point_cost(p.command_points).max(1.0);
             Some((
                 format!("Command Points: {}", p.command_points),
                 format!(
                     "Next Command Point: {:.0} / {:.0} XP ({:.0}%).\nEarn XP by dealing damage, capturing points, and losing units. Spend CP on commander abilities.",
                     p.command_xp.min(req),
                     req,
-                    p.cp_progress() * 100.0
+                    p.cp_progress(&world.stats.tuning) * 100.0
                 ),
             ))
         }
@@ -26118,9 +26118,9 @@ mod hud_production_tests {
     #[test]
     fn command_point_progress_reaches_the_dial() {
         let mut world = test_world();
-        let req = cp_xp_required(world.players[0].command_points);
+        let req = world.stats.tuning.command_point_cost(world.players[0].command_points);
         world.players[0].command_xp = req * 0.5;
-        assert!((world.players[0].cp_progress() - 0.5).abs() < 0.01);
+        assert!((world.players[0].cp_progress(&world.stats.tuning) - 0.5).abs() < 0.01);
         let ctrl = PlayerControlState::default();
         let (title, body) =
             build_better_info_tooltip(&world, 0, &ctrl, GuiAction::HoverCommandPoints)

@@ -990,8 +990,6 @@ pub(super) struct PassiveLine {
     pub(super) words: String,
     /// Whether the figures count it.
     pub(super) on: bool,
-    /// Whether a match plays it.
-    pub(super) fought: bool,
     /// The ability that stands for it on the command card.
     pub(super) ability: &'static str,
 }
@@ -1024,7 +1022,7 @@ fn passive_lines(unit: &UnitEntry, list: &[ConditionalPassive], standing: &Stand
         } else {
             (format!("{called} (for every man lost{})", from(step.vet)), passive_words(&step.mods, step))
         };
-        out.push(PassiveLine { name, words, on, fought: step.fought, ability: step.ability });
+        out.push(PassiveLine { name, words, on, ability: step.ability });
     }
     for passive in list.iter().filter(|p| !matches!(p.when, PassiveWhen::MembersAtMost(_))) {
         let when = match passive.when {
@@ -1041,7 +1039,6 @@ fn passive_lines(unit: &UnitEntry, list: &[ConditionalPassive], standing: &Stand
             name: format!("{when}{}", from(passive.vet)),
             words: passive_words(&passive.mods, passive),
             on: passive.holds(standing) == Some(true),
-            fought: passive.fought,
             ability: passive.ability,
         });
     }
@@ -1132,7 +1129,7 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
             if words.is_empty() {
                 continue;
             }
-            passives.push(PassiveLine { name: format!("{} ({when})", option.name), words: words.join(", "), on, fought: true, ability: "" });
+            passives.push(PassiveLine { name: format!("{} ({when})", option.name), words: words.join(", "), on, ability: "" });
             if on {
                 now.combine(mods);
             }

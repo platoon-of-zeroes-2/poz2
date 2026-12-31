@@ -166,12 +166,11 @@ fn expected(w: &WeaponStats, guns: f32, size: f32, state: State, dist: f32) -> f
             .min(1.0);
     let per_round = hit * w.damage * w.infantry_dmg_mult * row.damage_multiplier * dmg;
     let mag = w.mag_size.max(1) as f32;
-    let mut clip = (mag - 1.0) * w.effective_shot_cycle_secs(dist, moving, 1.0)
-        + w.effective_reload_cycle_secs(dist, 1.0);
-    if state == State::ShakenShooter {
-        clip *= SUPPRESSED_COOLDOWN_MULT;
-    }
-    guns * per_round * w.burst_rounds_exact(dist, moving).round().max(1.0) * mag / clip
+    // Retail slows a shaken man's cooldown and reload, not his aim or his burst.
+    let slow = if state == State::ShakenShooter { SUPPRESSED_COOLDOWN_MULT } else { 1.0 };
+    let clip = (mag - 1.0) * w.effective_shot_cycle_secs(dist, moving, slow)
+        + w.effective_reload_cycle_secs(dist, slow);
+    guns * per_round * w.burst_rounds_exact(dist, moving) * mag / clip
 }
 
 /// Every class of direct-fire gun, against men in every state: the running sim deals what the

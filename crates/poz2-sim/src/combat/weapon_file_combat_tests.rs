@@ -143,6 +143,27 @@ fn live_bug289_every_fielded_gun_matches_its_weapon_file() {
                 w.aoe.far_frac * w.aoe_radius,
                 "area_effect/distance/far",
             );
+            // What the firer's own side takes, nothing at all without friendly fire.
+            let harms = wb.get_path(&["area_effect", "has_friendly_fire"]).and_then(RgdValue::as_bool);
+            if harms == Some(true) {
+                let own = w.aoe_friendly.unwrap_or([f32::NAN; 3]);
+                same("own side near", own[0], "area_effect/damage_friendly/near");
+                same("own side mid", own[1], "area_effect/damage_friendly/mid");
+                same("own side far", own[2], "area_effect/damage_friendly/far");
+            } else {
+                assert_eq!(w.aoe_friendly, Some([0.0; 3]), "{stem}");
+            }
+        }
+        // What a round the plate stops still does.
+        let chips = wb.get_path(&["deflection", "has_deflection_damage"]).and_then(RgdValue::as_bool);
+        if chips == Some(true) {
+            same(
+                "deflected",
+                w.deflection_damage_multiplier,
+                "deflection/deflection_damage_multiplier",
+            );
+        } else {
+            assert_eq!(w.deflection_damage_multiplier, 0.0, "{stem}");
         }
         if w.is_cannon || w.is_mortar {
             same(
@@ -165,6 +186,10 @@ fn live_bug289_every_fielded_gun_matches_its_weapon_file() {
                 w.scatter_distance_offset,
                 "scatter/distance_scatter_offset",
             );
+            if num(wb, "scatter/fow_angle_multiplier").is_some_and(|v| v > 0.0) {
+                same("scatter in fog", w.scatter_fow_angle_mult, "scatter/fow_angle_multiplier");
+                same("depth in fog", w.scatter_fow_distance_mult, "scatter/fow_distance_multiplier");
+            }
         }
     }
     println!("{} guns", guns.len());
@@ -236,7 +261,8 @@ fn wipe_secs(
 }
 
 /// The same wipe from the weapon file alone: every soldier on his own clock, each round an
-/// independent roll of accuracy x target size, one burst on one random living soldier.
+/// independent roll of accuracy x target size as the burst fires it, one burst on one random
+/// living soldier.
 fn file_secs(stats: &ArmyStatsDb, shooter: &str, victim: &str, dist: f32, mods: (f32, f32)) -> f32 {
     let a = stats.retail_unit_blueprint(shooter).unwrap();
     let v = stats.retail_unit_blueprint(victim).unwrap();
@@ -262,40 +288,45 @@ fn file_secs(stats: &ArmyStatsDb, shooter: &str, victim: &str, dist: f32, mods: 
     let mut total = 0.0;
     for _ in 0..400 {
         let mut hp = vec![v.hp_per_model; v.models as usize];
-        let mut next: Vec<(f32, u32)> = guns
+        // Per gun: when it next does something, shots left in the clip, and the burst running:
+        // its soldier, rounds left and when it began.
+        type Burst = Option<(usize, u32, f32)>;
+        let mut next: Vec<(f32, u32, Burst)> = guns
             .iter()
             .map(|g| {
                 (
                     g.ready_aim_time_secs + g.aim_time_secs + roll() * 0.5,
                     g.mag_size,
+                    None,
                 )
             })
             .collect();
         let mut t = 0.0;
-        while !hp.is_empty() {
+        while hp.iter().any(|h| *h > 0.0) {
             let i = (0..next.len())
                 .min_by(|&x, &y| next[x].0.total_cmp(&next[y].0))
                 .unwrap();
             let g = guns[i];
             t = next[i].0;
-            let victim_i = ((roll() * hp.len() as f32) as usize).min(hp.len() - 1);
-            for _ in 0..g.rounds_in_burst(dist, false) {
-                if roll() <= g.interp_accuracy(dist) * v.target_size * mods.0
-                    && roll() <= g.interp_penetration(dist) / v.armor_front.max(1.0)
-                {
-                    hp[victim_i] -= g.damage * mods.1;
-                }
+            let (victim_i, left, began) = next[i].2.unwrap_or_else(|| {
+                let rounds = g.rounds_this_burst(dist, false, roll());
+                let alive: Vec<usize> = (0..hp.len()).filter(|m| hp[*m] > 0.0).collect();
+                let pick = ((roll() * alive.len() as f32) as usize).min(alive.len() - 1);
+                (alive[pick], rounds, t)
+            });
+            if roll() <= g.interp_accuracy(dist) * v.target_size * mods.0
+                && roll() <= g.interp_penetration(dist) / v.armor_front.max(1.0)
+            {
+                hp[victim_i] -= g.damage * mods.1;
             }
-            if hp[victim_i] <= 0.0 {
-                hp.remove(victim_i);
-            }
-            next[i] = if next[i].1 <= 1 {
-                (t + g.effective_reload_cycle_secs(dist, 1.0), g.mag_size)
+            // A burst is spread over its duration; the last round closes it.
+            next[i] = if left > 1 {
+                let gap = g.burst_secs(dist, false) / g.burst_rounds_exact(dist, false);
+                (t + gap, next[i].1, Some((victim_i, left - 1, began)))
+            } else if next[i].1 <= 1 {
+                (began + g.effective_reload_cycle_secs(dist, 1.0), g.mag_size, None)
             } else {
-                (
-                    t + g.effective_shot_cycle_secs(dist, false, 1.0),
-                    next[i].1 - 1,
-                )
+                (began + g.effective_shot_cycle_secs(dist, false, 1.0), next[i].1 - 1, None)
             };
         }
         total += t;

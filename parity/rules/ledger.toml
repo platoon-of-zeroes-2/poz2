@@ -4,6 +4,14 @@
 # runtime code is seen to name becomes `candidate_consumed` whatever the rule says.
 # `table` names the embedded table that carries the field into POZ2 by transcription.
 
+# --- the global tuning file ----------------------------------------------------
+
+[[rule]]
+match = ["tuning/combat/point_blank_range", "tuning/combat/attacker_fow_area_reveal_radius", "tuning/reward/deal_damage_xp_multiplier", "tuning/reward/take_damage_xp_multiplier", "tuning/reward/resource_multiplier/manpower", "tuning/reward/resource_multiplier/fuel", "tuning/building_info/build_decrease", "tuning/command_point_system/command_point_cost_table/*"]
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/match_tuning.rs"
+final = true
+
 # --- of no use to POZ2 ---------------------------------------------------------
 
 [[rule]]
@@ -12,7 +20,7 @@ disposition = "ignored"
 reason = "engine or database identifier"
 
 [[rule]]
-match = ["*/server_item/*", "*/store_item*", "*/server_id", "tuning/reward/*", "tuning/loadout_info/*"]
+match = ["*/server_item/*", "*/store_item*", "*/server_id", "intel_bulletin/intel_bag/server_buff/*", "tuning/reward/*", "tuning/loadout_info/*"]
 disposition = "ignored"
 reason = "store, inventory and online service data"
 
@@ -52,9 +60,16 @@ table = "RETAIL_WALK_DECKS"
 final = true
 
 [[rule]]
-match = ["ebps_props/impass_ext/land", "ebps_gameplay/impass_ext/land", "ebps_props/health_ext/is_invincible", "ebps_gameplay/health_ext/is_invincible", "ebps_props/health_ext/remove_from_pathfinding_on_death", "ebps_gameplay/health_ext/remove_from_pathfinding_on_death", "ebps_props/line_of_sight_ext/is_shot_blocking", "ebps_gameplay/line_of_sight_ext/is_shot_blocking"]
+match = ["ebps_props/impass_ext/land", "ebps_gameplay/impass_ext/land", "ebps_props/health_ext/is_invincible", "ebps_gameplay/health_ext/is_invincible", "ebps_props/health_ext/remove_from_pathfinding_on_death", "ebps_gameplay/health_ext/remove_from_pathfinding_on_death"]
 disposition = "candidate_consumed"
 table = "RETAIL_SOLID_PROPS"
+final = true
+
+[[rule]]
+match = ["ebps_props/line_of_sight_ext/is_shot_blocking", "ebps_gameplay/line_of_sight_ext/is_shot_blocking"]
+disposition = "candidate_consumed"
+table = "RETAIL_SHOT_BLOCKERS"
+reason = "cover that stops bullets (#162); RETAIL_SOLID_PROPS carries the flag for props that are no cover"
 final = true
 
 [[rule]]

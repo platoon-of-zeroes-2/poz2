@@ -279,6 +279,16 @@ impl SimWorld {
         out
     }
 
+    /// Whether `player` owns one whole set of `sets` ([`RetailAbilitySpec::player_sets`]). No
+    /// sets, or one the sim cannot grant, asks for nothing.
+    pub(crate) fn owns_a_player_set(&self, player: PlayerId, sets: &[Vec<String>]) -> bool {
+        if sets.is_empty() || !sets.iter().flatten().all(|u| sim_models_player_upgrade(u)) {
+            return true;
+        }
+        let owned = self.player_retail_upgrades(player);
+        sets.iter().any(|set| set.iter().all(|u| owned.contains(u)))
+    }
+
     /// `Err` with the lock when a gate token list is not met.
     fn gates_status(
         &self,
@@ -531,6 +541,9 @@ impl SimWorld {
             Err(GateFail::Commander) => return Some(AbilityLockReason::Commander),
             Err(GateFail::Tech | GateFail::Exclusive) => return Some(AbilityLockReason::Tech),
             Ok(()) => {}
+        }
+        if !self.owns_a_player_set(sq.owner, &a.player_sets) {
+            return Some(AbilityLockReason::Tech);
         }
         let state = self.m23.squads.get(&sq.id);
         if state.is_some_and(|s| s.used_once.contains(&a.stem)) {

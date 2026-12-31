@@ -753,7 +753,14 @@ impl SimWorld {
         let radius = spec.aoe_radius_m.max(1.25);
         let first = spec.first_impact_secs();
         let class = spec.ordnance_class();
-        let ff = FriendlyFireBands::flat(spec.friendly_fire);
+        let ff = self
+            .stats
+            .thrown_weapons
+            .get(spec.weapon)
+            .map_or_else(
+                || FriendlyFireBands::falling_off(spec.friendly_fire, &crate::stats::AoeProfile::default()),
+                |w| w.friendly.into(),
+            );
         let len = spec.corridor_len_m();
         for i in 0..impacts {
             let u = (i as f32 + 0.5) / impacts as f32;

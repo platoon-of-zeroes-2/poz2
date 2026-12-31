@@ -12,9 +12,6 @@ use crate::{DamageSource, GrenadePayload, SIM_TICK_HZ, SimWorld, SquadId, SquadR
 pub const SHELLING_REVEAL_SECS: f32 = 4.0;
 /// [`SHELLING_REVEAL_SECS`] in ticks.
 pub const SHELLING_REVEAL_TICKS: u32 = SHELLING_REVEAL_SECS as u32 * SIM_TICK_HZ;
-/// Retail `tuning.rgd` `fog_of_war.attacker_fow_area_reveal_radius` (m): the ground round an
-/// emplacement that is seen with it.
-const EMPLACEMENT_REVEAL_M: f32 = 5.0;
 
 /// The piece whose shell the next blast is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,14 +58,16 @@ impl SimWorld {
                 else {
                     return;
                 };
+                // The ground round the emplacement that is seen with it.
+                let radius = self.stats.tuning.attacker_reveal_radius_m;
                 // Shells in quick succession keep one patch of ground lit, not one each.
                 if let Some(l) = self.fow_lingers.iter_mut().find(|l| {
-                    l.team == victim && (l.x, l.z, l.radius) == (x, z, EMPLACEMENT_REVEAL_M)
+                    l.team == victim && (l.x, l.z, l.radius) == (x, z, radius)
                 }) {
                     l.remaining_secs = SHELLING_REVEAL_SECS;
                     return;
                 }
-                self.add_fow_linger(victim, x, z, EMPLACEMENT_REVEAL_M);
+                self.add_fow_linger(victim, x, z, radius);
                 if let Some(l) = self.fow_lingers.last_mut() {
                     l.remaining_secs = SHELLING_REVEAL_SECS;
                 }

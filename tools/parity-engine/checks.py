@@ -295,9 +295,28 @@ def _simple(node):
     return node[0] in ("has", "other")
 
 
-def _lost_shape(block):
-    """Why two flat lists, met by any one owned upgrade, cannot say what this tree says."""
+def _player_upgrades(block):
+    """The names a requirement block asks of the player (not of the squad)."""
+    out = set()
+    for value in children(block):
+        if str(get(value, "$REF")).lower().endswith("required_player_upgrade.lua"):
+            out.add(stem_of(get(value, "upgrade_name")))
+        for key in ("requirements", "requirement_table"):
+            out |= _player_upgrades(get(value, key))
+    return out
+
+
+def _set_of(node, names):
+    """A single upgrade among `names`, or several asked for together."""
+    return node[0] == "has" and node[1] in names or node[0] == "all" and all(_set_of(c, names) for c in node[1:])
+
+
+def _lost_shape(block, sets_read=False):
+    """Why two flat lists, met by any one owned upgrade, cannot say what this tree says.
+
+    `sets_read`: POZ2 also keeps a choice between whole sets of player upgrades."""
     node = tree(block)
+    asked = _player_upgrades(block) if sets_read else set()
     reasons = set()
 
     def look(part, negated):
@@ -310,7 +329,8 @@ def _lost_shape(block):
                 reasons.add("forbids a combination")
             look(inner, True)
         elif kind == "any":
-            if len(part) > 2 and any(not _simple(child) for child in part[1:]) and not negated:
+            if len(part) > 2 and any(not _simple(child) for child in part[1:]) and not negated \
+                    and not (sets_read and all(_set_of(child, asked) for child in part[1:])):
                 reasons.add("a choice between groups")
             for child in part[1:]:
                 look(child, negated)
@@ -338,10 +358,11 @@ def flattened_trees(ctx):
     for kind, bag in (("upgrade", "upgrade_bag"), ("abilities", "ability_bag")):
         lost = {}
         total = 0
+        sets_read = kind == "abilities" and bool(ctx.source.mentions("player_sets", (rule["crate"],)))
         for path in ctx.graph.reachable(kind, playable=True):
             block = get(ctx.retail.table(path), bag, "requirements")
             total += bool(block)
-            why = _lost_shape(block)
+            why = _lost_shape(block, sets_read)
             if why:
                 lost[path] = {"why": why, "tree": words(tree(block))}
         if lost:
@@ -506,7 +527,9 @@ def hardpoints(ctx):
             mount = classify(code, gun["weapon"], gun["parent"], primary, False)
             rides = gun["parent"] == primary
             turns = mount in turret or (mount == "RearTurret" and "turret" in gun["weapon"])
-            if rides != turns and not (turns and gun["parent"] < 1 and turns_all_round(gun)):
+            # A gun that hangs on another extra gun turns with it once the struct keeps its parent.
+            follows = "parent_hardpoint" not in lost and gun["parent"] > 0 and gun["parent"] != primary
+            if rides != turns and not follows and not (turns and gun["parent"] < 1 and turns_all_round(gun)):
                 wrong.append((hull, gun, mount, primary))
             if gun["weapons"] > 1:
                 extra.append(hull)
@@ -655,6 +678,8 @@ def _several_buttons(ctx, names):
 
 
 def shared_timers(ctx):
+    if ctx.source.mentions("shared_timer"):
+        return
     rule = ctx.structure["shared_timers"]
     rows = ctx.source.const(rule["table"], crate=rule["crate"])
     if not isinstance(rows, list):
@@ -753,6 +778,8 @@ def suppression(ctx):
                 f"recovery in cover). POZ2 has one set of constants; {len(others)} squads differ from the most common profile, in: {', '.join(differs)}.",
                 {"file": common[0], "path": "squad_combat_behaviour_ext/suppression", "value": value},
                 {"site": ctx.source.const_site("SUPPRESSION_NONCOMBAT_DELAY_SECS"), "value": "global constants"}, paths=others)
+    if ctx.source.mentions("can_be_suppressed"):
+        return
     rule = ctx.structure["suppression"]
     listed = ctx.source.const(rule["name_list"], crate="poz2-sim")
     if not isinstance(listed, list):
@@ -900,6 +927,9 @@ def text(ctx):
     named = {word.lower() for word in stats.literals} if stats else set()
     written = written_descriptions(ctx)
     borrowed, blanks, differ = {}, {}, {}
+    # A copied blueprint drops its words and an empty retail text is shown as empty; the test
+    # `live_every_fielded_squad_shows_its_own_text` holds the loader to it.
+    clears = bool(ctx.source.mentions("forget_texts", ("poz2-sim",)))
     for path in ctx.graph.reachable("sbps", playable=True):
         infos = [get(block, "info") for block in children(get(ctx.retail.table(path), "squad_ui_ext", "race_list"))]
         hull = ctx.derive.hull(path)
@@ -914,13 +944,13 @@ def text(ctx):
         for field, theirs in (("help_text", helps), ("brief_text", briefs)):
             if field in own and own[field][0] not in theirs:
                 differ[path] = {"field": field, "poz2": own[field][0], "retail": (sorted(theirs) or [""])[0],
-                                "site": own[field][1], "stays_on_screen": not theirs}
+                                "site": own[field][1], "stays_on_screen": not theirs and not clears}
         races = ctx.graph.race(path)
         folder = path.split("/")[2] if path.startswith("sbps/races/") else None
         army = ARMY.get(races[0] if len(races) == 1 else folder)
         role = role_for(ctx, path)
         prose = rows.get((army, role))
-        if not prose or own or stem_of(path) in named or any(_same_unit(prose[0], other) for other in names):
+        if clears or not prose or own or stem_of(path) in named or any(_same_unit(prose[0], other) for other in names):
             continue  # it has a row of its own, or the role's row is this unit
         borrowed[path] = {"name": name, "role": role, "text_of": prose[0], "text": prose[1],
                           "retail_text": (sorted(helps) or [""])[0]}
@@ -948,8 +978,9 @@ def text(ctx):
         kept = [path for path, row in differ.items() if row["stays_on_screen"]]
         ctx.add("structure", "hand-written-descriptions", "hardcoded-text",
                 f"{plural(len(differ), 'squad')} {verb(len(differ), 'has a description', 'have descriptions')} written in the source that "
-                f"{verb(len(differ), 'differs', 'differ')} from the string file. {len(kept)} stay on screen with the game loaded, "
-                "because retail leaves that text empty; the others show only without the game files.",
+                f"{verb(len(differ), 'differs', 'differ')} from the string file. "
+                + (f"{len(kept)} stay on screen with the game loaded, because retail leaves that text empty; the others "
+                   if kept else "They ") + "show only without the game files.",
                 {"file": next(iter(differ)), "path": "squad_ui_ext/race_list/*/info",
                  "value": {stem_of(p): row for p, row in differ.items()}},
                 {"site": next(iter(differ.values()))["site"], "value": len(differ)}, paths=differ, confidence="suspect")

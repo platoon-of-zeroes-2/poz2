@@ -102,7 +102,8 @@ pub struct Gait {
     /// route ([`SimWorld::wedges_apart`](crate::SimWorld)).
     #[serde(default)]
     pub behind: (f32, f32),
-    /// Where each man of a standing squad stands or walks to (m from its middle): his seat, or
+    /// Where each man of a squad that stands, or does its last steps, stands or walks to (m
+    /// from its middle): his seat, or
     /// the ground beside it where a wall or a mate is in the way. Solved anew every tick.
     #[serde(default)]
     pub places: Vec<(f32, f32)>,

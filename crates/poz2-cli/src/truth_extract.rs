@@ -415,7 +415,7 @@ fn extract_faction(
     let mut building_paths = Vec::new();
     for entry in catalog.vfs.iter() {
         let path = entry.vfs_path.as_str();
-        if !path.ends_with("_mp.rgd") || path.contains("/campaign/") {
+        if !(path.ends_with("_mp.rgd") || path.ends_with("_mp_2.rgd")) || path.contains("/campaign/") {
             continue;
         }
         if path.starts_with(&squad_prefix) {
@@ -1144,7 +1144,7 @@ fn resolve_weapon(catalog: &mut Catalog<'_>, faction: &str, stem: &str) -> Optio
     Some(weapon_truth(&rgd.root, stem, &path))
 }
 
-fn weapon_truth(root: &RgdTable, stem: &str, path: &str) -> WeaponTruth {
+pub(crate) fn weapon_truth(root: &RgdTable, stem: &str, path: &str) -> WeaponTruth {
     let bag = root.get("weapon_bag").and_then(RgdValue::as_table);
     let damage = bag.and_then(damage_of).unwrap_or(0.0);
     let penetration = bag

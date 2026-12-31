@@ -52,7 +52,52 @@ Built a read-only `DisciplineProbe` (`match_play/field_discipline.rs`) and fast 
 
 ---
 
-## 3. How to Resume Later
+## 3. Multi-Mode Sweep (2026-12-31, issues #6 and #140)
+
+Every figure is the rubric of `poz2 ai-rubric` (50 is even), level 20, both seats played. New rules sit in `ai_ladder.rs` and can be switched off one by one (`--b default,-early-armour`).
+
+**What helped**
+
+| Rule | What it does | Result |
+|---|---|---|
+| `ground-first`, `on-the-way` | the opening goes for near and paying points, one squad to a point, free points in passing | about +2 one against one; even in teams of four |
+| `lean-tech` | the Oberkommando West goes from the Battlegroup to the Panzer headquarters | 35 to 48 of a hundred for that army |
+| `fresh-books` | earlier mortars and new build-order odds under the retail suppression | Wehrmacht 54 to 62, US Forces 49 to 57 |
+| `early-armour` | an AEC for the British and a T-70 for the Soviets before the next tier, with two squads out | 52.2 +-1.0 one against one; the British won 17 of 48 instead of 2 |
+| `armour-out` | in a team, victory points over fuel once a tank is out | 51.0 +-1.1 and 50.1 +-1.3; one against one it cost a point, so it is off there |
+| `press-home` | 50 tickets ahead, the last victory point is worth more | 50.7 +-0.9, wins 20 seconds sooner |
+| `decision-model` | evolved weights, for teams of one and two | 55.6 +-1.4 one against one, 56.2 +-1.6 two against two |
+
+**What did not**
+
+- The model in teams of three and more: three sets of weights scored 44 to 47 four against four. It stands aside there.
+- A Soviet Tank Depot before the Motor Pool. The match refuses it, so the army had no vehicle at all, and still won more one against one. A test now walks every path through the match's own rules.
+- Seven rifle squads: no better than five, and dull to play against. The model's cap is five.
+- Fighting only at good odds, anti-tank guns before there is armour, a Centaur as the first British vehicle, retreating much later.
+
+**Traps in measuring**
+
+- `--as okw` plays that army against the others. Its score is the strength of the matchup, not of the change: run a control on the same seeds.
+- When the ladder saves for a unit it orders nothing. Whatever acts on "nothing ordered" spends the savings; the model bought riflemen with the money for the anti-tank gun.
+
+**The whole against the AI before it**, on maps and seeds nothing was tuned on:
+
+| | Won-drawn-lost | Won | Rubric | Victory point lead | Minutes, before and after |
+|---|---|---|---|---|---|
+| 1v1 (4 maps) | 201-6-81 | 71% | 62.5 +-1.2 | +154 +-14 | 34.0, 33.6 |
+| 2v2 (3 maps) | 81-1-62 | 57% | 54.8 +-1.4 | +76 +-20 | 34.3, 33.2 |
+| 4v4 (2 maps) | 132-8-100 | 55% | 53.9 +-1.1 | +62 +-14 | 28.5, 28.5 |
+
+**Still open**
+
+- Matches are won more often, not sooner. One against one 63 of a hundred end before the time runs out; the old AI against itself ended 69.
+- Fuel lies idle: twice as much in the bank one against one (154 on average, 77 before). The next gain is in spending it.
+- The British are by far the weakest army one against one, then the US Forces.
+- The four strategies of an army look much alike in the first twelve minutes; the British and the Ostheer now field two different armies there, not three.
+
+---
+
+## 4. How to Resume Later
 
 ```bash
 git checkout -b ai-honing wip/ai-honing

@@ -8,6 +8,7 @@
 use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{*, SimWorld, SquadId};
+use crate::abilities::grenade_aim::SharedUse;
 use crate::squad_kits::{AbilityArchetype, RetailAbilitySpec, RetailSquadKit};
 
 /// Mortar illumination flare: fog lifted around the impact (m) and for how long (s).
@@ -709,6 +710,7 @@ impl SimWorld {
                 .or_default()
                 .ability_cooldowns
                 .insert(main.stem.clone(), spec.recharge_secs.max(SIM_DT));
+            self.m75_share_cooldown(id, SharedUse::Kit(&main.stem), spec.recharge_secs);
             self.queue_kit_barrage(id, main.stem.clone(), main.archetype, pos, None, &spec);
             let _ = shooter;
         }

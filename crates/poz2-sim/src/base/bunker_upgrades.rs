@@ -436,7 +436,7 @@ impl SimWorld {
             .map(|(s, d2)| (s.id, d2))?;
         let dist = d2.sqrt();
         let target = self.squads.get(&tid)?.clone();
-        let rounds = gun.rounds_in_burst(dist, false);
+        let rounds = gun.rounds_this_burst(dist, false, crate::det_roll(self.tick, tid, 0xb125_7400));
         let mut per_round = gun.suppression_per_shot;
         if self.has_bulletin(owner, IntelBulletinId::MgSuppression) {
             per_round *= 1.08;

@@ -3,6 +3,7 @@
 use super::elbow_floor::MAN_FLOOR_M;
 use super::infantry_gait_tests::{gap, go, men, set_down, stand, world};
 use crate::*;
+use poz2_map::portable_math::PortableMath;
 
 /// The two nearest men of `ids`, and how far apart they stand.
 fn nearest(w: &SimWorld, ids: &[SquadId]) -> f32 {
@@ -260,6 +261,52 @@ fn issue93_a_man_held_off_his_place_stands_still() {
             }
         }
         assert!(held, "{off}: nobody was in the way");
+    }
+}
+
+/// A man who has reached his place while his squad's middle still does its last steps, with one
+/// of another squad half in that place: he waits beside him. He used to step into the other
+/// man and out again every tick until the middle had arrived.
+#[test]
+fn a_man_who_got_there_before_his_squad_does_not_sway() {
+    for off in [0.3, 0.36, 0.4] {
+        let mut w = world(Faction::Wehrmacht, Faction::Soviet);
+        let b = stand(&mut w, 0, SquadRole::LineInfantry, (0.0, 0.0), 0.0);
+        let a = stand(&mut w, 0, SquadRole::LineInfantry, (40.0, 0.0), 0.0);
+        cease_fire(&mut w);
+        go(&mut w, b, 8.0, 0.0, Some(0.0));
+        steps(&mut w, 10 * SIM_TICK_HZ);
+        let mark = men(&w, b)[0];
+        // Its men stay where they are, its middle has two metres to go.
+        let sq = w.squads.get_mut(&b).unwrap();
+        assert!(sq.target_pos.is_none(), "it stands");
+        let end = (sq.x, sq.z);
+        sq.x -= 2.0;
+        sq.slot_offsets.iter_mut().for_each(|o| o.0 += 2.0);
+        sq.target_pos = Some(end);
+        sq.march.formed_for = Some(end);
+        sq.march.opened_for = Some(end);
+        let sq = w.squads.get_mut(&a).unwrap();
+        (sq.x, sq.z) = (mark.0 + off - sq.slot_offsets[0].0, mark.1 - sq.slot_offsets[0].1);
+        (sq.suppression, sq.suppression_status) = (1.0, SuppressionStatus::Pinned);
+        let lies = sq.clone();
+        let (mut last, mut arriving, mut turns) = ((0.0f32, 0.0f32), 0, 0);
+        for _ in 0..16 {
+            w.squads.insert(a, lies.clone());
+            let was = men(&w, b)[0];
+            w.step();
+            if w.squads[&b].target_pos.is_none() {
+                break;
+            }
+            arriving += 1;
+            let now = men(&w, b)[0];
+            let step = (now.0 - was.0, now.1 - was.1);
+            let long = |s: (f32, f32)| s.0.phypot(s.1) > 0.03;
+            turns += u32::from(long(step) && long(last) && step.0 * last.0 + step.1 * last.1 < 0.0);
+            last = step;
+        }
+        assert!(arriving >= 5, "{off}: it was there after {arriving} ticks");
+        assert!(turns <= 1, "{off}: he turned back {turns} times in {arriving} ticks");
     }
 }
 

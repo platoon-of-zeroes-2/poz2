@@ -20,9 +20,13 @@ pub const ATTACK_GROUND_VEHICLE_HIT_MAX: f32 = 0.80;
 pub const ATTACK_GROUND_VEHICLE_REACH_M: f32 = 1.2;
 
 /// Whether `sq` may Attack Ground: cannons (tanks, assault guns, tank destroyers, AT guns),
-/// mortars and rocket artillery, flamethrowers, and infantry carrying hand-held AT (PTRS,
+/// mortars, flamethrowers, and infantry carrying hand-held AT (PTRS,
 /// Bazooka, Panzerschreck, PIAT). Small arms, machine guns and snipers may not. A mortar may
 /// whatever its role says: the HM-38 was listed among the machine guns and refused.
+///
+/// A vehicle or a crewed gun also asks its weapon file (`behaviour/attack_ground_type`): the
+/// weapon a rocket launcher, Priest, Sexton or AVRE lays with is a dummy that takes no such
+/// order. They used to fire a made-up shell at the ground, for nothing and without end.
 pub fn squad_can_attack_ground(sq: &Squad) -> bool {
     if sq.models == 0 {
         return false;
@@ -31,6 +35,9 @@ pub fn squad_can_attack_ground(sq: &Squad) -> bool {
         || (sq.role == SquadRole::MachineGun && !sq.weapon.is_mortar)
     {
         return false;
+    }
+    if sq.weapon.attack_ground == Some(false) && (sq.role.is_vehicle() || sq.role.is_team_weapon()) {
+        return squad_fires_flame(sq);
     }
     if sq.role.is_vehicle() {
         // Scout cars and half-tracks carry only machine guns unless they mount a cannon,
@@ -237,15 +244,14 @@ impl SimWorld {
         let explosive = !flame && attack_ground_is_explosive(attacker);
         let shot_dist = dist_sq(attacker.x, attacker.z, x, z).sqrt();
         // Milestone 47: a mortar's ground barrage keeps the full retail shell cycle.
+        let (v, state) = (attacker.vet_mods(), attacker.state_fire());
+        let (cooldown_mult, reload_mult) = (v.cooldown_mult * state.cooldown, v.reload_mult * state.reload);
         let reload = if weapon.is_mortar {
-            let v = attacker.vet_mods();
-            weapon
-                .mortar_shot_cycle_secs(shot_dist, v.cooldown_mult, v.reload_mult)
-                .max(2.5)
+            weapon.mortar_shot_cycle_secs(shot_dist, cooldown_mult, reload_mult).max(2.5)
         } else {
             weapon
-                .effective_shot_cycle_secs(shot_dist, false, 1.0)
-                .max(weapon.effective_reload_secs(shot_dist, 1.0))
+                .effective_shot_cycle_secs(shot_dist, false, cooldown_mult)
+                .max(weapon.effective_reload_secs(shot_dist, reload_mult))
                 .max(0.8)
         };
         let team = attacker.team;
@@ -271,6 +277,24 @@ impl SimWorld {
                 return;
             }
         }
+        // Nobody aims at a point his side cannot see: the shell scatters round it by the gun's
+        // `scatter` with its `fow_*` multipliers, and bursts on what stands in its new way.
+        let blind = explosive && !self.is_point_visible_to_team(team, ordered.0, ordered.1);
+        let (x, z) = if blind {
+            let mut gun = weapon.clone();
+            if slot.is_some() {
+                // The caller has widened the squad's own weapon only.
+                gun.aim_into_fog();
+            }
+            let (side, long) = (self.next_rand_f32(), self.next_rand_f32());
+            let (fx, fz) = gun
+                .scatter_point(attacker.x, attacker.z, ordered.0, ordered.1, side, long)
+                .unwrap_or(ordered);
+            let at = self.hedgerow_burst(attacker, fx, fz).unwrap_or((fx, fz));
+            self.shell_stops_at(attacker, at, crate::behavioral_parity::AimedAt::Open)
+        } else {
+            (x, z)
+        };
         self.shred_cover_on_the_way(
             attacker,
             (x, z),
@@ -494,7 +518,7 @@ impl SimWorld {
             let burst = crate::combat::suppression::SuppressionBurst {
                 weapon: &weapon,
                 per_round: weapon.suppression_per_shot * attacker.vet_mods().suppression_mult,
-                rounds: weapon.rounds_in_burst(shot_dist, false),
+                rounds: weapon.rounds_this_burst(shot_dist, false, crate::det_roll(self.tick, aid, 0xb125_7300)),
                 team,
                 from: (attacker.x, attacker.z),
             };

@@ -52,15 +52,30 @@ impl FriendlyFireBands {
         }
     }
 
-    /// Share at `reach` from a `radius` blast shaped by `profile`.
-    pub fn at(&self, reach: f32, radius: f32, profile: &crate::stats::AoeProfile) -> f32 {
-        let r = radius.max(0.01);
-        if reach <= profile.near_frac * r {
-            self.near
-        } else if reach <= profile.mid_frac * r {
-            self.mid
-        } else {
-            self.far
+    /// `near` beside the burst, falling off as `profile` does: for a weapon whose own bands
+    /// are not at hand.
+    pub fn falling_off(near: f32, profile: &crate::stats::AoeProfile) -> Self {
+        Self {
+            near,
+            mid: near * profile.mid_mult,
+            far: near * profile.far_mult,
+        }
+    }
+
+    /// What the blast `profile` deals its own side: the same distances, with these shares in
+    /// place of `area_effect/damage`.
+    ///
+    /// In place of, not on top of: the tank and AT guns author exactly half of their damage at
+    /// every band, white phosphorus and the scuttling charges exactly their damage. The sim
+    /// multiplied the two, so a rifle grenade that burst beside its own side did a fraction of
+    /// the share its file gives them.
+    pub fn profile(&self, profile: &crate::stats::AoeProfile) -> crate::stats::AoeProfile {
+        let share = |v: f32| if self.near > 0.0 { v / self.near } else { 0.0 };
+        crate::stats::AoeProfile {
+            near_mult: self.near,
+            mid_mult: share(self.mid),
+            far_mult: share(self.far),
+            ..*profile
         }
     }
 }
@@ -69,7 +84,13 @@ impl FriendlyFireBands {
 /// planter's own men too. Retail `engineer_demoliion_mp` authors `damage_friendly` 0.25 at
 /// every band, but JD's playtest rules the charge is the indiscriminate explosive he
 /// remembers from the retail game.
+/// It is the damage everybody takes, whatever the distance, not a share in its place.
 pub const DEMOLITION_FRIENDLY_FIRE: FriendlyFireBands = FriendlyFireBands::flat(1.0);
+
+/// The squad whose satchel is not the Penal Battalion's
+/// ([`GrenadePayload::retail_weapon`]), and its weapon: it hurts its own side less.
+pub(crate) const ASSAULT_SATCHEL: (&str, &str) =
+    ("urban_assault_panzer_grenadier_squad_mp", "urban_assault_satchel_charge_mp");
 
 /// Retail `damage_friendly` of the explosives the sim names, matched on the blast's source
 /// name (`(keys, weapon stem, bands)`; first match wins). `air_strikes_and_vaulting_tests` reads every
@@ -251,7 +272,30 @@ pub fn retail_friendly_fire_for(source_name: &str) -> Option<FriendlyFireBands> 
         .map(|&(_, _, b)| b)
 }
 
+impl From<[f32; 3]> for FriendlyFireBands {
+    fn from([near, mid, far]: [f32; 3]) -> Self {
+        Self { near, mid, far }
+    }
+}
+
 impl SimWorld {
+    /// What a grenade or charge `payload` thrown by `source` deals its own side by its file.
+    /// `None` where a rule by name goes first or no file was read.
+    pub(crate) fn thrown_friendly_fire(
+        &self,
+        payload: GrenadePayload,
+        source: &DamageSource,
+    ) -> Option<FriendlyFireBands> {
+        if banded_friendly_fire_override(&source.name).is_some() {
+            return None;
+        }
+        if source.is_mortar {
+            let gun = self.squads.get(&source.squad_id?)?;
+            return gun.weapon.aoe_friendly.map(Into::into);
+        }
+        Some(self.stats.thrown_weapons.get(payload.retail_weapon()?)?.friendly.into())
+    }
+
     // -----------------------------------------------------------------------------------
     // BUG-103
     // -----------------------------------------------------------------------------------

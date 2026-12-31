@@ -1032,10 +1032,7 @@ impl SimWorld {
             pen: bands(&s.aoe_pen, 1.0),
             chip: s.cycle.deflection_damage_multiplier,
         });
-        self.m70.blast_cover = Some((
-            s.cover.heavy.damage_multiplier,
-            s.cover.garrison.damage_multiplier,
-        ));
+        self.m70.blast_cover = Some(s.cover);
         self.m70.blast_shell = Some(crate::combat::structure_armor::BlastShell {
             damage: s.cycle.damage,
             profile: crate::combat::structure_armor::StructureProfile {

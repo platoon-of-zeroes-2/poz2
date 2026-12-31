@@ -739,8 +739,12 @@ pub(crate) fn ease_slots_collision_aware(
         }
     };
     sq.gait.places = match &drill {
-        Drill::Form => places.iter().map(|p| (p.0 - c.0, p.1 - c.1)).collect(),
-        _ => Vec::new(),
+        // Shaped round a middle that is still on its way, they are no places yet.
+        Drill::Form if sq.target_pos.is_some() => Vec::new(),
+        Drill::Form | Drill::Arrive(_) => {
+            places.iter().map(|p| (p.0 - c.0, p.1 - c.1)).collect()
+        }
+        Drill::March(_) => Vec::new(),
     };
     // One walking stride this tick (m), and what is left of it under fire. (BUG-572: the men
     // of a pinned squad ran on to where they were to stand, six metres ahead of it.)

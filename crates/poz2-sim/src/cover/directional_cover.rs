@@ -1,7 +1,7 @@
 //! Walls and sandbags shelter from one side only, and the formation cover preview.
 //!
 //! No cover but a house, a trench or a fighting position helps at point-blank range
-//! ([`POINT_BLANK_RANGE_M`]) against small arms; most cannons have no such rule
+//! ([`MatchTuning::point_blank_range_m`](crate::match_tuning::MatchTuning)) against small arms; most cannons have no such rule
 //! (`WeaponStats::point_blank`). A set-up anti-tank gun's shield is heavy cover for its crew
 //! against fire from the front ([`behind_gun_shield`]).
 //!
@@ -44,9 +44,6 @@ const AREA_PROBE_RADIUS_M: f32 = 1.6;
 
 /// A squad just outside its cover's band still belongs to a wall this much farther off (m).
 const NEAR_COVER_SLACK_M: f32 = 1.5;
-/// Retail `tuning.rgd` `combat.point_blank_range` (m): from this near, cover is worth nothing
-/// against a weapon whose `weapon_bag.behaviour.point_blank` says so.
-pub const POINT_BLANK_RANGE_M: f32 = 10.0; // data-driven-ok: live_point_blank_range_is_the_tuning_value
 /// Half the front a gun shield covers (rad). Retail marks the gun's cover
 /// `is_cover_directional` and leaves the angle to the engine; +-50 degrees is a sim estimate.
 pub const GUN_SHIELD_HALF_ARC_RAD: f32 = 50.0 * std::f32::consts::PI / 180.0;
@@ -231,7 +228,7 @@ impl SimWorld {
     /// - A shot through a bush or wire fence (`is_shoot_through`) meets its cover wherever the
     ///   squad stands.
     /// - A set-up AT gun's shield is Heavy cover from the front ([`behind_gun_shield`]).
-    /// - None of these helps within [`POINT_BLANK_RANGE_M`] against a weapon with
+    /// - None of these helps within the game's point-blank range against a weapon with
     ///   `point_blank` (`WeaponStats::point_blank`). Negative ground hurts all the same.
     ///
     /// The best soldier decides, as for [`Squad::cover`], but a wall the squad straddles
@@ -259,7 +256,7 @@ impl SimWorld {
         }
         if point_blank
             && dist_sq(defender.x, defender.z, attacker_x, attacker_z)
-                <= POINT_BLANK_RANGE_M * POINT_BLANK_RANGE_M
+                <= self.stats.tuning.point_blank_range_m.powi(2)
             && !self.in_dug_trench(defender)
         {
             return (CoverLevel::Open, defender.negative_cover);
@@ -482,7 +479,7 @@ impl SimWorld {
 
     /// Whether a finished slit trench is under any of `sq`'s men: a hold in the ground, not a
     /// thing to crouch behind, so it shelters at point-blank range too.
-    fn in_dug_trench(&self, sq: &Squad) -> bool {
+    pub(crate) fn in_dug_trench(&self, sq: &Squad) -> bool {
         self.field_defenses.iter().any(|d| {
             d.kind == FieldDefenseKind::SlitTrench
                 && !d.destroyed

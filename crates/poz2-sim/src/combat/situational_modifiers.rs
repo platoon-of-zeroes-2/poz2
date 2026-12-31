@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, CoverLevel, FieldDefenseKind, SIM_DT, SIM_TICK_HZ, SimWorld, Squad, SquadId};
 use crate::garrison::house_doors::Doorway;
+use crate::squads::conditional_passives as passives;
 use crate::stats::VetRankModifiers;
 
 // ---------------------------------------------------------------------------------------
@@ -651,6 +652,12 @@ impl SimWorld {
             m.received_damage = of(TOUGH, stem);
             if stem == FORTIFIED_AT_HOME.0 && self.in_team_base(sq) {
                 m.received_damage *= FORTIFIED_AT_HOME.1;
+            }
+            // To the Last Man: a step for every soldier a veteran Penal Battalion has lost.
+            for _ in 0..passives::last_man_steps(stem, sq.vet_level, sq.models) {
+                m.accuracy *= passives::LAST_MAN_STEP.0;
+                m.cooldown *= passives::LAST_MAN_STEP.1;
+                m.received_accuracy *= passives::LAST_MAN_STEP.2;
             }
             if OSTRUPPEN.contains(&stem) {
                 m.accuracy = OSTRUPPEN_ACCURACY;

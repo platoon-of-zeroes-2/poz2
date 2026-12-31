@@ -7,11 +7,10 @@
 //! the match reads, and `a_sheet_and_a_match_agree_on_every_passive` holds the two together.
 //! Nothing here changes a match or [`crate::stats::ArmyStatsDb`].
 //!
-//! **To the Last Man** is the one passive only the sheet knows. Retail
+//! **To the Last Man** ([`last_man_steps`]). Retail
 //! `abilities/soviet/always_on_ability/to_the_last_man_mp` gives the Penal Battalion of
 //! veterancy 1 one more step for every member missing below six: five nested
 //! `requirement_action`s, at [`LAST_MAN_MEMBERS`] members or fewer, of [`LAST_MAN_STEP`] each.
-//! No match plays it yet ([`ConditionalPassive::fought`]);
 //! `live_the_last_man_is_the_games` holds the numbers to the installed game.
 
 use crate::combat::situational_modifiers as m86;
@@ -28,6 +27,14 @@ pub const LAST_MAN_VET: u8 = 1;
 pub const LAST_MAN_MEMBERS: [u8; 5] = [5, 4, 3, 2, 1];
 /// What every step multiplies: accuracy, cooldown, received accuracy.
 pub const LAST_MAN_STEP: (f32, f32, f32) = (1.04, 0.98, 0.97);
+
+/// How many of its steps a squad `stem` of `vet` with `members` soldiers left has reached.
+pub fn last_man_steps(stem: &str, vet: u8, members: u32) -> i32 {
+    if stem != PENAL_BATTALION || vet < LAST_MAN_VET {
+        return 0;
+    }
+    LAST_MAN_MEMBERS.iter().filter(|most| members <= u32::from(**most)).count() as i32
+}
 
 /// A squad as far as its passives ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +90,6 @@ pub struct ConditionalPassive {
     pub speed_add: f32,
     /// Its soldiers mend.
     pub mends: bool,
-    /// Whether a match plays it.
-    pub fought: bool,
 }
 
 impl ConditionalPassive {
@@ -97,7 +102,7 @@ impl ConditionalPassive {
 fn of(vet: u8, when: PassiveWhen, set: impl FnOnce(&mut VetRankModifiers)) -> ConditionalPassive {
     let mut mods = VetRankModifiers::default();
     set(&mut mods);
-    ConditionalPassive { ability: "", vet, when, mods, speed_add: 0.0, mends: false, fought: true }
+    ConditionalPassive { ability: "", vet, when, mods, speed_add: 0.0, mends: false }
 }
 
 /// Every passive of retail squad `stem` whose main weapon is `weapon`; `has` says which
@@ -109,7 +114,6 @@ pub fn passives_of(stem: &str, weapon: &str, has: impl Fn(&str) -> bool) -> Vec<
         let (accuracy, cooldown, received) = LAST_MAN_STEP;
         out.extend(LAST_MAN_MEMBERS.map(|most| ConditionalPassive {
             ability: LAST_MAN_ABILITY,
-            fought: false,
             ..of(LAST_MAN_VET, When::MembersAtMost(most), |m| {
                 (m.accuracy_mult, m.cooldown_mult, m.received_accuracy_mult) = (accuracy, cooldown, received);
             })

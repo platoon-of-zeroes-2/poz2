@@ -1364,6 +1364,8 @@ fn live_painted_rivers_are_ice_to_the_simulation() {
 
 #[test]
 fn kubelwagen_caps_faster_and_camouflages_by_default() {
+    /// Its rate in the game's files is read live (`squads::capture_rates`).
+    const FASTER: f32 = 1.2;
     let progress_after = |sbps: Option<&str>| {
         let mut w = offline(Faction::Okw, Faction::Okw);
         let (px, pz) = {
@@ -1375,7 +1377,11 @@ fn kubelwagen_caps_faster_and_camouflages_by_default() {
             (p.x, p.z)
         };
         let id = match sbps {
-            Some(s) => spawn_roster(&mut w, 0, s),
+            Some(s) => {
+                let id = spawn_roster(&mut w, 0, s);
+                w.squads.get_mut(&id).unwrap().capture_rates.capture = FASTER;
+                id
+            }
             None => w.spawn_squad(0, SquadRole::LineInfantry).unwrap(),
         };
         put(&mut w, id, px + 4.0, pz + 4.0);
@@ -1392,7 +1398,7 @@ fn kubelwagen_caps_faster_and_camouflages_by_default() {
     assert!(base > 0.1, "infantry cap ({base})");
     let ratio = kubel / base;
     assert!(
-        (ratio - KUBELWAGEN_CAPTURE_RATE).abs() < 0.03,
+        (ratio - FASTER).abs() < 0.03,
         "Kübel/infantry cap ratio {ratio:.3}"
     );
 

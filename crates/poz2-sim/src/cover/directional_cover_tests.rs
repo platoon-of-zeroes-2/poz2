@@ -1,7 +1,7 @@
 //! Cover from the front only, none at point-blank range, and the shield of an AT gun.
 use poz2_map::portable_math::PortableMath;
 use crate::combat::at_guns_and_beacons_tests::finished_defense;
-use crate::cover::directional_cover::{POINT_BLANK_RANGE_M, behind_gun_shield};
+use crate::cover::directional_cover::behind_gun_shield;
 use crate::*;
 
 /// An empty field: a sandbag wall along x at the origin if `wall`, and riflemen 1.2 m south
@@ -94,11 +94,12 @@ fn looking_at_the_flanker_does_not_turn_the_wall() {
 #[test]
 fn close_range_negates_directional_cover() {
     let (w, men) = field(true);
-    for near in [2.0, 4.9, POINT_BLANK_RANGE_M - 1.5] {
+    let point_blank = w.stats.tuning.point_blank_range_m;
+    for near in [2.0, 4.9, point_blank - 1.5] {
         assert_eq!(against(&w, men, 0.0, near), CoverLevel::Open, "{near} m");
     }
     assert_eq!(
-        against(&w, men, 0.0, POINT_BLANK_RANGE_M),
+        against(&w, men, 0.0, point_blank),
         CoverLevel::Heavy
     );
 }
@@ -319,18 +320,6 @@ fn negative_ground_still_hurts_at_point_blank() {
         let shot = w.cover_against_shot(&w.squads[&men], 0.0, 5.0, point_blank);
         assert_eq!(shot, (CoverLevel::Open, true), "{point_blank}");
     }
-}
-
-/// [`POINT_BLANK_RANGE_M`] is what the installed game's tuning file says.
-#[test]
-fn live_point_blank_range_is_the_tuning_value() {
-    let Some(l) = crate::combat::veterancy_and_ballistics_tests::live() else { return };
-    let range = l
-        .rgd("attrib/tuning/tuning.rgd")
-        .root
-        .get_path(&["combat", "point_blank_range"])
-        .and_then(poz2_rgd::RgdValue::as_f32);
-    assert_eq!(range, Some(POINT_BLANK_RANGE_M));
 }
 
 /// Retail `is_shoot_through`: a bush on the way is light cover for men in the open far behind

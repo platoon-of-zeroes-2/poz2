@@ -69,8 +69,15 @@ pub mod structure_armor;
 pub(crate) mod structure_armor_tests;
 pub mod structure_guns;
 pub mod suppression;
+pub mod suppression_profile;
 #[cfg(test)]
 pub(crate) mod suppression_and_grenade_tests;
+#[cfg(test)]
+mod suppression_duel_tests;
+#[cfg(test)]
+mod blast_shape_tests;
+#[cfg(test)]
+mod squad_dps_tests;
 pub mod target_choice;
 pub mod turret_laying;
 pub mod team_weapon_crews;

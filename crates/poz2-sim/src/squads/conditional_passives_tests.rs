@@ -57,7 +57,7 @@ fn a_sheet_and_a_match_agree_on_every_passive() {
                 played.received_accuracy_mult *= w.section_received_accuracy(sq);
 
                 let list = passives_of(stem, &gun, |_| false);
-                let said = sum_of(list.iter().filter(|p| p.fought), &standing);
+                let said = sum_of(&list, &standing);
                 for (what, a, b) in [
                     ("accuracy", said.accuracy_mult, played.accuracy_mult),
                     ("cooldown", said.cooldown_mult, played.cooldown_mult),
@@ -88,7 +88,37 @@ fn the_last_man_grows_with_every_soldier_lost() {
         assert!((m.received_accuracy_mult - LAST_MAN_STEP.2.powi(n)).abs() < 1e-5);
         assert_eq!(m.reload_mult, 1.0, "the game quickens the cooldown, not the reload");
     }
-    assert!(list.iter().all(|p| !p.fought), "a match plays it now: the sheet may say so");
+}
+
+/// In a match every soldier a veteran Penal Battalion loses makes the rest shoot better and
+/// faster and harder to hit, at once; a green one gets nothing.
+#[test]
+fn a_match_plays_the_last_man() {
+    let mut w = world(Faction::Soviet, Faction::Wehrmacht);
+    let bp = w.stats.retail_unit_blueprint(PENAL_BATTALION).cloned().expect("penals");
+    let id = w.spawn_blueprint(0, bp).unwrap();
+    let full = w.squads[&id].models;
+    assert_eq!(full, 6);
+    for vet in [0u8, 1] {
+        for left in (1..=full).rev() {
+            let sq = w.squads.get_mut(&id).unwrap();
+            sq.vet_level = vet;
+            sq.models = left;
+            let hp = sq.hp_per_model;
+            sq.model_hps = vec![hp; left as usize];
+            w.step_m86();
+            let steps = if vet >= LAST_MAN_VET { (full - left) as i32 } else { 0 };
+            let m = w.squads[&id].m86;
+            for (what, got, step) in [
+                ("accuracy", m.accuracy, LAST_MAN_STEP.0),
+                ("cooldown", m.cooldown, LAST_MAN_STEP.1),
+                ("received accuracy", m.received_accuracy, LAST_MAN_STEP.2),
+            ] {
+                assert!((got - step.powi(steps)).abs() < 1e-5, "vet {vet}, {left} left: {what} {got}");
+            }
+            assert_eq!(m.reload, 1.0);
+        }
+    }
 }
 
 #[test]

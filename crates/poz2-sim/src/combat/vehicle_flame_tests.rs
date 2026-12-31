@@ -6,6 +6,7 @@ use poz2_rgd::RgdValue;
 
 use crate::abilities::execution_audit_tests::{army_of, grant, put, range_world, spawn};
 use crate::combat::flamethrowers::{VEHICLE_FLAME_BURNS, jet_splashes, vehicle_flame_burn};
+use crate::combat::weapon_stem::shot_stem;
 use crate::combat::veterancy_and_ballistics_tests::{Live, live};
 use crate::indirect::retail_barrages::RetailBurn;
 use crate::vehicles::universal_carrier::{UC_UPGRADE_SECS, UC_WASP_STEM};
@@ -150,23 +151,36 @@ fn live_every_vehicle_flame_splashes() {
                 (own, (-0.8, 15.0)),
             ] {
                 put(&mut w, i, at.0, at.1, 0.0);
-                w.squads.get_mut(&i).unwrap().slot_offsets = vec![(0.0, 0.0)];
+                let sq = w.squads.get_mut(&i).unwrap();
+                sq.slot_offsets = vec![(0.0, 0.0)];
+                (sq.vet_level, sq.vet_xp) = (0, 0.0);
             }
+            // Nobody gains a rank and its bonuses while the rounds are counted.
+            let tank = w.squads.get_mut(&id).unwrap();
+            (tank.vet_level, tank.vet_xp) = (0, 0.0);
             w.step();
             for (mount, gun) in jets(&w.squads[&id]) {
                 let left = &w.m60.flame_rounds;
                 let landed = open
                     .iter()
-                    .find(|r| r.hardpoint == mount && !left.contains(r));
-                // The first round of a burst comes down in the tick it is fired.
-                let fired = left
-                    .iter()
-                    .any(|r| r.hardpoint == mount && !open.contains(r));
-                match landed {
-                    Some(r) if r.on_target => due += gun.damage,
-                    Some(_) => wide += gun.damage,
-                    None if fired => wide += gun.damage,
-                    None => {}
+                    .filter(|r| r.hardpoint == mount && !left.contains(r));
+                // The first round of a burst comes down in the tick it is fired and is never
+                // seen in the air, and some bursts are that one round.
+                let fired = w.last_shots.iter().enumerate().any(|(i, s)| {
+                    s.shooter_id == Some(id)
+                        && s.weapon_stem == shot_stem(gun)
+                        && mount.is_none_or(|h| s.hardpoint == Some(h))
+                        && !w.last_burst_rounds.iter().any(|r| r.shot_index == i && r.follow_up)
+                });
+                if fired {
+                    wide += gun.damage;
+                }
+                for r in landed {
+                    if r.on_target {
+                        due += gun.damage;
+                    } else {
+                        wide += gun.damage;
+                    }
                 }
             }
             open.clone_from(&w.m60.flame_rounds);

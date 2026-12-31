@@ -411,6 +411,19 @@ pub struct RetailAbilitySpec {
     /// `player:<u>` / `squad:<u>`; a hiding any-of list gives `any:<gate>|<gate>…`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub display_gates: Vec<String>,
+    /// Player upgrades of which one whole set must be owned, where retail lists sets rather
+    /// than single upgrades (`required_any_in_list` over a `required_all_in_list`): the
+    /// Riflemen's anti-tank rifle grenade wants both officers, or one command post's research.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub player_sets: Vec<Vec<String>>,
+    /// `ability_bag.shared_timer`: using one ability of a timer puts every other ability of
+    /// that timer on the same recharge. Empty when the ability recharges alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shared_timer: String,
+    /// `ability_bag.shared_timer_player_wide`: the timer runs for all the player's squads,
+    /// not only the one that used it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared_timer_player_wide: bool,
 }
 
 /// One player-visible retail squad upgrade.
@@ -1310,7 +1323,88 @@ fn ability_spec(
         gates,
         forbidden: reqs.forbidden(),
         display_gates,
+        player_sets: bag.get("requirements").map(player_sets).unwrap_or_default(),
+        shared_timer: bag.get("shared_timer").and_then(Value::as_str).unwrap_or_default().to_string(),
+        shared_timer_player_wide: bag
+            .get("shared_timer_player_wide")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
+}
+
+/// The kind of a requirement block (`required_any_in_list`), empty for anything else.
+fn requirement_kind(value: &Value) -> String {
+    value
+        .get("$REF")
+        .and_then(Value::as_str)
+        .filter(|r| r.starts_with("requirements"))
+        .map(ref_stem)
+        .unwrap_or_default()
+}
+
+/// [`RetailAbilitySpec::player_sets`] of a requirement tree: the first choice in it that has a
+/// set of two or more player upgrades and nothing but player upgrades. A choice between single
+/// upgrades needs no sets, the flat gates say it.
+fn player_sets(value: &Value) -> Vec<Vec<String>> {
+    if requirement_kind(value) == "required_any_in_list"
+        && let Some(sets) = choice_sets(value)
+        && sets.iter().any(|s| s.len() > 1)
+    {
+        return sets;
+    }
+    let below: Vec<&Value> = match value {
+        Value::Object(map) if requirement_kind(value) != "required_not" => map.values().collect(),
+        Value::Array(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    below.into_iter().map(player_sets).find(|s| !s.is_empty()).unwrap_or_default()
+}
+
+/// The sets a requirement block offers; `None` when it asks for anything but player upgrades.
+fn choice_sets(value: &Value) -> Option<Vec<Vec<String>>> {
+    let parts = || -> Vec<&Value> {
+        match value.get("requirements") {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(Value::Object(map)) => map.values().collect(),
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .flat_map(|v| match v {
+            Value::Array(items) => items.iter().collect(),
+            v => vec![v],
+        })
+        .filter(|v| {
+            let kind = requirement_kind(v);
+            !kind.is_empty() && kind != "required_none"
+        })
+        .collect()
+    };
+    match requirement_kind(value).as_str() {
+        "required_player_upgrade" => {
+            let there = value.get("is_present").and_then(Value::as_bool).unwrap_or(true);
+            let name = ref_stem(value.get("upgrade_name").and_then(Value::as_str).unwrap_or(""));
+            (there && !name.is_empty()).then(|| vec![vec![name]])
+        }
+        "required_any_in_list" => {
+            let mut out = Vec::new();
+            for part in parts() {
+                out.extend(choice_sets(part)?);
+            }
+            Some(out)
+        }
+        "required_all_in_list" => {
+            let mut whole = Vec::new();
+            for part in parts() {
+                let mut one = choice_sets(part)?;
+                if one.len() != 1 {
+                    return None;
+                }
+                whole.append(&mut one[0]);
+            }
+            Some(vec![whole])
+        }
+        _ => None,
+    }
 }
 
 /// Gates of a requirement tree that hide the button until met: positive

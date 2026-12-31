@@ -98,7 +98,7 @@ fn who_is_a_field_gun() {
 
 /// What the first round of a Soviet sniper does to a German one of 95 health 30 m away:
 /// whether it hit, and the health left.
-fn duel(l: &Live, seed: u64, command_tank: bool, pinned: bool) -> (bool, f32) {
+fn duel(l: &Live, seed: u64, command_tank: bool, shaken: bool) -> (bool, f32) {
     let mut w = range_world(&l.db, Faction::Wehrmacht, seed);
     let mark = spawn(&mut w, l, 0, "sniper_squad_mp", 0.0, 0.0, 0.0).unwrap();
     if command_tank {
@@ -114,9 +114,12 @@ fn duel(l: &Live, seed: u64, command_tank: bool, pinned: bool) -> (bool, f32) {
     sq.hp_per_model = 95.0;
     sq.model_hps = vec![95.0; sq.models as usize];
     for _ in 0..(20 * SIM_TICK_HZ) {
-        if pinned {
+        if shaken {
+            // Yellow: a pinned man does not fire at all.
+            let tick = w.tick;
             let s = w.squads.get_mut(&shooter).unwrap();
-            s.receive_suppression(1.0, w.tick);
+            (s.suppression, s.suppression_status) = (0.4, SuppressionStatus::Suppressed);
+            s.last_suppression_hit_tick = Some(tick);
         }
         w.step();
         if command_tank && let Some(s) = w.squads.get(&mark) {

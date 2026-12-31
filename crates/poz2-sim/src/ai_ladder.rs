@@ -11,8 +11,8 @@ pub use crate::ai::ai_elite::strategies_for;
 use crate::ai_objectives::Clock;
 use crate::squad_kits::{AbilityArchetype, AbilityTargetMode};
 use crate::{
-    Faction, FieldDefenseKind, PlayerId, PlayerObservation, PointId, PointKind, SIM_TICK_HZ,
-    SimCommand, SimWorld, SquadId, SquadRole, TeamId, dist_sq,
+    Faction, FieldDefenseKind, PlayerId, PlayerObservation, PointId, PointKind,
+    SIM_TICK_HZ, SimCommand, SimWorld, SquadId, SquadRole, TeamId, dist_sq,
 };
 
 pub(crate) const SEC: u64 = SIM_TICK_HZ as u64;
@@ -104,6 +104,13 @@ pub enum Rule {
     ChainBarrage,
     DecisionModel,
     CloseOut,
+    GroundFirst,
+    OnTheWay,
+    LeanTech,
+    FreshBooks,
+    PressHome,
+    ArmourOut,
+    EarlyArmour,
 }
 
 /// What a rule is called, the levels that play it, and what it does. A rule no level plays
@@ -137,7 +144,7 @@ const fn rule(rule: Rule, key: &'static str, from: u8, to: u8, about: &'static s
 }
 
 /// Every rule, in [`Rule`] order.
-pub static RULES: [RuleInfo; 81] = [
+pub static RULES: [RuleInfo; 88] = [
     rule(
         Rule::MetaCommander,
         "meta-commander",
@@ -696,9 +703,9 @@ pub static RULES: [RuleInfo; 81] = [
     rule(
         Rule::DecisionModel,
         "decision-model",
-        OFF,
-        OFF,
-        "a small network leans the army toward sectors and units",
+        10,
+        20,
+        "a small network leans the army toward sectors and units, in teams of one and two",
     ),
     rule(
         Rule::CloseOut,
@@ -709,12 +716,68 @@ pub static RULES: [RuleInfo; 81] = [
         20,
         "a nearly won match is finished with the last victory point, and idle squads guard one",
     ),
+    rule(
+        Rule::GroundFirst,
+        "ground-first",
+        5,
+        20,
+        "in the opening every squad takes ground of its own, the near and paying points first",
+    ),
+    rule(
+        Rule::OnTheWay,
+        "on-the-way",
+        5,
+        20,
+        "a free point beside the way to a far one is taken in passing",
+    ),
+    rule(
+        Rule::LeanTech,
+        "lean-tech",
+        10,
+        20,
+        "the Oberkommando West puts its middle tier off until its armour stands",
+    ),
+    rule(
+        Rule::FreshBooks,
+        "fresh-books",
+        10,
+        20,
+        "build orders and early mortars as they win under the retail suppression",
+    ),
+    rule(
+        Rule::PressHome,
+        "press-home",
+        // 50.7 +-0.9 of the rubric one against one, and the wins come 20 seconds sooner.
+        10,
+        20,
+        "an army ahead on tickets and points goes for the last victory point sooner",
+    ),
+    rule(
+        Rule::ArmourOut,
+        "armour-out",
+        // 51.0 +-1.1 of the rubric two against two and 50.1 +-1.3 four against four. One against
+        // one, where one squad at a flag decides, it cost a point: there it stays off.
+        10,
+        20,
+        "in a team, an army with its armour out fights for the victory points, not for more fuel",
+    ),
+    rule(
+        Rule::EarlyArmour,
+        "early-armour",
+        10,
+        20,
+        "the British and the Soviets have a light vehicle before the next tier, as the others do",
+    ),
 ];
 
 /// A match is nearly won when the enemy has this few tickets left ...
 const CLOSE_OUT_TICKETS: i32 = 150;
 /// ... or this many fewer than the army.
 const CLOSE_OUT_LEAD: i32 = 150;
+/// [`Rule::PressHome`]: this many tickets ahead the last victory point is worth going for, and
+/// worth this many times more.
+const PRESS_LEAD: i32 = 50;
+const PRESS_TAKE: f32 = 1.3;
 
 /// A set of [`Rule`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -989,7 +1052,7 @@ pub struct AiM86 {
     pub commander: Option<u32>,
     pub strategy: Option<&'static str>,
     /// An early unit the bench asks for in place of those of the army.
-    pub wish: Option<crate::ai_meta::Wish>,
+    pub wishes: Vec<crate::ai_meta::Wish>,
     /// Enemy vehicles, where they were seen last.
     pub(crate) tracks: BTreeMap<SquadId, Track>,
     /// Enemies last seen running home, and when.
@@ -1254,6 +1317,10 @@ impl AiM86 {
         if self.has(Rule::CloseOut) && lead > 0 {
             clock.close =
                 obs.enemy_vp <= CLOSE_OUT_TICKETS || obs.own_vp - obs.enemy_vp >= CLOSE_OUT_LEAD;
+        }
+        if self.has(Rule::PressHome) && lead > 0 && obs.own_vp - obs.enemy_vp >= PRESS_LEAD {
+            clock.close = true;
+            clock.take = PRESS_TAKE;
         }
         clock
     }

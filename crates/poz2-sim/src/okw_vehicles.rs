@@ -4,8 +4,6 @@
 
 use crate::*;
 
-/// `kubelwagen_squad_mp` `squad_capture_strategic_point_ext/capture_rate_multiplier`.
-pub const KUBELWAGEN_CAPTURE_RATE: f32 = 1.15;
 /// `tiger_prowl_mp` (Luchs Vet 1 camouflage): `required_in_state in_combat_since 5.5`.
 pub const LUCHS_CAMO_OUT_OF_COMBAT_SECS: f32 = 5.5;
 /// `tiger_prowl_mp` and `kubelwagen_detection_mp` both apply `speed_maximum_modifier 0.5`.
