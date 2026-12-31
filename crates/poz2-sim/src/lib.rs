@@ -4399,6 +4399,73 @@ impl SimWorld {
         })
     }
 
+    /// Snap a multi-squad formation spread destination `desired` so it stays on passable ground
+    /// on the same side of walls, hedgerows, and buildings as the clicked `anchor`.
+    pub fn spread_destination_for(
+        &self,
+        squad_id: SquadId,
+        anchor: (f32, f32),
+        desired: (f32, f32),
+    ) -> (f32, f32) {
+        let dx = desired.0 - anchor.0;
+        let dz = desired.1 - anchor.1;
+        let dist = (dx * dx + dz * dz).sqrt();
+        if dist < 0.05 {
+            return anchor;
+        }
+        let agent = self
+            .squads
+            .get(&squad_id)
+            .map(Squad::nav_agent)
+            .unwrap_or(NavAgent::Infantry);
+        let half_w = (self.playable_width * 0.5 - 1.0).max(1.0);
+        let half_h = (self.playable_height * 0.5 - 1.0).max(1.0);
+
+        let clear_from_anchor = |pt: (f32, f32)| -> bool {
+            if pt.0.abs() > half_w || pt.1.abs() > half_h {
+                return false;
+            }
+            if self.nav.is_blocked_world_for(pt.0, pt.1, agent) {
+                return false;
+            }
+            let sx = pt.0 - anchor.0;
+            let sz = pt.1 - anchor.1;
+            let len = (sx * sx + sz * sz).sqrt();
+            let steps = (len / 0.9).ceil().max(1.0) as usize;
+            let mut prev = anchor;
+            for step in 1..=steps {
+                let t = step as f32 / steps as f32;
+                let cur = (anchor.0 + sx * t, anchor.1 + sz * t);
+                if self.nav.is_blocked_world_for(cur.0, cur.1, agent) {
+                    return false;
+                }
+                if agent.is_infantry() && self.nav.foot_step_crosses(prev, cur) {
+                    return false;
+                }
+                prev = cur;
+            }
+            true
+        };
+
+        if clear_from_anchor(desired) {
+            return desired;
+        }
+        for frac in [0.75_f32, 0.5, 0.25] {
+            let pt = (anchor.0 + dx * frac, anchor.1 + dz * frac);
+            if clear_from_anchor(pt) {
+                return pt;
+            }
+        }
+        let (px, pz) = (-dz / dist, dx / dist);
+        for d in [2.5_f32, -2.5, 4.0, -4.0] {
+            let pt = (anchor.0 + px * d, anchor.1 + pz * d);
+            if clear_from_anchor(pt) {
+                return pt;
+            }
+        }
+        anchor
+    }
+
     pub fn has_building(&self, player_id: PlayerId, kind: BuildingKind) -> bool {
         self.buildings
             .iter()
@@ -13564,6 +13631,8 @@ impl SimWorld {
             bool,
             Option<SquadId>,
             bool,
+            bool,
+            bool,
         )> = self
             .squads
             .values()
@@ -13602,11 +13671,13 @@ impl SimWorld {
                     // Nobody shoves a gun that is down, or on its way down.
                     combat::at_gun_handling::gun_is_planted(s)
                         || combat::team_weapon_pack_up::gun_is_down(s),
+                    s.role.is_vehicle() && s.target_pos.is_none(),
+                    s.role.is_vehicle() && s.cur_speed >= DRIVES_BY_MPS,
                 )
             })
             .collect();
         for i in 0..snap.len() {
-            let (id_a, ax, az, ra, team_a, inf_a, _, settled_a, transit_a, gun_a, idle_a, mends_a, planted_a) =
+            let (id_a, ax, az, ra, team_a, inf_a, _, settled_a, transit_a, gun_a, idle_a, mends_a, planted_a, stands_a, drives_by_a) =
                 snap[i];
             let mut push_x = 0.0f32;
             let mut push_z = 0.0f32;
@@ -13614,7 +13685,7 @@ impl SimWorld {
                 if i == j {
                     continue;
                 }
-                let (id_b, bx, bz, rb, team_b, inf_b, moving_b, _, transit_b, gun_b, idle_b, _, _) =
+                let (id_b, bx, bz, rb, team_b, inf_b, moving_b, _, transit_b, gun_b, idle_b, _, _, stands_b, drives_by_b) =
                     *snap_j;
                 // Milestone 85 (BUG-586): no soldier shoves a vehicle aside, whatever its
                 // weight, and none that drives by shoves a squad: its men make way.
@@ -13671,7 +13742,20 @@ impl SimWorld {
                     if min_d - d <= deadzone {
                         continue;
                     }
-                    let overlap = (min_d - d - deadzone) * 0.16;
+                    // Issue #173: one of its own side that drives by goes round a parked
+                    // vehicle; it does not push it down the street before it. A Panzer IV
+                    // that had arrived was shoved on for 11 m by the one behind it. One that
+                    // finds no way round him slows down or touches him, and then he does make
+                    // room.
+                    let friends = team_a == team_b && d >= HULLS_TOUCH_M;
+                    let give = if friends && stands_a && drives_by_b {
+                        PARKED_GIVES
+                    } else if friends && drives_by_a && stands_b {
+                        2.0 - PARKED_GIVES
+                    } else {
+                        1.0
+                    };
+                    let overlap = (min_d - d - deadzone) * 0.16 * give;
                     push_x += dx * overlap;
                     push_z += dz * overlap;
                 }
@@ -18782,7 +18866,9 @@ impl SimWorld {
                         .get(&id)
                         .is_some_and(combat::at_gun_handling::can_reverse_move);
                     if stopped && let Some(sq) = self.squads.get_mut(&id) {
-                        let there = dist_sq(x, z, dx, dz) <= 1.2 * 1.2;
+                        // Issue #173: a hull that stopped beside the spot turns right round to
+                        // back the last metre, and shows its rear to the front.
+                        let there = dist_sq(x, z, dx, dz) <= BESIDE_GOAL_M * BESIDE_GOAL_M;
                         if there || !backs_up || sq.gait.no_nearer(self.tick) {
                             sq.order = OrderKind::None;
                         } else {
@@ -21206,6 +21292,7 @@ fn step_squad_travel(
 ) -> Option<(f32, f32)> {
     if sq.role.is_vehicle() {
         vehicles::vehicle_drive::skip_own_cell(sq, nav);
+        vehicles::vehicle_drive::sees_past_corner(sq, nav, discs);
         if vehicles::vehicle_drive::stands_on_its_way(sq, nav, NEAR_GOAL_M, PIVOT_EXIT, ROLLS_MPS) {
             arrive_squad(sq);
             return None;
@@ -21473,6 +21560,12 @@ const PIVOT_ENTER: f32 = 0.96;
 const PIVOT_EXIT: f32 = 0.49;
 /// So near (m) to its goal a tank turns slower, and one that stands turns before it sets out.
 const SHORT_WAY_M: f32 = 3.5;
+/// The share of a push a parked vehicle takes from one of its own side that drives by.
+const PARKED_GIVES: f32 = 0.2;
+/// ... which one does that is at least so fast (m/s).
+const DRIVES_BY_MPS: f32 = 2.5;
+/// ... and has its middle at least so far (m) from his.
+const HULLS_TOUCH_M: f32 = 3.0;
 /// A vehicle turns for the next leg of its way this far (m) before a corner.
 const TURNS_EARLY_M: f32 = 2.5;
 
@@ -21561,11 +21654,15 @@ fn step_vehicle_travel(
         left: dist,
         speed: sq.cur_speed,
     };
+    let shut = |p: (f32, f32)| ground.shut((sq.x, sq.z), p);
+    let meets = if three_point { None } else { driver.meets(vehicles, shut) };
     let swerve = if three_point {
         0.0
     } else {
-        driver.swerve(vehicles, |p| ground.shut((sq.x, sq.z), p))
+        meets.map_or_else(|| driver.swerve(vehicles, shut), |m| m.turn)
     };
+    let pace = driver.pace(vehicles);
+    sq.nav_progress.queues = pace < 0.5 * target_speed;
     let desired_yaw = lead(wrap_angle(travel_yaw + swerve));
     let yaw_delta = wrap_angle(desired_yaw - sq.facing_yaw);
     // Neutral steer past 55°, and keep steering until inside 28°, so the latch does not flicker.
@@ -21673,7 +21770,7 @@ fn step_vehicle_travel(
         sq.cur_speed = 0.0;
     }
 
-    let mut speed_cap = target_speed.min(driver.pace(vehicles));
+    let mut speed_cap = target_speed.min(pace);
     if auto_reverse {
         speed_cap *= 0.78;
     }
@@ -21698,6 +21795,12 @@ fn step_vehicle_travel(
         };
         if sq.waypoints.get(1).is_some_and(turns_there) {
             speed_cap = speed_cap.min(brakes_in(dist, decel));
+        }
+        // Issue #173: a last leg shorter than it needs to stop in begins to count before the
+        // corner. A Tiger that backed round one two metres from its goal rolled past it.
+        if let &[corner, goal] = sq.waypoints.as_slice() {
+            let last = (goal.0 - corner.0).phypot(goal.1 - corner.1);
+            speed_cap = speed_cap.min(brakes_in(dist + last, decel));
         }
     }
     let drive_yaw = if backs {
@@ -21754,7 +21857,9 @@ fn step_vehicle_travel(
         let strength = (1.0 - d / 7.5).clamp(0.0, 1.0);
         yield_s = yield_s.max(strength);
         // Milestone 49: a slide in metres a second, not 0.7 m a tick (5.6 m/s).
-        let slide = strength * vehicles::vehicle_crushing::VEHICLE_YIELD_SLIDE_MPS * SIM_DT;
+        // One of its own side it has agreed to pass on the left it does not slide to the right of.
+        let side = meets.filter(|m| m.with == other.id).map_or(1.0, |m| m.side);
+        let slide = side * strength * vehicles::vehicle_crushing::VEHICLE_YIELD_SLIDE_MPS * SIM_DT;
         yield_x += drive_fz * slide;
         yield_z += -drive_fx * slide;
         if d < 3.2 {

@@ -1,11 +1,15 @@
-//! A little more light on the shaded walls of buildings.
+//! A little more light on the shaded walls of buildings, and on uniforms.
 //!
-//! The light of v0.94 has deep shade, which suits ground, armour and men. A tall dark wall
+//! The light of v0.94 has deep shade, which suits ground and armour. A tall dark wall
 //! turned from the sun has nothing else to show itself by: the timbers and canvas of a US base
 //! on a snow map were one dark shape. The walls alone therefore give back a small share of
 //! their own colour whatever light falls on them. In the sun it is lost in what is there
 //! already; in the shade it is what the boards and windows are read by. It is colour times a
 //! constant, so black stays black and no wall turns milky.
+//!
+//! A soldier is a few dozen pixels of dark cloth seen from above, mostly with the sun behind
+//! him: field grey and olive alike were black figures on snow and wet cobbles (v0.98). The men
+//! get the same light, more of it.
 //!
 //! Neither the ground banked up against a building ([`crate::seated`]) nor anything that is no
 //! structure takes any of it.
@@ -22,6 +26,12 @@ use crate::{MapAtmosphere, RetailAtmosphere};
 const SNOW_FILL: f32 = 0.018;
 /// The same on a map without snow, whose ground throws more light on the walls.
 const SUMMER_FILL: f32 = 0.007;
+/// What a uniform gives back of its colour on a snow map, in the same units.
+// data-driven-ok: calibrated against our own tone curve, no retail field
+const SNOW_FILL_ON_MEN: f32 = 0.14;
+/// The same on a map without snow.
+// data-driven-ok: calibrated against our own tone curve, no retail field
+const SUMMER_FILL_ON_MEN: f32 = 0.05;
 
 pub(crate) struct FacadeFillPlugin;
 
@@ -36,6 +46,11 @@ fn facade_fill(atmo: &RetailAtmosphere) -> f32 {
     if atmo.is_winter() { SNOW_FILL } else { SUMMER_FILL }
 }
 
+/// The fill of the men on it.
+fn uniform_fill(atmo: &RetailAtmosphere) -> f32 {
+    if atmo.is_winter() { SNOW_FILL_ON_MEN } else { SUMMER_FILL_ON_MEN }
+}
+
 /// Give `material` the `fill`; whether that changed it. What glows by itself keeps its glow.
 fn fill(material: &StandardMaterial, fill: f32) -> Option<StandardMaterial> {
     let own_glow = material.emissive != LinearRgba::BLACK && material.emissive_texture != material.base_color_texture;
@@ -47,7 +62,7 @@ fn fill(material: &StandardMaterial, fill: f32) -> Option<StandardMaterial> {
     Some(StandardMaterial { emissive: want, emissive_texture: material.base_color_texture.clone(), ..material.clone() })
 }
 
-/// Fill the structures of the bases and the walls of the map's houses for the map that is
+/// Fill the structures of the bases, the men and the walls of the map's houses for the map that is
 /// loaded, and houses that are loaded later.
 fn fill_facades(
     atmo: Option<Res<MapAtmosphere>>,
@@ -63,7 +78,9 @@ fn fill_facades(
     {
         let whole = lib.looks.keys().filter_map(|kind| lib.parts.get(kind)).flatten();
         let others = lib.looks.values().flat_map(|l| l.parts.iter().map(|(part, _): &(Part, u32)| part));
-        for (_, handle) in whole.chain(others) {
+        let men = lib.parts.iter().filter(|(kind, _)| kind.is_infantry() || crate::gunners::is_crew(**kind));
+        let men = men.flat_map(|(_, parts)| parts).map(|(_, handle)| (handle, uniform_fill(&atmo.0)));
+        for (handle, share) in whole.chain(others).map(|(_, handle)| (handle, share)).chain(men) {
             if let Some(lit) = materials.get(handle).and_then(|m| fill(m, share)) {
                 crate::engine_helpers::put(&mut materials, handle, lit);
             }
@@ -94,7 +111,7 @@ mod tests {
 
     /// A US barracks, a tank and a rifleman, painted alike.
     #[test]
-    fn only_structures_are_lifted_and_most_on_snow_maps() {
+    fn structures_and_men_are_lifted_and_most_on_snow_maps() {
         let mut world = World::new();
         let mut materials = Assets::<StandardMaterial>::default();
         let picture: Handle<Image> = crate::handle_from_u128(7);
@@ -121,11 +138,13 @@ mod tests {
             m.emissive.green
         };
         assert!((glow(&world, &building) - SNOW_FILL).abs() < 1e-6 && (glow(&world, &ruin) - SNOW_FILL).abs() < 1e-6);
-        assert_eq!((glow(&world, &tank), glow(&world, &man)), (0.0, 0.0), "armour and men stay as they are");
+        assert_eq!(glow(&world, &tank), 0.0, "armour stays as it is");
+        assert!((glow(&world, &man) - SNOW_FILL_ON_MEN).abs() < 1e-6);
         // The next map has no snow.
         world.insert_resource(MapAtmosphere(RetailAtmosphere::LANGRES));
         lift.run(&mut world);
         assert!((glow(&world, &building) - SUMMER_FILL).abs() < 1e-6);
+        assert!((glow(&world, &man) - SUMMER_FILL_ON_MEN).abs() < 1e-6);
     }
 
     #[test]
@@ -135,7 +154,9 @@ mod tests {
             * crate::sky_ibl::FLAT_AMBIENT_SHARE_WITH_IBL
             * bevy::camera::Exposure::default().exposure();
         assert!(SNOW_FILL < ambient * 0.4 && SNOW_FILL > ambient * 0.15, "{SNOW_FILL} beside {ambient}");
-        const { assert!(SUMMER_FILL < SNOW_FILL) };
+        const { assert!(SUMMER_FILL < SNOW_FILL && SUMMER_FILL_ON_MEN < SNOW_FILL_ON_MEN) };
+        // On men it is no more than the whole light of the shade: the sun still shapes them.
+        assert!(SNOW_FILL_ON_MEN < ambient * 2.0, "{SNOW_FILL_ON_MEN} beside {ambient}");
         let lamp = StandardMaterial { emissive: LinearRgba::rgb(3.0, 2.0, 1.0), base_color_texture: Some(Handle::default()), ..default() };
         assert!(fill(&lamp, SNOW_FILL).is_none(), "a lamp keeps its own light");
         assert!(fill(&StandardMaterial::default(), SNOW_FILL).is_none(), "nothing without a picture");

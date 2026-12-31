@@ -887,7 +887,7 @@ fn bug311_a_car_turns_three_point_once_in_a_place_and_then_on_the_spot() {
     let mut backed = |again: bool| {
         put(&mut w, id, 0.0, -40.0);
         let sq = w.squads.get_mut(&id).unwrap();
-        sq.waypoints = vec![(3.0, -44.0), (12.0, -38.0)];
+        sq.waypoints = vec![(3.0, -44.0)];
         sq.target_pos = Some((3.0, -44.0));
         sq.hull_pivoting = false;
         sq.nav_progress = NavProgress {

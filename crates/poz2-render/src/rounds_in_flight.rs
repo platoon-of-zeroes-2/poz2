@@ -840,17 +840,17 @@ impl ShellClass {
     /// Colour, and how many times brighter than it the round burns.
     fn colour(self) -> (Color, f32) {
         match self {
-            Self::Autocannon => (Color::srgb(1.0, 0.36, 0.16), 3.4),
-            Self::LightGun => (Color::srgb(1.0, 0.76, 0.32), 3.6),
-            Self::TankGun => (Color::srgb(1.0, 0.92, 0.68), 4.4),
-            Self::Howitzer => (Color::srgb(1.0, 0.55, 0.22), 3.0),
-            Self::HeavyShot => (Color::srgb(1.0, 0.84, 0.5), 4.4),
+            Self::Autocannon => (Color::srgb(1.0, 0.52, 0.22), 3.0),
+            Self::LightGun => (Color::srgb(1.0, 0.74, 0.38), 3.1),
+            Self::TankGun => (Color::srgb(1.0, 0.86, 0.58), 3.6),
+            Self::Howitzer => (Color::srgb(1.0, 0.58, 0.26), 2.8),
+            Self::HeavyShot => (Color::srgb(1.0, 0.80, 0.48), 3.8),
         }
     }
 }
 
 /// An AT gun's round: fiery steel-orange, and how bright it burns.
-const AT_SLUG_COLOUR: (Color, f32) = (Color::srgb(1.0, 0.7, 0.34), 4.0);
+const AT_SLUG_COLOUR: (Color, f32) = (Color::srgb(1.0, 0.70, 0.36), 3.3);
 
 /// A shell in flight, one unit from nose to tail like the box it replaces and its wake
 /// behind it: a white-hot dart, a body in the colour of its bore and a glow that tapers away.

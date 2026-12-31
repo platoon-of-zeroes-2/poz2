@@ -401,6 +401,27 @@ pub const ASTAR_NODE_BUDGET: usize = 22_000;
 /// from its best-progress cell toward a reachable goal.
 pub const ASTAR_CONTINUATION_ROUNDS: usize = 6;
 
+/// What a cell with a corner diagonally beside it costs a hull more: less than one beside a wall,
+/// so that a lane that is just wide enough is still a way.
+const CORNER_COST: u32 = 8;
+/// How often [`NavGrid::taut`] goes over a route.
+const TAUT_ROUNDS: usize = 3;
+/// It cuts a corner this share of the shorter leg before it, the most there is room for ...
+const CORNER_CUTS: [f32; 5] = [1.0, 0.7, 0.45, 0.25, 0.12];
+/// ... and leaves one it could cut by less than this (m).
+const LEAST_CUT_M: f32 = 1.0;
+
+#[cfg(test)]
+thread_local! {
+    static SEARCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A* searches this thread has run ([`crate::movement::path_bench`]).
+#[cfg(test)]
+pub(crate) fn searches() -> u32 {
+    SEARCHES.with(std::cell::Cell::get)
+}
+
 /// Outcome of one budgeted A* search ([`NavGrid::astar_cells`]).
 enum AstarRun {
     /// Cells from the start to the goal.
@@ -2980,9 +3001,16 @@ impl NavGrid {
         best.map(|b| b.1)
     }
 
-    fn near_blocked(&self, cx: usize, cz: usize, agent: NavAgent) -> bool {
-        const N4: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-        for (dx, dz) in N4 {
+    /// Something that stops `agent` stands in one of the cells round this one that `beside`
+    /// names: 0 to 4 those at its sides, 4 to 8 those at its corners.
+    fn near_blocked(
+        &self,
+        cx: usize,
+        cz: usize,
+        agent: NavAgent,
+        beside: std::ops::Range<usize>,
+    ) -> bool {
+        for &(dx, dz, _) in &NAV_DIRS[beside] {
             let nx = cx as isize + dx;
             let nz = cz as isize + dz;
             if nx < 0 || nz < 0 || nx as usize >= self.width || nz as usize >= self.height {
@@ -3399,13 +3427,12 @@ impl NavGrid {
             return vec![(gx, gz)];
         }
 
-        // Straight shot only when the line stays off walls and, for wheeled vehicles, off fences.
-        let avoid_light = matches!(agent, NavAgent::Wheeled);
+        // Straight shot only when the line stays off walls.
         let (start, end) = (
             self.cell_to_world(sx_c, sz_c),
             self.cell_to_world(gx_c, gz_c),
         );
-        if self.line_clear(sx_c, sz_c, gx_c, gz_c, avoid_light, true, agent)
+        if self.line_clear(sx_c, sz_c, gx_c, gz_c, true, agent)
             && self.leg_clear_for(start, end, agent)
         {
             return self.last_leg(start, end, (gx, gz), agent);
@@ -3413,7 +3440,7 @@ impl NavGrid {
 
         let goal_idx = gz_c * self.width + gx_c;
         match self.astar_cells((sx_c, sz_c), (gx_c, gz_c), agent, budget) {
-            AstarRun::Found(raw_cells) => self.smooth_path(&raw_cells, gx, gz, avoid_light, agent),
+            AstarRun::Found(raw_cells) => self.smooth_path(&raw_cells, gx, gz, agent),
             // Milestone 85 (BUG-497): nor does a squad on a few cells of ground the grid finds
             // no step out of (a lane between two rows of wire on Red Ball Express, 1.3 m wide
             // and half a cell off) end its walk there: it goes on along the lane.
@@ -3474,7 +3501,6 @@ impl NavGrid {
             }
             return self.path_to_nearest_reachable(sx, sz, goal.0, goal.1, goal_idx, agent);
         }
-        let avoid_light = matches!(agent, NavAgent::Wheeled);
         let h = |c: (usize, usize)| octile(c.0, c.1, goal_cell.0, goal_cell.1);
         let mut cells = partial;
         for _ in 0..ASTAR_CONTINUATION_ROUNDS {
@@ -3482,7 +3508,7 @@ impl NavGrid {
             match self.astar_cells(from, goal_cell, agent, budget) {
                 AstarRun::Found(rest) => {
                     cells.extend(rest.into_iter().skip(1));
-                    return self.smooth_path(&cells, goal.0, goal.1, avoid_light, agent);
+                    return self.smooth_path(&cells, goal.0, goal.1, agent);
                 }
                 AstarRun::Exhausted(rest) => {
                     let Some(&best) = rest.last() else { break };
@@ -3501,7 +3527,7 @@ impl NavGrid {
             return vec![self.cell_to_world(best.0, best.1)];
         }
         let (bx, bz) = self.cell_to_world(best.0, best.1);
-        self.smooth_path(&cells, bx, bz, avoid_light, agent)
+        self.smooth_path(&cells, bx, bz, agent)
     }
 
     /// One budgeted A* search over cells: the route when it reaches `goal`, the route to the
@@ -3514,6 +3540,8 @@ impl NavGrid {
         agent: NavAgent,
         budget: usize,
     ) -> AstarRun {
+        #[cfg(test)]
+        SEARCHES.with(|n| n.set(n.get() + 1));
         let (sx_c, sz_c) = start;
         let (gx_c, gz_c) = goal;
         let n = self.width * self.height;
@@ -3590,8 +3618,13 @@ impl NavGrid {
                 }
                 // One-cell margin beside buildings and cliffs. Still usable, just expensive,
                 // so paths swing wide of corners when the open ground is there.
-                if cell == CELL_OPEN && self.near_blocked(nux, nuz, agent) {
+                if cell == CELL_OPEN && self.near_blocked(nux, nuz, agent, 0..4) {
                     step_cost += 18;
+                } else if cell == CELL_OPEN
+                    && !agent.is_infantry()
+                    && self.near_blocked(nux, nuz, agent, 4..8)
+                {
+                    step_cost += CORNER_COST;
                 }
                 if self.veh_barred(nidx, agent) {
                     step_cost += VEHICLE_BAR_COST;
@@ -3654,26 +3687,107 @@ impl NavGrid {
         }
     }
 
-    /// String-pull the raw A* cells. Clearance is preferred so the pulled line does not
-    /// clip back into the one-cell margin beside a wall. A corridor that is tight the
-    /// whole way falls back to a blocked-only pull.
+    /// String-pull the raw A* cells, clear of the one-cell margin beside a wall wherever the
+    /// route itself is, and pull the line taut round the corners that are left.
     fn smooth_path(
         &self,
         raw_cells: &[(usize, usize)],
         gx: f32,
         gz: f32,
-        avoid_light: bool,
         agent: NavAgent,
     ) -> Vec<(f32, f32)> {
-        let pulled = self.pull(raw_cells, gx, gz, avoid_light, true, agent);
-        if pulled.len() + 1 < raw_cells.len() || self.pull_is_loose(&pulled, avoid_light) {
-            return pulled;
+        let pulled = self.pull(raw_cells, gx, gz, agent);
+        match raw_cells.first() {
+            // Men turn on their heels: they gain nothing by it, and every point more on their
+            // way is one more at which those behind turn back for their places.
+            Some(&(cx, cz)) if !agent.is_infantry() => {
+                self.taut(self.cell_to_world(cx, cz), pulled, agent)
+            }
+            _ => pulled,
         }
-        self.pull(raw_cells, gx, gz, avoid_light, false, agent)
     }
 
-    fn pull_is_loose(&self, _path: &[(f32, f32)], _avoid_light: bool) -> bool {
-        true
+    /// The straight leg `a → b` leads over ground where `agent` has room on every side: over no
+    /// cell beside something it cannot pass, none in the clearance of a structure, and, on
+    /// foot, over no wall whatever.
+    pub(crate) fn roomy_leg(&self, a: (f32, f32), b: (f32, f32), agent: NavAgent) -> bool {
+        self.cells_clear_under(a, b, |idx| self.is_cramped(idx, agent))
+            && !(agent.is_infantry() && self.foot_wall_crossed(a, b, false))
+    }
+
+    /// Cell `idx` is closed to `agent`, or so near to something that it is only driven or
+    /// walked over where there is no other way.
+    fn is_cramped(&self, idx: usize, agent: NavAgent) -> bool {
+        self.blocked_idx(idx, agent)
+            || self.veh_tight(idx, agent)
+            || self.foot_tight(idx, agent)
+            || self.shut_steps(idx, agent) != 0
+            || self.no_elbow_room(idx, agent)
+    }
+
+    /// A straight line keeps off the cells beside whatever stops `agent`. A hull is wider than
+    /// a cell: the corner of a wall diagonally before it is as much in its way as the wall
+    /// beside it.
+    fn no_elbow_room(&self, idx: usize, agent: NavAgent) -> bool {
+        let beside = if agent.is_infantry() { 4 } else { 8 };
+        self.near_blocked(idx % self.width, idx / self.width, agent, 0..beside)
+    }
+
+    /// Issue #173: cuts the corners of route `path` from `from` as far as there is room beside
+    /// them. A pulled route turns on the middles of cells, up to a cell and a half wide of the
+    /// corner it goes round, and a hull stops and swings round on the spot at a bend of more
+    /// than 55 degrees; two gentle ones it drives round.
+    fn taut(
+        &self,
+        from: (f32, f32),
+        path: Vec<(f32, f32)>,
+        agent: NavAgent,
+    ) -> Vec<(f32, f32)> {
+        let mut line = path;
+        line.insert(0, from);
+        for _ in 0..TAUT_ROUNDS {
+            let mut cut = vec![line[0]];
+            let mut any = false;
+            for i in 1..line.len() - 1 {
+                let (a, b, c) = (cut[cut.len() - 1], line[i], line[i + 1]);
+                let (to_a, to_c) = ((a.0 - b.0, a.1 - b.1), (c.0 - b.0, c.1 - b.1));
+                let (la, lc) = (to_a.0.phypot(to_a.1), to_c.0.phypot(to_c.1));
+                if la < 0.05 || lc < 0.05 {
+                    any = true;
+                    continue;
+                }
+                if self.roomy_leg(a, c, agent) {
+                    any = true;
+                    continue;
+                }
+                let least = la.min(lc);
+                let chord = CORNER_CUTS.iter().map(|share| share * least).find_map(|far| {
+                    let p = (b.0 + to_a.0 / la * far, b.1 + to_a.1 / la * far);
+                    let q = (b.0 + to_c.0 / lc * far, b.1 + to_c.1 / lc * far);
+                    let bends = (p.0 - q.0).phypot(p.1 - q.1) < 1.98 * far;
+                    (far >= LEAST_CUT_M && bends && self.roomy_leg(p, q, agent)).then_some((p, q))
+                });
+                match chord {
+                    Some((p, q)) => {
+                        any = true;
+                        if (p.0 - a.0).phypot(p.1 - a.1) > 0.5 {
+                            cut.push(p);
+                        }
+                        if (q.0 - c.0).phypot(q.1 - c.1) > 0.5 {
+                            cut.push(q);
+                        }
+                    }
+                    None => cut.push(b),
+                }
+            }
+            cut.push(line[line.len() - 1]);
+            line = cut;
+            if !any {
+                break;
+            }
+        }
+        line.remove(0);
+        line
     }
 
     /// Milestone 71 (BUG-306): the end of a route whose last leg was proved clear from
@@ -3701,32 +3815,38 @@ impl NavGrid {
         raw_cells: &[(usize, usize)],
         gx: f32,
         gz: f32,
-        avoid_light: bool,
-        clearance: bool,
         agent: NavAgent,
     ) -> Vec<(f32, f32)> {
         let mut smoothed = Vec::new();
         let mut anchor = 0usize;
+        let clear = |a: usize, b: usize, clearance: bool| {
+            let (p, q) = (raw_cells[a], raw_cells[b]);
+            // `line_clear` walks whole cells from row to row and skips a corner the true line
+            // clips, which the mover then refuses (BUG-306).
+            self.line_clear(p.0, p.1, q.0, q.1, clearance, agent)
+                && self.leg_clear_for(
+                    self.cell_to_world(p.0, p.1),
+                    self.cell_to_world(q.0, q.1),
+                    agent,
+                )
+        };
+        let cramped = |k: usize| self.is_cramped(raw_cells[k].1 * self.width + raw_cells[k].0, agent);
         while anchor + 1 < raw_cells.len() {
-            let mut farthest = anchor + 1;
             let from = self.cell_to_world(raw_cells[anchor].0, raw_cells[anchor].1);
-            for test in (anchor + 2)..raw_cells.len() {
-                if self.line_clear(
-                    raw_cells[anchor].0,
-                    raw_cells[anchor].1,
-                    raw_cells[test].0,
-                    raw_cells[test].1,
-                    avoid_light,
-                    clearance,
-                    agent,
-                ) && self.leg_clear_for(
-                    from,
-                    self.cell_to_world(raw_cells[test].0, raw_cells[test].1),
-                    agent,
-                ) {
-                    // `line_clear` walks whole cells from row to row and skips a corner the
-                    // true line clips, which the mover then refuses (BUG-306).
-                    farthest = test;
+            let mut farthest = (anchor + 2..raw_cells.len())
+                .rev()
+                .find(|&test| clear(anchor, test, true))
+                .unwrap_or(anchor + 1);
+            if farthest == anchor + 1 {
+                // Issue #173: a lane that is narrow all the way has no clearance to keep. Its
+                // line was never pulled, and a car weaved down it from cell to cell.
+                for test in anchor + 2..raw_cells.len() {
+                    if !cramped(test - 1) {
+                        break;
+                    }
+                    if clear(anchor, test, false) {
+                        farthest = test;
+                    }
                 }
             }
             if farthest + 1 == raw_cells.len() {
@@ -3750,7 +3870,6 @@ impl NavGrid {
         z0: usize,
         x1: usize,
         z1: usize,
-        avoid_light: bool,
         clearance: bool,
         agent: NavAgent,
     ) -> bool {
@@ -3777,14 +3896,16 @@ impl NavGrid {
         loop {
             let at_end = (cx == x0 as isize && cz == z0 as isize) || (cx == ex && cz == ez);
             let idx = cz as usize * self.width + cx as usize;
-            let c = self.cells[idx];
-            if self.blocked_idx(idx, agent) || (avoid_light && c == CELL_LIGHT) {
+            if self.blocked_idx(idx, agent) {
                 return false;
             }
-            if clearance && !at_end && self.near_blocked(cx as usize, cz as usize, agent) {
+            if clearance && !at_end && self.no_elbow_room(idx, agent) {
                 return false;
             }
-            if !at_end && (self.veh_tight(idx, agent) || self.foot_tight(idx, agent)) {
+            if clearance && !at_end && (self.veh_tight(idx, agent) || self.foot_tight(idx, agent)) {
+                return false;
+            }
+            if !at_end && self.veh_barred(idx, agent) {
                 return false;
             }
             if cx == ex && cz == ez {
@@ -3805,9 +3926,6 @@ impl NavGrid {
                 let a = cz as usize * self.width + (cx + sx) as usize;
                 let b = (cz + sz) as usize * self.width + cx as usize;
                 if self.blocked_idx(a, agent) || self.blocked_idx(b, agent) {
-                    return false;
-                }
-                if avoid_light && (self.cells[a] == CELL_LIGHT || self.cells[b] == CELL_LIGHT) {
                     return false;
                 }
             }

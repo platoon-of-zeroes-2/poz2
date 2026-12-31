@@ -39,6 +39,26 @@ const FOLLOW_FROM_M: f32 = 11.0;
 /// It never waits altogether (m/s): the one in front may be stuck.
 const CREEP_MPS: f32 = 0.8;
 
+/// Two that come towards each other look so many seconds of their closing speed ahead.
+const MEET_SECS: f32 = 2.2;
+/// They keep to the right, unless each has the other this far (m) to its right already.
+const KEEPS_LEFT_M: f32 = 1.5;
+/// Two hulls get past each other side by side at this distance (m), where there is no more room.
+const SQUEEZE_BY_M: f32 = 4.2;
+
+/// Half as wide (m) as a hull is.
+const HALF_HULL_M: f32 = 1.6;
+
+/// How a driver passes one of its own side who comes towards it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Meeting {
+    pub(crate) with: SquadId,
+    /// It passes to the right of him (1) or to the left (-1).
+    pub(crate) side: f32,
+    /// How far (rad) it turns off its way for that.
+    pub(crate) turn: f32,
+}
+
 /// The vehicle that looks out: who it is, where, which way its next waypoint lies (rad), how
 /// far (m), and its speed.
 pub(crate) struct Driver {
@@ -65,6 +85,55 @@ impl Driver {
                 let (dx, dz) = (o.x - self.at.0, o.z - self.at.1);
                 (o, dx * sin + dz * cos, dx * cos - dz * sin)
             })
+    }
+
+    /// Issue #173: the friend it meets head-on, and how the two pass. Each goes half the way
+    /// aside, and both work out the same side from the same numbers: they used to notice each
+    /// other at 7.5 m, too late to steer, and drove through one another.
+    pub(crate) fn meets(
+        &self,
+        others: &[VehNear],
+        shut: impl Fn((f32, f32)) -> bool,
+    ) -> Option<Meeting> {
+        let own = others.iter().find(|o| o.id == self.id)?;
+        let (o, ahead, right, along) = others
+            .iter()
+            .filter(|o| o.id != self.id && o.team == self.team && !o.parked)
+            .filter(|o| own.fx * o.fx + own.fz * o.fz < -0.5)
+            .filter_map(|o| {
+                // The line the two meet on: seen from him it is the same, turned round.
+                let (x, z) = (own.fx - o.fx, own.fz - o.fz);
+                let len = x.phypot(z).max(1e-3);
+                let along = (x / len, z / len);
+                let (dx, dz) = (o.x - own.x, o.z - own.z);
+                let ahead = dx * along.0 + dz * along.1;
+                let right = dx * along.1 - dz * along.0;
+                let look = LOOK_AHEAD_M + MEET_SECS * (own.speed + o.speed);
+                (ahead > 1.0 && ahead <= look && right.abs() < LANE_M)
+                    .then_some((o, ahead, right, along))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.id.cmp(&b.0.id)))?;
+        let first = if right > KEEPS_LEFT_M { -1.0 } else { 1.0 };
+        // Half way between them, each so far to its own side.
+        let mid = ((own.x + o.x) * 0.5, (own.z + o.z) * 0.5);
+        let beside = |off: f32| (mid.0 + along.1 * off, mid.1 - along.0 * off);
+        let (side, half) = [PASS_M, SQUEEZE_BY_M]
+            .into_iter()
+            .flat_map(|room| [(first, room * 0.5), (-first, room * 0.5)])
+            .find(|&(side, half)| {
+                // Room for the whole of each hull, not for its middle alone.
+                let open = |off: f32| !shut(beside(off)) && !shut(beside(off + HALF_HULL_M.copysign(off)));
+                open(side * half) && open(-side * half)
+            })?;
+        let across = right * 0.5 + side * half;
+        // Off the line they meet on, and that off its way.
+        let to = along.0.patan2(along.1) + across.patan2(ahead * 0.5);
+        let turn = crate::wrap_angle(to - self.way);
+        Some(Meeting {
+            with: o.id,
+            side,
+            turn: turn.clamp(-SWERVE_RAD, SWERVE_RAD),
+        })
     }
 
     /// How far (rad) it turns off its way to pass the parked friend it would run into. Zero if

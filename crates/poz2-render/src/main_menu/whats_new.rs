@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.98.2";
+const RELEASE: &str = "v0.98.3";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Replays, Resume & Minimaps", "Fixed replay sync, 3D destruction on scrub/resume, 8x FX, and 7 official minimaps."),
-    ("Standalone Encyclopedia", "Launch with --encyclopedia in ~2 s, with Weapon Pickups, Men stepper & passives."),
-    ("Control Groups & Hotkeys", "Added Shift+# add, Alt+# move, Shift+Click selection, and 78 rebindable keys."),
-    ("UI Polish & Sharp Portraits", "Restyled Party, Hotkeys, Mods (Disable All), AI General, Rules, HUD & 68 portraits."),
-    ("Shared Names (#1234 Tags)", "Players can share display names with #XXXX tags without merging ladder ratings."),
+    ("Smoother Vehicle Pathing", "60-69% less wall clipping, 89-93% less tank overlap, cleaner reverses & queues."),
+    ("Smarter Group Move Orders", "Multi-squad right-clicks near walls no longer drop spread goals behind cover."),
+    ("Gritty WW2 Lighting & Fill", "Cool sky shade & warm sun keep soldiers legible on Hamburg rain & winter snow."),
+    ("Glowing Fire & Combat VFX", "Fixed unlit fire glow, fuller explosion plumes, amber tracers & cleaner flames."),
+    ("Balanced Borders & Fog", "Painted territory lines, softer rings, and cool slate Fog of War at zero FPS cost."),
 ];
 
 /// One button of the link strip.

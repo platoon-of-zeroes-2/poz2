@@ -5511,7 +5511,7 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "poz2-art"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "byteorder",
  "flate2",
@@ -5524,7 +5524,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-chunky"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "byteorder",
  "thiserror 2.0.21",
@@ -5532,7 +5532,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-cli"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -5550,7 +5550,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-map"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "byteorder",
  "libm",
@@ -5562,7 +5562,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-net"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -5581,7 +5581,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-render"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -5612,7 +5612,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-replay"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "poz2-chunky",
  "poz2-map",
@@ -5626,7 +5626,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-rgd"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -5637,7 +5637,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-sim"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "poz2-map",
  "poz2-rgd",
@@ -5648,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-version"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -5658,7 +5658,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-vfs"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -5672,7 +5672,7 @@ dependencies = [
 
 [[package]]
 name = "poz2-web"
-version = "0.98.2"
+version = "0.98.3"
 dependencies = [
  "anyhow",
  "axum",

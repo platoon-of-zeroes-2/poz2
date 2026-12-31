@@ -656,8 +656,11 @@ fn impact_fx(
             MapScopedEntity,
         ));
     };
-    ball(&shared.mat_muzzle_flash, Vec3::ZERO, 0.09, (1.5, 0.5));
-    for _ in 0..4 {
+    // Bare spheres read as flat discs of paint, so they only stand in for the sprites.
+    if fx.is_none() {
+        ball(&shared.mat_muzzle_flash, Vec3::ZERO, 0.09, (1.5, 0.5));
+    }
+    for _ in 0..if fx.is_none() { 4 } else { 0 } {
         let off = Vec3::new(vfx.next_f32() - 0.5, 0.3 + vfx.next_f32(), vfx.next_f32() - 0.5) * 2.2;
         ball(&shared.mat_impact_fire, back * 1.4 + off, 0.24 + 0.16 * vfx.next_f32(), (0.75, 0.2));
     }

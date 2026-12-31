@@ -97,11 +97,12 @@ const TERRITORY_DEPTH_BIAS: f32 = 5.0;
 /// Extra depth bias so the sheet still wins against road ribbons (bias 2) and decals
 /// (bias 1) where the lift alone z-fights at a grazing camera.
 const SHROUD_DEPTH_BIAS: f32 = 8.0;
-/// Unseen ground. Deep slate-black shroud so the fog boundary is unmistakable.
+/// Unseen ground. A deep, cool slate shroud: dark enough that the fog boundary is unmistakable,
+/// a shade off black so roads, snow and water sink into one colour under it.
 const FOG_ALPHA: f32 = 0.88;
-const SHROUD_RGB: [u8; 3] = [3, 6, 11];
+const SHROUD_RGB: [u8; 3] = [13, 18, 26];
 /// Subtle cool-blue rim tint right on the vision frontier for a crisp CoH2 fog edge.
-const EDGE_RGB: [u8; 3] = [38, 43, 50];
+const EDGE_RGB: [u8; 3] = [40, 46, 55];
 /// Soft rim of every sight circle: full clear inside `radius - FEATHER_M`, full fog at
 /// `radius`, a smoothstep between. 3.5 m reads as a soft, anti-aliased edge.
 const FEATHER_M: f32 = 3.5;
@@ -155,13 +156,17 @@ const HEDGE_CELL_M: f32 = 16.0;
 /// Cap on buckets per axis, so a stray far-off prop cannot blow up the grid.
 const HEDGE_MAX_CELLS: usize = 256;
 
-const CUTOFF_RGB: [u8; 3] = [255, 142, 30];
+const CUTOFF_RGB: [u8; 3] = [236, 148, 56];
 /// Sector border strokes (M30): crisp retail line colours, a clean light grey for
 /// neutral ground; M71: the steel blue and dark red of `attrib/ui_territory`, blue for the
 /// local player's team and red for the other.
 const NEUTRAL_BORDER_RGB: [u8; 3] = [218, 222, 226];
 const BORDER_TEAM0_RGB: [u8; 3] = [90, 130, 180];
 const BORDER_TEAM1_RGB: [u8; 3] = [200, 0, 0];
+/// How bright the unlit line sheet is drawn, against its own colours: full strength is a light
+/// source in the shade of a wood or on a wet dock, this is paint on the ground. One factor for
+/// every line and both palettes, so no hue moves against another.
+const TERRITORY_PAINT: f32 = 0.62;
 const BORDER_TEAM_ALPHA: f32 = 0.62;
 const BORDER_FRONT_ALPHA: f32 = 0.82;
 const BORDER_CUTOFF_ALPHA: f32 = 0.82;
@@ -522,7 +527,7 @@ pub fn spawn_fog_shroud_over_ice(
     let territory_image = images.add(territory_image);
     let territory_mesh = meshes.add(territory_placeholder_mesh());
     let territory_material = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
+        base_color: Color::linear_rgb(TERRITORY_PAINT, TERRITORY_PAINT, TERRITORY_PAINT),
         base_color_texture: Some(territory_image.clone()),
         unlit: true,
         alpha_mode: AlphaMode::Blend,
@@ -4012,7 +4017,7 @@ pub(crate) mod tests {
                 // Lines that belong to no side keep their colours.
                 assert_eq!(border_texel(none, none), rgba([218, 222, 226], BORDER_NEUTRAL_ALPHA));
                 let cut = SectorLook { cut_off: true, ..owned(0) };
-                assert_eq!(border_texel(cut, none), rgba([255, 142, 30], BORDER_CUTOFF_ALPHA));
+                assert_eq!(border_texel(cut, none), rgba([236, 148, 56], BORDER_CUTOFF_ALPHA));
 
                 assert!(rebuild_territory(&mut fog, &world, 1), "{palette:?}: painted anew");
                 assert!(!rebuild_territory(&mut fog, &world, 1), "{palette:?}: and then cached");
@@ -4237,7 +4242,8 @@ pub(crate) mod tests {
             (FOG_ALPHA - 0.88).abs() < 1.0e-6,
             "unseen shroud stays a deep 0.88, not a washed-out veil"
         );
-        assert_eq!(SHROUD_RGB, [3, 6, 11]);
+        let [r, g, b] = SHROUD_RGB;
+        assert!(r < g && g < b && b <= 32, "a dark slate, cool and not grey: {SHROUD_RGB:?}");
         assert!(
             (3.0..=4.0).contains(&FEATHER_M),
             "sight circles get a soft 3-4 m rim, not a hard step"

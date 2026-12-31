@@ -72,12 +72,16 @@ pub const FALLBACK_AMBIENT_MAP: &str = "spring_morning_clear";
 /// above and dark from the ground below.
 ///
 /// v0.94: up from 80 as the flat floor came down, so that more of the light in the shade has
-/// a direction (sky above, ground below) and less of it is the same on every face.
-pub const RETAIL_IBL_PER_SCALE: f32 = 95.0;
+/// a direction (sky above, ground below) and less of it is the same on every face. v0.98: up
+/// from 95, for a cool sky in the shade of a warm sun; uniforms and hulls in it had gone black.
+// data-driven-ok: calibrated by us, no retail field
+pub const RETAIL_IBL_PER_SCALE: f32 = 235.0;
 /// Share of the pre-M27 flat ambient kept as a floor once the cubemaps are lit. It lights
 /// every face alike, so each bit of it takes shape out of a hull or a ditch (v0.94: 0.40
-/// before).
-pub const FLAT_AMBIENT_SHARE_WITH_IBL: f32 = 0.31;
+/// before; v0.98: up from 0.31 beside the stronger sky, of which it is a smaller part than it
+/// was).
+// data-driven-ok: calibrated by us, no retail field
+pub const FLAT_AMBIENT_SHARE_WITH_IBL: f32 = 0.48;
 /// Horizontal radius the sky dome is scaled to: inside the camera's 1 000 m far plane
 /// from every RTS camera height, well outside the 486 m fog wall.
 pub const SKY_DOME_RADIUS_M: f32 = 820.0;
@@ -101,15 +105,22 @@ pub const LOW_AMBIENT_FLAT_SHARE_BOOST: f32 = 0.10;
 pub const LOW_AMBIENT_SOLDIER_FILL_MIN: f32 = 0.18;
 /// Distance of the fill light's transform from the map centre (direction is all that counts).
 const FILL_LIGHT_DISTANCE_M: f32 = 260.0;
-/// Colour grading (M43): shadow lift on every map (linear, added in the shadows only). A
-/// lift is a veil of grey over everything dark, so it stays small while keeping shaded
-/// units and terrain clearly readable (v0.94: 0.004 before).
-pub const GRADE_SHADOW_LIFT: f32 = 0.0030;
+/// Colour grading (M43): lift on every map (linear). A lift is a veil of grey over everything
+/// dark, so it stays small (v0.98: 0.003 before, when nothing else opened the shade).
+pub const GRADE_SHADOW_LIFT: f32 = 0.0015;
 /// Extra shadow lift at full low-ambient lift (City 17 Spring, Minsk Pocket; 0.008 before).
 pub const GRADE_LOW_AMBIENT_SHADOW_LIFT: f32 = 0.0060;
-/// Mid-tone contrast: a touch above neutral so sunlit faces separate from shaded ones
-/// (Milestone 51b: 1.04 -> 1.06, a light bleach-bypass bite).
-pub const GRADE_MIDTONE_CONTRAST: f32 = 1.06;
+/// Gamma of the grade (v0.98): opens the shade under [`TONE_CURVE`], whose toe closes it, and
+/// leaves the sunlit tones to the exposure...
+// data-driven-ok: calibrated by us, no retail field
+pub const GRADE_GAMMA: f32 = 1.16;
+/// ...and under a covered sky (snow, rain, a dark town), where there is little sun to read by.
+// data-driven-ok: calibrated by us, no retail field
+pub const GRADE_OVERCAST_GAMMA: f32 = 1.27;
+/// Where the grade's mid tones begin and end. Bevy drops its shadow section at a step a little
+/// under a lit mid grey, which drew an edge across every soft shadow. Starting the mid tones
+/// below black makes one curve of the two.
+pub const GRADE_MIDTONES: std::ops::Range<f32> = -0.1..0.7;
 /// Highlight gain: under 1 so bright stone and sun glints keep detail and sunlit
 /// tones stay dusty, never candy-bright (Milestone 51b: 0.98 -> 0.96)...
 pub const GRADE_HIGHLIGHT_GAIN: f32 = 0.96;
@@ -126,13 +137,13 @@ pub const GRADE_GLARE_EXPOSURE_EV: f32 = -0.30;
 /// ...and what the highlights lose in gain and take on in gamma: a soft shoulder over pale ground.
 pub const GRADE_GLARE_HIGHLIGHT_GAIN: f32 = -0.05;
 pub const GRADE_GLARE_HIGHLIGHT_GAMMA: f32 = 0.10;
-/// Milestone 51b wartime grade: post-tonemap saturation as a share of the retail value.
-pub const GRADE_WARTIME_SATURATION: f32 = 0.92;
+/// Milestone 51b wartime grade: post-tonemap saturation as a share of the retail value. The
+/// gamma takes colour out as it opens the shade; this gives it back to olive, earth and brick
+/// (v0.98: 0.92 before).
+pub const GRADE_WARTIME_SATURATION: f32 = 1.03;
 /// Extra post saturation share on dark urban maps (soot), at full low-ambient lift or ash.
 pub const GRADE_URBAN_SOOT_SATURATION: f32 = 0.96;
-/// Sectional saturation: shadows go greyest (slate), highlights dusty, midtones a touch.
-pub const GRADE_SHADOW_SATURATION: f32 = 0.80;
-pub const GRADE_MIDTONE_SATURATION: f32 = 0.94;
+/// Saturation of the highlights: dusty.
 pub const GRADE_HIGHLIGHT_SATURATION: f32 = 0.90;
 /// Exposure offset (EV) of the wartime grade before the retail exposure share.
 pub const GRADE_WARTIME_EXPOSURE_EV: f32 = -0.15;
@@ -149,10 +160,11 @@ pub const GRADE_LOW_AMBIENT_EXPOSURE_RELIEF: f32 = 0.7;
 /// retail grades to.
 pub const TONE_CURVE: Tonemapping = Tonemapping::AcesFitted;
 /// Exposure (EV) that puts mid tones under [`TONE_CURVE`] where they were: the fitted ACES
-/// curve is darker than Bevy's own for the same light.
-pub const TONE_CURVE_EXPOSURE_EV: f32 = 0.68;
+/// curve is darker than Bevy's own for the same light. v0.98: 0.68 before [`GRADE_GAMMA`] and
+/// the stronger sky did part of that.
+pub const TONE_CURVE_EXPOSURE_EV: f32 = 0.26;
 /// White balance (Bevy `temperature`, CIE x offset; negative is cooler): steel grey...
-pub const GRADE_WARTIME_TEMPERATURE: f32 = -0.006;
+pub const GRADE_WARTIME_TEMPERATURE: f32 = -0.008;
 /// ...and colder on snow maps (overcast blue-grey).
 pub const GRADE_SNOW_TEMPERATURE: f32 = -0.012;
 /// Langres' retail `exposure` (the fallback when a block has none).
@@ -632,40 +644,42 @@ impl SkyIblConfig {
         self.post_saturation() * GRADE_WARTIME_SATURATION * soot
     }
 
-    /// The camera's colour grading: the Milestone 43 calibration (retail saturation, a
-    /// small shadow lift so the darkest shade never crushes to black, more on
-    /// low-ambient maps, gentle mid-tone contrast, highlight gain under 1 so sunlit snow
-    /// and pale stone keep their texture), exposed for [`TONE_CURVE`] and graded toward the
-    /// wartime palette of Milestone 51b: muted post saturation, slate-grey shadows, dusty
-    /// highlights, a light bleach-bypass contrast, slightly lower exposure and a cool white
-    /// balance.
+    /// `0..=1`: how far the sky of this map is covered: whole on snow and in the rain, else as
+    /// dark as the map is.
+    pub fn overcast(&self) -> f32 {
+        let wet = matches!(self.weather.kind, WeatherKind::LightRain | WeatherKind::Snowfall);
+        if self.snow_depth > 0.0 || wet { 1.0 } else { self.low_ambient_lift() }
+    }
+
+    /// The camera's colour grading: retail's saturation muted toward the wartime palette of
+    /// Milestone 51b, exposed for [`TONE_CURVE`], with one gamma from black to the highlights
+    /// that keeps shade readable (more under a covered sky), a hair of lift, a cool white balance
+    /// and dusty highlights whose gain stays under 1, so sunlit snow and pale stone keep their
+    /// texture.
     pub fn color_grading(&self) -> ColorGrading {
         let snow = self.snow_depth > 0.0;
-        let lift = self.low_ambient_lift();
         let glare = self.dry_glare();
+        let tones = ColorGradingSection {
+            gamma: GRADE_GAMMA + (GRADE_OVERCAST_GAMMA - GRADE_GAMMA) * self.overcast(),
+            lift: GRADE_SHADOW_LIFT + GRADE_LOW_AMBIENT_SHADOW_LIFT * self.low_ambient_lift(),
+            ..default()
+        };
         ColorGrading {
             global: ColorGradingGlobal {
                 exposure: self.wartime_exposure_ev() + TONE_CURVE_EXPOSURE_EV,
                 temperature: if snow { GRADE_SNOW_TEMPERATURE } else { GRADE_WARTIME_TEMPERATURE },
                 post_saturation: self.wartime_post_saturation(),
+                midtones_range: GRADE_MIDTONES,
                 ..default()
             },
-            shadows: ColorGradingSection {
-                lift: GRADE_SHADOW_LIFT + GRADE_LOW_AMBIENT_SHADOW_LIFT * lift,
-                saturation: GRADE_SHADOW_SATURATION,
-                ..default()
-            },
-            midtones: ColorGradingSection {
-                contrast: GRADE_MIDTONE_CONTRAST,
-                saturation: GRADE_MIDTONE_SATURATION,
-                ..default()
-            },
+            shadows: tones,
+            midtones: tones,
             highlights: ColorGradingSection {
                 gain: if snow { GRADE_SNOW_HIGHLIGHT_GAIN } else { GRADE_HIGHLIGHT_GAIN }
                     + GRADE_GLARE_HIGHLIGHT_GAIN * glare,
-                gamma: 1.0 + GRADE_GLARE_HIGHLIGHT_GAMMA * glare,
+                gamma: tones.gamma + GRADE_GLARE_HIGHLIGHT_GAMMA * glare,
                 saturation: GRADE_HIGHLIGHT_SATURATION,
-                ..default()
+                ..tones
             },
         }
     }
@@ -1275,7 +1289,8 @@ mod tests {
 
     /// v0.94 (bleached maps), measured in a drawn picture: under the new curve a mid grey is
     /// as bright as it was, everything darker is deeper without closing up, and sunlit snow
-    /// stays short of white.
+    /// stays short of white. v0.98: under a covered sky, with little sun to read by, the grade
+    /// opens the shade: mid tones come out a little brighter and the darks nearly where they were.
     #[test]
     fn the_tone_curve_deepens_the_shade_and_holds_the_mid_tones_and_the_snow() {
         // Nearly black, a shaded hull, shaded earth, shaded grass, mid grey, sunlit snow.
@@ -1303,16 +1318,27 @@ mod tests {
         };
         let summer = SkyIblConfig::langres_default();
         let winter = SkyIblConfig { snow_depth: 0.4, ..summer.clone() };
-        let mut before = summer.color_grading();
-        before.global.exposure = summer.wartime_exposure_ev();
-        before.shadows.lift = 0.004;
+        // The grade of v0.93, as it was.
+        let section = |lift, contrast, gain, saturation| ColorGradingSection { lift, contrast, gain, saturation, ..default() };
+        let before = ColorGrading {
+            global: ColorGradingGlobal {
+                exposure: summer.wartime_exposure_ev(),
+                temperature: -0.006,
+                post_saturation: 0.92,
+                ..default()
+            },
+            shadows: section(0.004, 1.0, 1.0, 0.80),
+            midtones: section(0.0, 1.06, 1.0, 0.94),
+            highlights: section(0.0, 1.0, 0.96, 0.90),
+        };
         let old = drawn(Tonemapping::TonyMcMapface, before);
-        for (name, map) in [("summer", &summer), ("winter", &winter)] {
+        // How much brighter a mid grey may be, and by how much the darks have to be deeper.
+        for (name, map, brighter, deeper) in [("summer", &summer, 8, 5), ("winter", &winter, 18, 2)] {
             let new = drawn(TONE_CURVE, map.color_grading());
             eprintln!("{name}: {old:?} -> {new:?}");
-            assert!((new[4] - old[4]).abs() <= 8, "{name}: mid grey {} -> {}", old[4], new[4]);
+            assert!((new[4] - old[4]).abs() <= brighter, "{name}: mid grey {} -> {}", old[4], new[4]);
             for i in 0..3 {
-                assert!(new[i] < old[i] - 8, "{name}: level {i} {} -> {}", old[i], new[i]);
+                assert!(new[i] < old[i] - deeper, "{name}: level {i} {} -> {}", old[i], new[i]);
             }
             assert!(new[1] >= 12 && new[2] - new[1] >= 12, "{name}: the darks stay apart: {new:?}");
             assert!((185..=235).contains(&new[5]), "{name}: snow {}", new[5]);
@@ -1815,22 +1841,23 @@ mod tests {
     fn m51_wartime_grade_lands_in_the_muted_steel_grey_band() {
         for (name, cfg) in audited_maps() {
             let g = cfg.color_grading();
-            // Lower saturation, never grey: post x midtone saturation 0.75-0.90.
+            // v0.98: the gamma mutes the colours, so the saturation only holds them where they
+            // were (0.75-0.90 when it did the muting). What is seen is measured on grass below.
             let overall = g.global.post_saturation * g.midtones.saturation;
-            assert!((0.75..=0.90).contains(&overall), "{name}: overall saturation {overall}");
+            assert!((0.95..=1.05).contains(&overall), "{name}: overall saturation {overall}");
             // Slightly darker, never crushed: -0.30..0 EV.
             let ev = g.global.exposure - TONE_CURVE_EXPOSURE_EV;
             assert!((GRADE_MIN_EXPOSURE_EV..=1e-6).contains(&ev), "{name}: ev {ev}");
             // Cool white balance, a hair (|x| <= 0.015 of CIE x).
             assert!((-0.015..0.0).contains(&g.global.temperature), "{name}");
-            // Shadows the greyest section, highlights dusty.
-            assert!(g.shadows.saturation < g.midtones.saturation && g.highlights.saturation < 1.0, "{name}");
+            // One curve from black to the highlights, and those dusty.
+            assert!(g.shadows == g.midtones && g.highlights.saturation < 1.0, "{name}");
 
-            // A vivid sunlit pasture green comes out muted, not grey.
+            // A vivid sunlit pasture green comes out no more vivid, and never grey.
             let grass = [0.20, 0.42, 0.08];
             let out = grade_pixel(&g, grass);
             let r = chroma(out) / chroma(grass);
-            assert!((0.70..=0.92).contains(&r), "{name}: grass chroma ratio {r}");
+            assert!((0.70..=1.0).contains(&r), "{name}: grass chroma ratio {r}");
             // Shade turns slate grey (less colour) but is lifted, never crushed to black.
             let shade = [0.020, 0.026, 0.040];
             let out = grade_pixel(&g, shade);
@@ -1852,6 +1879,32 @@ mod tests {
         // The sky dome leans steel grey: darker and cooler, never black.
         let tint = SkyIblConfig::langres_default().sky_dome_tint().to_linear();
         assert!(tint.blue > tint.red && (0.8..1.0).contains(&tint.red) && tint.blue < 1.0);
+    }
+
+    /// v0.98: the shade is opened further where there is little sun, and in one curve: no step
+    /// from black to the mid tones, where Bevy's own ranges drop the shadow section.
+    #[test]
+    fn a_covered_sky_opens_the_shade_in_one_curve() {
+        let summer = SkyIblConfig::langres_default();
+        let rain = WeatherHints { kind: WeatherKind::LightRain, ..WeatherHints::default() };
+        assert_eq!(summer.overcast(), 0.0);
+        for (what, covered) in [
+            ("snow", SkyIblConfig { snow_depth: 0.4, ..summer.clone() }),
+            ("rain", SkyIblConfig { weather: rain, ..summer.clone() }),
+            ("a dark town", SkyIblConfig { ambient_scale: 0.48, ..summer.clone() }),
+        ] {
+            assert!(covered.overcast() > 0.9, "{what}");
+            let shade = [0.02; 3];
+            let (open, plain) = (grade_pixel(&covered.color_grading(), shade), grade_pixel(&summer.color_grading(), shade));
+            assert!(lum(open) > 1.15 * lum(plain), "{what}: {open:?} beside {plain:?}");
+        }
+        for map in [summer.clone(), SkyIblConfig { snow_depth: 0.4, ..summer }] {
+            let g = map.color_grading();
+            let levels: Vec<f32> = (0..=60).map(|i| lum(grade_pixel(&g, [i as f32 * 0.01; 3]))).collect();
+            // It rises all the way, and ever more gently.
+            assert!(levels.windows(2).all(|w| w[1] > w[0]), "{levels:?}");
+            assert!(levels.windows(3).skip(1).all(|w| w[2] - w[1] <= (w[1] - w[0]) * 1.02), "{levels:?}");
+        }
     }
 
     #[test]
@@ -1887,9 +1940,11 @@ mod tests {
                 assert!(chroma(gu) >= 0.6 * chroma(u), "{name} {unit}: {gu:?}");
                 for (ground, gr) in grounds {
                     let gg = grade_pixel(&g, gr);
-                    // Luminance contrast (Michelson) between unit and ground: within 8%
-                    // of the Milestone 43 grade (whose shadow lift on the dark urban maps
-                    // already eases dark pairs) and never below 65% of the raw scene.
+                    // Luminance contrast (Michelson) between unit and ground, before the tone
+                    // curve steepens it again: that of the Milestone 43 grade less its own extra
+                    // contrast and what the gamma that opens the shade takes from any pair of
+                    // tones (v0.98; within 8% of it before), and never below 65% of the raw
+                    // scene.
                     let mich = |a: [f32; 3], b: [f32; 3]| (lum(a) - lum(b)).abs() / (lum(a) + lum(b));
                     let raw = mich(u, gr);
                     if raw < 0.08 {
@@ -1900,7 +1955,7 @@ mod tests {
                     let old = mich(grade_pixel(&m43, u), grade_pixel(&m43, gr));
                     let after = mich(gu, gg);
                     assert!(
-                        after >= old * 0.92 && after >= raw * 0.65,
+                        after >= old * 0.97 / (m43.midtones.contrast * g.midtones.gamma) && after >= raw * 0.65,
                         "{name} {unit} on {ground}: raw {raw:.3}, m43 {old:.3}, wartime {after:.3}"
                     );
                 }
@@ -2008,7 +2063,8 @@ mod tests {
             let g = cfg.color_grading();
             let ev = g.global.exposure - TONE_CURVE_EXPOSURE_EV;
             assert!((GRADE_MIN_EXPOSURE_EV - 1e-6..=1e-6).contains(&ev), "{query}: {ev}");
-            assert!(g.global.post_saturation < 1.0 && g.global.post_saturation > 0.75, "{query}");
+            // v0.98: what the gamma takes out of the colours is given back, and no more.
+            assert!(g.global.post_saturation < 1.05 && g.global.post_saturation > 0.75, "{query}");
             if grey_fog {
                 // The far fog settles on a steel grey: channels within 0x30 of each other.
                 let last = a.fog_away_gradient.last().unwrap_or_else(|| panic!("{query}: away gradient")).1;

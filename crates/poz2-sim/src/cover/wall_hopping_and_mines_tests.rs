@@ -749,7 +749,7 @@ fn live_langres_infantry_reach_every_point_and_never_cross_a_wall() {
 }
 
 /// One levelled decision round for every AI (as `ai_levels_tests` drives them).
-fn drive_ais(w: &mut SimWorld, ais: &mut [crate::TacticalAiController]) {
+pub(crate) fn drive_ais(w: &mut SimWorld, ais: &mut [crate::TacticalAiController]) {
     let mut all = Vec::new();
     for (pid, ai) in ais.iter_mut().enumerate() {
         if ai.thinks_at(w.tick) {
@@ -762,7 +762,7 @@ fn drive_ais(w: &mut SimWorld, ais: &mut [crate::TacticalAiController]) {
     }
 }
 
-fn level_ais(w: &SimWorld, level: u8) -> Vec<crate::TacticalAiController> {
+pub(crate) fn level_ais(w: &SimWorld, level: u8) -> Vec<crate::TacticalAiController> {
     w.players
         .iter()
         .map(|p| crate::TacticalAiController::new_with_level(p.id, level))

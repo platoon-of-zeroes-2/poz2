@@ -328,6 +328,8 @@ fn bug500_a_car_slows_down_for_a_waypoint_it_would_circle() {
         let turn = (here.0 + 8.0 * side, here.1);
         sq.waypoints = vec![turn, (here.0 + 8.0 * side, here.1 - 40.0)];
         sq.target_pos = Some(turn);
+        // A wall before the point after that one, or it would drive straight on to there.
+        w.nav.set_obstacle_rect(here.0, here.1 - 25.0, 30.0, 1.0, 0.0, true);
         let took = (0..12 * SIM_TICK_HZ)
             .find(|_| {
                 w.step();

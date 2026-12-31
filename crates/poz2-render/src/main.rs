@@ -4699,9 +4699,10 @@ fn setup_scene(
         munition_mortar_mesh: meshes.add(munitions.mortar_shell),
         munition_rocket_mesh: meshes.add(munitions.rocket),
         munition_bomb_mesh: meshes.add(rounds_in_flight::aircraft_bomb_mesh(rounds_in_flight::DRAWN_BOMB_LEN_M)),
+        // Everything that burns below is brighter than white in its base colour: an unlit
+        // material draws no `emissive`, so a glow put there never reaches the screen.
         mat_round_glow: materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.78, 0.42),
-            emissive: LinearRgba::rgb(7.5, 3.9, 1.1),
+            base_color: Color::linear_rgba(2.6, 1.35, 0.45, 1.0),
             unlit: true,
             alpha_mode: AlphaMode::Add,
             ..default()
@@ -4779,9 +4780,8 @@ fn setup_scene(
             fx_assets.texture_for(SmokeSprite::Soft),
         )),
         mat_fire_ground: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.58, 0.16, 0.92),
+            base_color: Color::linear_rgba(1.5, 0.44, 0.07, 0.92),
             base_color_texture: fire_ground_tex,
-            emissive: LinearRgba::rgb(2.6, 0.95, 0.16),
             alpha_mode: AlphaMode::Add,
             unlit: true,
             cull_mode: None,
@@ -4790,9 +4790,8 @@ fn setup_scene(
         }),
         mat_flame_jet: materials.add(flame_streams::flame_material(fire_flame_tex.clone(), flame_streams::FLAME_GLOW)),
         mat_fire_flame: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.78, 0.28, 0.95),
+            base_color: Color::linear_rgba(2.1, 0.88, 0.22, 0.95),
             base_color_texture: fire_flame_tex,
-            emissive: LinearRgba::rgb(3.2, 1.35, 0.22),
             alpha_mode: AlphaMode::Add,
             unlit: true,
             cull_mode: None,
@@ -4856,15 +4855,13 @@ fn setup_scene(
         )),
         vfx_sphere_mesh: meshes.add(Sphere::new(0.5)),
         mat_muzzle_flash: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.92, 0.55, 0.92),
-            emissive: LinearRgba::rgb(4.5, 2.8, 0.65),
+            base_color: Color::linear_rgba(3.3, 2.05, 0.75, 0.92),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             ..default()
         }),
         mat_impact_fire: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.48, 0.12, 0.88),
-            emissive: LinearRgba::rgb(3.6, 1.15, 0.14),
+            base_color: Color::linear_rgba(2.5, 0.78, 0.13, 0.88),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             ..default()
@@ -4886,7 +4883,7 @@ fn setup_scene(
             [0.24, 0.19, 0.13],
             1.0,
         )),
-        tracer_mesh: meshes.add(Cuboid::new(0.07, 0.07, 1.0)),
+        tracer_mesh: meshes.add(battle_fx::shell_streak_geometry().into_mesh()),
         muzzle_star_mesh: meshes.add(battle_fx::muzzle_flash_geometry().into_mesh()),
         bullet_streak_mesh: meshes.add(battle_fx::bullet_streak_geometry().into_mesh()),
         spark_streak_mesh: meshes.add(battle_fx::spark_streak_geometry().into_mesh()),
@@ -4903,22 +4900,14 @@ fn setup_scene(
             double_sided: true,
             ..default()
         }),
-        mat_tracer: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.86, 0.45, 0.95),
-            emissive: LinearRgba::rgb(6.0, 3.6, 0.9),
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            ..default()
-        }),
+        mat_tracer: materials.add(fx_card_material(LinearRgba::new(2.7, 1.65, 0.62, 0.95), AlphaMode::Blend)),
         mat_at_round: materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.58, 0.24),
-            emissive: LinearRgba::rgb(9.0, 3.8, 0.9),
+            base_color: Color::linear_rgba(3.2, 1.3, 0.38, 1.0),
             unlit: true,
             ..default()
         }),
         mat_rocket_flame: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.62, 0.18, 0.96),
-            emissive: LinearRgba::rgb(8.0, 3.4, 0.45),
+            base_color: Color::linear_rgba(3.2, 1.3, 0.28, 0.96),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             ..default()
@@ -4981,8 +4970,7 @@ fn setup_scene(
         signal_canister_meshes: [call_in_smoke::SignalTone::Red, call_in_smoke::SignalTone::Green]
             .map(|tone| meshes.add(call_in_smoke::signal_canister_mesh(tone))),
         mat_flare_core: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.30, 0.22, 0.95),
-            emissive: LinearRgba::rgb(9.0, 0.9, 0.5),
+            base_color: Color::linear_rgba(3.4, 0.42, 0.24, 0.95),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             ..default()
@@ -5038,14 +5026,12 @@ fn setup_scene(
             ..default()
         }),
         mat_flare_magnesium: materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.97, 0.86),
-            emissive: LinearRgba::rgb(16.0, 13.5, 8.0),
+            base_color: Color::linear_rgba(4.6, 3.9, 2.6, 1.0),
             unlit: true,
             ..default()
         }),
         mat_window_glow: materials.add(StandardMaterial {
-            base_color: Color::srgba(1.0, 0.62, 0.20, 0.85),
-            emissive: LinearRgba::rgb(9.0, 3.6, 0.6),
+            base_color: Color::linear_rgba(2.2, 0.88, 0.2, 0.85),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             cull_mode: None,
@@ -14626,7 +14612,7 @@ fn draw_tactical_gizmos(
             && first_tank.is_some()
         {
             let ids = ctrl.selected.iter().copied().collect();
-            for (id, x, z) in input::move_spread(ids, (center.x, center.z), Some(face)) {
+            for (id, x, z) in input::move_spread_on_world(&sim.world, ids, (center.x, center.z), Some(face)) {
                 if let Some(sq) = sim.world.squads.get(&id).filter(|s| s.role.is_vehicle() && s.models > 0) {
                     draw_hull_facing(&mut gizmos, &mut ink, &sim.world, sq, (x, z), face);
                 }
@@ -14846,7 +14832,7 @@ fn draw_tactical_gizmos(
         }
         if let Some(face) = faced {
             let ids = ctrl.selected.iter().copied().collect();
-            for (id, x, z) in input::move_spread(ids, (px, pz), Some(face)) {
+            for (id, x, z) in input::move_spread_on_world(&sim.world, ids, (px, pz), Some(face)) {
                 if let Some(sq) = sim.world.squads.get(&id).filter(|s| s.role.is_vehicle() && s.models > 0) {
                     draw_hull_facing(&mut gizmos, &mut ink, &sim.world, sq, (x, z), face);
                 }
@@ -18655,8 +18641,7 @@ fn sync_demo_charges(
     let lamp = lamp_mat
         .get_or_insert_with(|| {
             materials.add(StandardMaterial {
-                base_color: Color::srgb(1.0, 0.08, 0.05),
-                emissive: LinearRgba::rgb(18.0, 0.6, 0.3),
+                base_color: Color::linear_rgb(3.6, 0.14, 0.07),
                 unlit: true,
                 ..default()
             })
@@ -22964,10 +22949,10 @@ fn focused_rings(
 }
 
 /// The subtle team ring colour: the player's colour a little lifted toward white, at
-/// 85% opacity.
+/// 76% opacity (v0.98: 85% before), so that it lies on the ground rather than glows over it.
 pub(crate) fn selected_ring_color(team: Color) -> Color {
     let c = team.to_srgba();
-    Color::srgba(c.red * 0.8 + 0.2, c.green * 0.8 + 0.2, c.blue * 0.8 + 0.2, 0.85)
+    Color::srgba(c.red * 0.8 + 0.2, c.green * 0.8 + 0.2, c.blue * 0.8 + 0.2, 0.76)
 }
 
 /// Radius (m) of the ring under a selected crew's gun, for a gun on wheels or on trails: it is
@@ -23056,8 +23041,8 @@ pub(crate) fn capture_display_team(owner: Option<u8>, capturing: Option<u8>) -> 
 /// `enemy` 200/0/0, `neutral` white). Retail's neutral line is only a tenth opaque; this
 /// one is drawn strong enough to find on snow.
 const CAPTURE_DASH_NEUTRAL: Color = Color::srgba(1.0, 1.0, 1.0, 0.62);
-const CAPTURE_DASH_FRIENDLY: Color = Color::srgba(90.0 / 255.0, 130.0 / 255.0, 180.0 / 255.0, 0.88);
-const CAPTURE_DASH_ENEMY: Color = Color::srgba(200.0 / 255.0, 0.0, 0.0, 0.88);
+const CAPTURE_DASH_FRIENDLY: Color = Color::srgba(90.0 / 255.0, 130.0 / 255.0, 180.0 / 255.0, 0.76);
+const CAPTURE_DASH_ENEMY: Color = Color::srgba(200.0 / 255.0, 0.0, 0.0, 0.76);
 
 /// A capture ring's colours from `local_team`'s point of view, so ring and flag always
 /// agree (BUG-074: the ring used to colour team 0 blue and team 1 red for everyone, so
@@ -28391,8 +28376,9 @@ impl SmokeTone {
     fn srgb_and_peak_alpha(self) -> ([f32; 3], f32) {
         match self {
             SmokeTone::WarmGray => ([0.71, 0.68, 0.63], 0.60),
-            SmokeTone::CoolGray => ([0.90, 0.91, 0.93], 0.72),
-            SmokeTone::DarkSoot => ([0.13, 0.12, 0.11], 0.68),
+            // White smoke is lit by the blue of the sky, so it is a little warm to look white.
+            SmokeTone::CoolGray => ([0.92, 0.90, 0.87], 0.72),
+            SmokeTone::DarkSoot => ([0.23, 0.20, 0.17], 0.68),
             // Retail `UI\Airstrike_Warning_Smoke` tints (170, 65, 65) over a grey sprite, a
             // little deeper here because ours is lit by its own flare.
             SmokeTone::RedFlare => ([0.80, 0.17, 0.14], 0.78),
@@ -28401,7 +28387,7 @@ impl SmokeTone {
             // `UI\paradrop_warning_smoke`: (66, 132, 66) to (99, 153, 61).
             SmokeTone::GreenFlare => ([0.30, 0.56, 0.24], 0.74),
             SmokeTone::Dust => ([0.61, 0.52, 0.40], 0.58),
-            SmokeTone::Dirt => ([0.27, 0.21, 0.15], 0.82),
+            SmokeTone::Dirt => ([0.34, 0.28, 0.21], 0.80),
             SmokeTone::BloodMist => ([0.26, 0.015, 0.025], 0.55),
         }
     }
@@ -43382,8 +43368,12 @@ impl M43VfxAssets {
             ..default()
         });
         let mat_wreck_embers = mats.add(StandardMaterial {
-            base_color: Color::srgb(0.35, 0.09, 0.02),
-            emissive: LinearRgba::rgb(3.2, 0.9, 0.12),
+            // Charred plate still dull red in patches. It lies there for minutes: any hotter and
+            // it is a flat white card on the ground.
+            base_color: Color::srgb(0.12, 0.095, 0.08),
+            perceptual_roughness: 0.9,
+            emissive: LinearRgba::rgb(0.12, 0.018, 0.002),
+            emissive_texture: Some(grain.clone()),
             ..default()
         });
         let mat_rally_crimson = mats.add(StandardMaterial {
@@ -47411,7 +47401,7 @@ mod m56_lane_c_render_tests {
         }
         // The ring keeps the team colour, slightly lifted and translucent.
         let c = selected_ring_color(Color::srgb(0.2, 0.4, 0.9)).to_srgba();
-        assert!((c.alpha - 0.85).abs() < 1e-4 && c.blue > 0.9 && c.red > 0.2);
+        assert!((c.alpha - 0.76).abs() < 1e-4 && c.blue > 0.9 && c.red > 0.2);
     }
 
     /// Of a group only the squad with the focus has doubled gold rings, and Tab hands them on.

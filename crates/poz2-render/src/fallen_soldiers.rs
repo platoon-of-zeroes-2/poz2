@@ -23,7 +23,8 @@ use crate::{
 ///
 /// Retail's splatter is a dull brown (sRGB 59, 32, 18) that its own shader colours. Multiplied by
 /// a dark red it was all but black on snow, so the tint makes up for it: red well over one. At
-/// six times it shone on mud and snow alike; at four or so it is wet and red and lies on the ground.
+/// six times it shone on mud and snow alike; at three or so it is wet and red and lies on the ground
+/// (v0.98: four, before the grade opened the shade; and a little less of the snow shows through).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Blood {
     pub tint: LinearRgba,
@@ -31,14 +32,14 @@ pub(crate) struct Blood {
 }
 
 /// Under a man who was shot.
-pub(crate) const BLOOD: Blood = Blood { tint: LinearRgba::new(4.2, 0.20, 0.48, 0.97), roughness: 0.42 };
+pub(crate) const BLOOD: Blood = Blood { tint: LinearRgba::new(3.1, 0.15, 0.36, 0.985), roughness: 0.42 };
 
 /// Under a man an explosion killed: thinner, darker and soaked in.
-pub(crate) const BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(3.3, 0.22, 0.52, 0.95), roughness: 0.78 };
+pub(crate) const BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(2.5, 0.17, 0.40, 0.965), roughness: 0.78 };
 
 /// #46: the same blood gone brown: dried into the ground, darker and dull.
-const DRIED_BLOOD: Blood = Blood { tint: LinearRgba::new(1.5, 0.85, 1.3, 0.92), roughness: 0.92 };
-const DRIED_BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(1.25, 0.80, 1.25, 0.86), roughness: 0.95 };
+const DRIED_BLOOD: Blood = Blood { tint: LinearRgba::new(1.2, 0.68, 1.04, 0.92), roughness: 0.92 };
+const DRIED_BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(0.96, 0.62, 0.96, 0.86), roughness: 0.95 };
 
 /// Blood dries from crimson to a brownish maroon in this time and fades out after it. On purpose
 /// longer than retail leaves it (`casualty_ext/splat_seconds_after_death_or_rescue`): it stays

@@ -195,7 +195,7 @@ fn fire_budget(quality: GraphicsQuality) -> (f32, usize, usize) {
 /// Cooling from white through orange to a dull red as `u` runs to 1.
 fn fire_tint(u: f32) -> [f32; 3] {
     const RAMP: [(f32, [f32; 3]); 4] =
-        [(0.0, [3.4, 2.5, 1.5]), (0.25, [2.5, 1.25, 0.5]), (0.6, [1.65, 0.6, 0.18]), (1.0, [0.55, 0.16, 0.06])];
+        [(0.0, [3.4, 2.4, 1.15]), (0.25, [2.5, 1.20, 0.28]), (0.6, [1.65, 0.55, 0.07]), (1.0, [0.55, 0.15, 0.02])];
     let u = u.clamp(0.0, 1.0);
     let k = RAMP.windows(2).position(|w| u <= w[1].0).unwrap_or(RAMP.len() - 2);
     let ((ua, a), (ub, b)) = (RAMP[k], RAMP[k + 1]);

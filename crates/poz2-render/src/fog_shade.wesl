@@ -21,8 +21,9 @@ struct FogShade {
 @group(0) @binding(4) var heights: texture_2d<f32>;
 @group(0) @binding(5) var<uniform> shade: FogShade;
 
-// What little light an unseen thing throws back: neutral, so no flag changes its colour.
-const DARK: vec3<f32> = vec3<f32>(0.0035, 0.0037, 0.0040);
+// What little light an unseen thing throws back: as much as the sheet's slate does (`SHROUD_RGB`
+// in `fog.rs`), but all but neutral, so no flag changes its colour.
+const DARK: vec3<f32> = vec3<f32>(0.0056, 0.0060, 0.0068);
 
 // The height of the sheet's own two triangles, not a bilinear one: where the two differed a
 // bridge deck that ran just over the sheet was shaded twice, in black wedges.

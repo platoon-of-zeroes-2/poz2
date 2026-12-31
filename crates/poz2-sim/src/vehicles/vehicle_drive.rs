@@ -51,6 +51,10 @@ const ASIDE_M: f32 = 1.0;
 /// ... where so much (m) of the way ahead is free, and at least so far (m) a tick.
 const FREE_AHEAD_M: f32 = 0.5;
 const ASIDE_STEP_M: f32 = 0.1;
+/// It looks past a corner of its way from so far (m) before it.
+const LOOKS_PAST_M: f32 = 12.0;
+/// ... that lies farther than this (rad) off either end of it.
+const LOOKS_PAST_RAD: f32 = 0.3;
 /// A standing vehicle is moved out of a building's clearance so far (m) a tick.
 const MAKE_ROOM_M: f32 = 0.15;
 /// ... and out from under a new one so far: a Stuart was thrown three and a half metres at once
@@ -512,6 +516,29 @@ pub(crate) fn stands_on_its_way(
     }
     let off = wrap_angle((to.0 - sq.x).patan2(to.1 - sq.z) - sq.facing_yaw).abs();
     off.min(std::f32::consts::PI - off) > aligned
+}
+
+/// Issue #173: vehicle `sq` drives on to the next point of its way as soon as it has room all
+/// the way there. It used to go on to within [`crate::TURNS_EARLY_M`] of a corner it could see
+/// past, and one that had been pushed off its line turned right round on the spot for a corner
+/// three metres beside it.
+pub(crate) fn sees_past_corner(sq: &mut Squad, nav: &NavGrid, rings: &[Disc]) {
+    let (at, agent) = ((sq.x, sq.z), sq.nav_agent());
+    while let &[corner, next, ..] = sq.waypoints.as_slice() {
+        let deep = LEG_CUTS * STRUCTURE_VEHICLE_CLEARANCE;
+        // One that lies ahead it drives on to: the route swings wide there for a reason.
+        let off = wrap_angle((corner.0 - at.0).patan2(corner.1 - at.1) - sq.facing_yaw).abs();
+        let near = dist_sq(at.0, at.1, corner.0, corner.1) <= LOOKS_PAST_M * LOOKS_PAST_M
+            && off.min(std::f32::consts::PI - off) > LOOKS_PAST_RAD;
+        let cuts = |d: &Disc| {
+            segment_disc_hit(at.0, at.1, next.0, next.1, d.0, d.1, d.2 + deep).is_some()
+        };
+        if !near || !nav.roomy_leg(at, next, agent) || rings.iter().any(cuts) {
+            return;
+        }
+        sq.waypoints.remove(0);
+        sq.target_pos = Some(next);
+    }
 }
 
 /// Something stands across the way `from → to`, wider than a hull gets round by going

@@ -222,6 +222,9 @@ pub struct NavProgress {
     /// Milestone 85 (BUG-597): the goal a vehicle has made up its mind to drive forward to.
     #[serde(default)]
     pub forward: Option<(f32, f32)>,
+    /// Issue #173: a vehicle of its own side holds this one up. To wait for him is no stall.
+    #[serde(default)]
+    pub queues: bool,
     /// Milestone 85 (BUG-594): where a vehicle on its way has been for some time
     /// ([`watch_dwell`]).
     #[serde(default)]
@@ -694,6 +697,18 @@ pub(crate) fn guard_travel_progress(sq: &mut Squad, nav: &NavGrid) -> GuardActio
     guard_travel_progress_with(sq, &mut Replanner::plain(nav), true)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ACTS: std::cell::Cell<[u32; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// How often the guard planned anew, gave up and called it arrived on this thread
+/// ([`super::path_bench`]).
+#[cfg(test)]
+pub(crate) fn acts() -> [u32; 3] {
+    ACTS.with(std::cell::Cell::get)
+}
+
 /// [`guard_travel_progress`] with a [`Replanner`] that knows the foot discs. `foot_aware`
 /// is false for a squad walking in to garrison a house (its house stays open to it).
 pub(crate) fn guard_travel_progress_with(
@@ -701,6 +716,22 @@ pub(crate) fn guard_travel_progress_with(
     plan: &mut Replanner<'_>,
     foot_aware: bool,
 ) -> GuardAction {
+    let act = guard_progress(sq, plan, foot_aware);
+    #[cfg(test)]
+    ACTS.with(|n| {
+        let mut a = n.get();
+        match act {
+            GuardAction::None => {}
+            GuardAction::Replanned => a[0] += 1,
+            GuardAction::GaveUp => a[1] += 1,
+            GuardAction::ArrivedNear => a[2] += 1,
+        }
+        n.set(a);
+    });
+    act
+}
+
+fn guard_progress(sq: &mut Squad, plan: &mut Replanner<'_>, foot_aware: bool) -> GuardAction {
     // Progress is measured toward the leg being driven (the current waypoint): a route's
     // first leg can run away from the final goal (round a wall, an L-shaped road), and
     // that is travel, not a stall. Reaching a waypoint moves the leg target, which counts
@@ -726,6 +757,16 @@ pub(crate) fn guard_travel_progress_with(
     let pivot = pivots_in_place(sq) || turning;
     if let Some(action) = watch_dwell(sq) {
         return action;
+    }
+    // Issue #173: five seconds in the queue before a narrow lane and a tank forgot its order.
+    // How long it waits [`watch_dwell`] sees to. Near its goal it has arrived.
+    let end = sq.waypoints.last().copied().unwrap_or(goal);
+    let far = dist_sq(sq.x, sq.z, end.0, end.1) > NEAR_GOAL_VEHICLE_M * NEAR_GOAL_VEHICLE_M;
+    if sq.nav_progress.queues && far {
+        let p = &mut sq.nav_progress;
+        (p.still_ticks, p.wide_still_ticks, p.stall_ticks) = (0, 0, 0);
+        p.trail_goal = None;
+        return GuardAction::None;
     }
     if let Some(action) = watch_trail(sq, plan, foot_aware, pivot) {
         return action;

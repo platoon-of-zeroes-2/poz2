@@ -44,24 +44,62 @@ pub(crate) struct ExplosionFxAssets {
     pub retail_layers: usize,
 }
 
-/// Colour each layer's sprite is multiplied by (retail sprites are mostly grey-scale).
+/// Colour (sRGB) of the matter layers: dirt, snow, dust and smoke, never brighter than what
+/// they are made of. Retail sprites are mostly grey-scale, so this is the colour they show.
+/// The layers that burn take [`fx_layer_heat`] instead.
 pub(crate) fn fx_layer_tint(layer: ExplosionFxLayer) -> [f32; 3] {
     use ExplosionFxLayer as L;
     match layer {
-        L::Fireball => [1.0, 0.72, 0.38],
-        L::Flash => [1.0, 0.93, 0.8],
-        L::DirtBlast => [0.42, 0.34, 0.25],
-        L::SoilSpray => [0.30, 0.235, 0.165],
-        L::SnowBlast => [0.93, 0.95, 0.98],
-        L::SmokeCloud => [0.24, 0.23, 0.22],
-        L::Sparks => [1.0, 0.75, 0.4],
-        L::Shockwave => [0.78, 0.74, 0.66],
-        L::RocketFlame => [1.0, 0.66, 0.3],
-        L::RocketTrail => [0.72, 0.71, 0.69],
-        L::Tracer => [1.0, 0.82, 0.5],
-        L::ShellTrail => [0.8, 0.8, 0.8],
-        L::MuzzleFlash => [1.0, 0.8, 0.5],
-        L::OilySmoke => [0.075, 0.07, 0.065],
+        L::DirtBlast => [0.50, 0.42, 0.33],
+        L::SoilSpray => [0.36, 0.29, 0.21],
+        L::SnowBlast => [0.86, 0.90, 0.95],
+        L::SmokeCloud => [0.40, 0.345, 0.285],
+        L::Shockwave => [0.70, 0.66, 0.58],
+        L::RocketTrail => [0.70, 0.69, 0.67],
+        L::ShellTrail => [0.72, 0.72, 0.71],
+        L::OilySmoke => [0.150, 0.132, 0.116],
+        _ => [1.0, 1.0, 1.0],
+    }
+}
+
+/// The linear colour of a burning layer when it is fresh and when it is nearly out, brighter
+/// than white at first so the tone curve rolls it off the way film does: a white-gold heart
+/// that cools through orange to a dull red. An unlit material draws no `emissive`, so the
+/// heat has to be in the base colour. `None` for dirt, snow, dust and smoke.
+pub(crate) fn fx_layer_heat(layer: ExplosionFxLayer) -> Option<[[f32; 3]; 2]> {
+    use ExplosionFxLayer as L;
+    // data-driven-ok: our own exposure of the retail sprites, no retail field holds it.
+    Some(match layer {
+        L::Flash => [[4.4, 3.2, 1.5], [2.4, 1.05, 0.16]],
+        L::Fireball => [[3.0, 1.50, 0.26], [0.95, 0.20, 0.0]],
+        L::Sparks => [[4.0, 2.2, 0.50], [1.8, 0.48, 0.03]],
+        L::RocketFlame => [[3.4, 1.8, 0.42], [1.5, 0.42, 0.03]],
+        L::Tracer => [[2.7, 1.62, 0.66], [1.5, 0.62, 0.17]],
+        L::MuzzleFlash => [[3.6, 2.35, 1.05], [1.9, 0.62, 0.14]],
+        _ => return None,
+    })
+}
+
+/// The colour ramp `hot` to `cool` at `heat` (1 fresh, 0 burnt out). It cools fast at first,
+/// so most of a fireball's life is orange and only its birth is near white.
+pub(crate) fn cooled(hot: [f32; 3], cool: [f32; 3], heat: f32) -> LinearRgba {
+    let h = heat.clamp(0.0, 1.0).powf(1.5);
+    LinearRgba::rgb(cool[0] + (hot[0] - cool[0]) * h, cool[1] + (hot[1] - cool[1]) * h, cool[2] + (hot[2] - cool[2]) * h)
+}
+
+/// The colour a sprite of `layer` is multiplied by at fade step `step`: burning layers cool as
+/// they fade, matter keeps its colour. The steps are the materials the sprite already swaps
+/// through, so the cooling costs nothing.
+pub(crate) fn fx_step_colour(layer: ExplosionFxLayer, step: usize) -> LinearRgba {
+    match fx_layer_heat(layer) {
+        Some([hot, cool]) => cooled(hot, cool, fx_step_alpha(step)),
+        None => {
+            let [r, g, b] = fx_layer_tint(layer);
+            let c = Color::srgb(r, g, b).to_linear();
+            // Smoke and flung earth let the daylight through as they thin out.
+            let thin = 1.0 + 0.5 * (1.0 - fx_step_alpha(step));
+            LinearRgba::rgb((c.red * thin).min(1.0), (c.green * thin).min(1.0), (c.blue * thin).min(1.0))
+        }
     }
 }
 
@@ -165,13 +203,12 @@ impl ExplosionFxAssets {
                 .collect();
             frames.insert(layer, quads);
             layouts.insert(layer, layout);
-            let [r, g, b] = fx_layer_tint(layer);
             let peak = fx_layer_peak_alpha(layer);
             let steps = (0..FX_FADE_STEPS)
                 .map(|step| {
                     let a = peak * fx_step_alpha(step);
                     materials.add(StandardMaterial {
-                        base_color: Color::srgba(r, g, b, a),
+                        base_color: fx_step_colour(layer, step).with_alpha(a).into(),
                         base_color_texture: tex.get(layer),
                         unlit: true,
                         alpha_mode: if layer.additive() { AlphaMode::Add } else { AlphaMode::Blend },
@@ -437,7 +474,8 @@ pub(crate) fn is_light_he(munition: Option<crate::munitions::Munition>, class: O
 }
 
 /// Issue #82: a light HE shell throws up earth, not light. The near-white flash card becomes a
-/// small amber core that is gone in a few frames, the fireball a short lick inside the dirt,
+/// small amber core that is gone in a few frames, the fireball a third of a second of orange
+/// rolling into the dirt and smoke that swallow it,
 /// and what goes up depends on the ground (`surface`) and on the shell (`seed`, 0..1): a tall
 /// jet, a wide crown or a low rolling cloud, never the same picture twice in a row.
 pub(crate) fn earth_burst(recipe: &mut ExplosionFxRecipe, surface: SurfaceMaterialKind, seed: f32) {
@@ -465,14 +503,14 @@ pub(crate) fn earth_burst(recipe: &mut ExplosionFxRecipe, surface: SurfaceMateri
         match l.layer {
             L::Flash => {
                 l.layer = L::Fireball;
-                l.size_m *= 0.42;
-                l.grow = 1.3;
-                l.life_secs = 0.07;
+                l.size_m *= 0.5;
+                l.grow = 1.4;
+                l.life_secs = 0.10;
             }
             L::Fireball => {
                 l.count = l.count.min(1);
-                l.size_m *= 0.6 * size;
-                l.life_secs = 0.16;
+                l.size_m *= 0.85 * size;
+                l.life_secs = 0.34;
             }
             L::DirtBlast | L::SnowBlast => {
                 if l.layer == L::SnowBlast && under_snow.is_none() {
@@ -2241,12 +2279,15 @@ impl BuildingFireSheet {
         self != Self::Smoke
     }
 
-    fn tint(self) -> [f32; 3] {
+    /// The linear colour of the sheet fresh and nearly out: fire cools as it fades (see
+    /// [`fx_layer_heat`]), smoke starts as soot and thins to grey.
+    fn ramp(self) -> [[f32; 3]; 2] {
+        // data-driven-ok: our own exposure of the retail sheets, no retail field holds it.
         match self {
-            Self::Flame => [1.0, 0.74, 0.42],
-            Self::Fireball => [1.0, 0.66, 0.34],
-            Self::Embers => [1.0, 0.58, 0.22],
-            Self::Smoke => [0.11, 0.1, 0.095],
+            Self::Flame => [[2.2, 1.10, 0.20], [0.9, 0.24, 0.01]],
+            Self::Fireball => [[2.3, 1.05, 0.17], [0.9, 0.19, 0.0]],
+            Self::Embers => [[3.2, 1.40, 0.18], [1.5, 0.35, 0.02]],
+            Self::Smoke => [[0.012, 0.011, 0.010], [0.045, 0.043, 0.041]],
         }
     }
 
@@ -2349,11 +2390,11 @@ impl BuildingFireFxAssets {
             out.frames.insert(sheet, quads);
             out.layouts.insert(sheet, dec.layout);
             let tex = images.add(dec.image);
-            let [r, g, b] = sheet.tint();
+            let [fresh, faded] = sheet.ramp();
             let steps = (0..FX_FADE_STEPS)
                 .map(|step| {
                     materials.add(StandardMaterial {
-                        base_color: Color::srgba(r, g, b, sheet.peak_alpha() * fx_step_alpha(step)),
+                        base_color: cooled(fresh, faded, fx_step_alpha(step)).with_alpha(sheet.peak_alpha() * fx_step_alpha(step)).into(),
                         base_color_texture: Some(tex.clone()),
                         unlit: true,
                         alpha_mode: if sheet.additive() { AlphaMode::Add } else { AlphaMode::Blend },
@@ -3012,6 +3053,33 @@ pub(crate) mod m55_lane_b2_fx_tests {
         }
     }
 
+    /// Fire is brighter than white in the base colour, the only one an unlit sprite shows, and
+    /// cools towards red as it dies; dirt, snow and smoke never glow.
+    #[test]
+    fn burning_sprites_cool_from_white_gold_to_red_and_matter_never_glows() {
+        let light = |c: LinearRgba| c.red.max(c.green).max(c.blue);
+        for layer in ExplosionFxLayer::ALL {
+            let ramp: Vec<LinearRgba> = (0..FX_FADE_STEPS).map(|s| fx_step_colour(layer, s)).collect();
+            if fx_layer_heat(layer).is_none() {
+                assert!(ramp.iter().all(|c| light(*c) <= 1.0), "{layer:?}: {ramp:?}");
+                assert!(ramp[FX_FADE_STEPS - 1].red >= ramp[0].red, "{layer:?} thins to a lighter haze");
+                continue;
+            }
+            assert!(light(ramp[0]) > 2.0, "{layer:?} is born burning: {:?}", ramp[0]);
+            for w in ramp.windows(2) {
+                assert!(light(w[1]) < light(w[0]), "{layer:?} only ever cools: {w:?}");
+                assert!(w[1].green / w[1].red < w[0].green / w[0].red, "{layer:?} reddens: {w:?}");
+            }
+            let last = ramp[FX_FADE_STEPS - 1];
+            assert!(last.red > last.green && last.green > last.blue, "{layer:?} ends in embers: {last:?}");
+        }
+        for sheet in BuildingFireSheet::ALL {
+            let [fresh, faded] = sheet.ramp();
+            assert_eq!(fresh[0] > 1.0, sheet.additive(), "{sheet:?}");
+            assert_eq!(fresh[0] > faded[0], sheet.additive(), "{sheet:?}: fire dims, smoke pales");
+        }
+    }
+
     /// The procedural stand-ins for every sprite layer, as built without an install.
     pub(crate) fn plain_fx(meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>) -> ExplosionFxAssets {
         let mut images = Assets::<Image>::default();
@@ -3338,6 +3406,12 @@ pub(crate) fn bullet_streak_geometry() -> FxCardGeometry {
         [1.0, 0.95, 0.74, 1.0],
         [1.0, 0.55, 0.14, 0.0],
     )
+}
+
+/// The tracer of a heavy machine gun or a gun's shell, one unit long and as thick as the box it
+/// replaces: pale gold at the head, tapering away to nothing in amber.
+pub(crate) fn shell_streak_geometry() -> FxCardGeometry {
+    streak_geometry(0.035, -0.5, 0.5, [1.0, 0.95, 0.80, 1.0], [1.0, 0.52, 0.16, 0.0])
 }
 
 /// A spark or fleck of dust one unit long, scaled as a whole by its particle.

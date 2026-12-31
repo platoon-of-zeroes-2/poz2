@@ -4875,6 +4875,23 @@ pub(crate) fn move_spread(mut ids: Vec<SquadId>, anchor: (f32, f32), facing: Opt
         .collect()
 }
 
+/// Like [`move_spread`], but keeps every squad's goal on passable ground on the clicked side of
+/// walls, hedgerows and buildings so a multi-squad click near cover never sends a unit on a detour.
+pub(crate) fn move_spread_on_world(
+    world: &poz2_sim::SimWorld,
+    ids: Vec<SquadId>,
+    anchor: (f32, f32),
+    facing: Option<f32>,
+) -> Vec<(SquadId, f32, f32)> {
+    move_spread(ids, anchor, facing)
+        .into_iter()
+        .map(|(id, x, z)| {
+            let (sx, sz) = world.spread_destination_for(id, anchor, (x, z));
+            (id, sx, sz)
+        })
+        .collect()
+}
+
 fn ground_move_for_squad(
     sim: &SimResource,
     squad_id: SquadId,
@@ -8413,9 +8430,10 @@ pub fn handle_player_rts_input(
                     cmds = orders;
                     ctrl.order_ping = Some((bx, bz, 0.9, true));
                 } else {
-                    // Spread multiple squads perpendicular to facing (or along X if simple click).
+                    // Spread multiple squads perpendicular to facing (or along X if simple click),
+                    // keeping every goal on the clicked side of walls and buildings.
                     // A short plain order behind a tank's nose reverses instead of pivoting the hull.
-                    for (sid, x, z) in move_spread(sel_ids, (anchor.x, anchor.z), facing) {
+                    for (sid, x, z) in move_spread_on_world(&sim.world, sel_ids, (anchor.x, anchor.z), facing) {
                         cmds.push(ground_move_for_squad(&sim, sid, x, z, facing));
                     }
                     ctrl.order_facing = facing.map(|yaw| ((anchor.x, anchor.z), yaw));

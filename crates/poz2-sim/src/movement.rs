@@ -23,6 +23,10 @@ mod map_border_tests;
 pub(crate) mod move_probe;
 #[cfg(test)]
 pub(crate) mod movement_and_crush_tests;
+#[cfg(test)]
+pub(crate) mod path_bench;
+#[cfg(test)]
+mod path_bench_tests;
 pub mod prop_durability;
 #[cfg(test)]
 mod prop_durability_tests;
