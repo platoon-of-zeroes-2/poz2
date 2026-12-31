@@ -18,9 +18,10 @@ use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 use bevy::winit::WinitWindows;
 use poz2_net::{
-    LadderStanding, MAX_RANK_LEVEL, PlayerCard, SessionLobby, SessionSeat, SlotController, faction_label, position_label, rank_title,
+    LadderStanding, MAX_RANK_LEVEL, PlayerCard, SessionLobby, SessionSeat, SlotController, faction_label, position_label, rank_title, split_tag,
 };
 use poz2_sim::Faction;
+use poz2_version::same_name;
 use serde::Serialize;
 
 use crate::audio::{AudioBank, AudioDirector, play_match_found_chime};
@@ -34,7 +35,7 @@ use crate::lobby::{
     BRASS, FIELD_BG, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE,
     button_hover_style, set_display,
 };
-use crate::player_names::{NameSource, SeatPilot, pilot_of_person};
+use crate::player_names::{NameSource, SeatPilot, clip_name, is_own_name, names_apart, pilot_of_person};
 use crate::player_profile::{MatchPlayerName, ProfileView, press_profile_buttons, scroll_profile, show_profile};
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Career, coh2_match_title};
@@ -85,6 +86,12 @@ pub struct PlayerCardView {
     /// Their best place on any board, and which queue's it is.
     pub best_position: Option<u32>,
     pub best_position_mode: String,
+    /// The player's public ID and the four digits behind `Name#`, of whoever has proven a key.
+    /// They are for asking about exactly this player ([`Self::full_name`]).
+    #[serde(skip)]
+    pub player_id: Option<String>,
+    #[serde(skip)]
+    pub discriminator: Option<String>,
 }
 
 impl PlayerCardView {
@@ -125,7 +132,28 @@ impl PlayerCardView {
             position: card.position,
             best_position: card.best_position,
             best_position_mode: card.best_position_mode.clone(),
+            player_id: card.player_id.clone(),
+            discriminator: card.discriminator.clone(),
         }
+    }
+
+    /// `Name#1234`, by which the server, the site and the mute list know this player and nobody
+    /// else. The name alone where no tag is known, and no second tag behind one that is there.
+    pub(crate) fn full_name(&self) -> String {
+        let Some(tag) = &self.discriminator else { return self.name.clone() };
+        let has_it = split_tag(&self.name).is_some_and(|(_, its)| its == *tag || Some(&its) == self.player_id.as_ref());
+        if has_it { self.name.clone() } else { format!("{}#{tag}", self.name.trim()) }
+    }
+
+    /// Whether `other` can be about the same player: the same ID, or without one the same name
+    /// and no other tag.
+    fn may_be(&self, other: &Self) -> bool {
+        if let (Some(id), Some(theirs)) = (&self.player_id, &other.player_id) {
+            return id == theirs;
+        }
+        let (a, b) = (self.full_name(), other.full_name());
+        let bare = |full: &str| split_tag(full).map(|(name, _)| name.to_string());
+        same_name(&a, &b) || bare(&a).is_some_and(|a| same_name(&a, &b)) || bare(&b).is_some_and(|b| same_name(&a, &b))
     }
 
     /// What one row of the leaderboard tells about its player.
@@ -251,8 +279,9 @@ impl PlayerCardRegistry {
             self.cards.retain(|id, _| people().any(|seat| seat.player_id == *id));
             self.average();
         }
-        for seat in people() {
-            self.set_card(seat.player_id, PlayerCardView::from_net(seat));
+        let names = names_apart(&session.seats);
+        for (seat, name) in session.seats.iter().zip(names).filter(|(seat, _)| people().any(|p| p.player_id == seat.player_id)) {
+            self.set_card(seat.player_id, PlayerCardView { name, ..PlayerCardView::from_net(seat) });
         }
     }
 
@@ -285,12 +314,12 @@ impl PlayerCardRegistry {
         Some(card)
     }
 
-    /// The server told more about a player whose card was opened. It changes in place, and a
-    /// card closed in the meantime stays closed.
+    /// The server told more about a player whose card was opened. It changes in place, under the
+    /// name it was opened by, and a card closed in the meantime stays closed.
     pub(crate) fn learned(&mut self, card: PlayerCardView) {
-        let Some(shown) = self.looked_up.as_mut().filter(|c| mute_key(&c.name) == mute_key(&card.name)) else { return };
+        let Some(shown) = self.looked_up.as_mut().filter(|shown| shown.may_be(&card)) else { return };
         let faction = if card.faction.is_empty() { std::mem::take(&mut shown.faction) } else { card.faction.clone() };
-        *shown = PlayerCardView { faction, team: shown.team, ..card };
+        *shown = PlayerCardView { faction, name: std::mem::take(&mut shown.name), team: shown.team, ..card };
     }
 
     /// The card of the player called `name` in this match or room.
@@ -357,12 +386,13 @@ fn open_clicked_cards(
         // From the list of an automatch, whose players were proven.
         registry.show_named(name);
     } else {
-        let me = lobby.as_ref().is_some_and(|lobby| mute_key(&lobby.player_name) == mute_key(name));
+        let full = registry.card_named(name).map_or_else(|| name.clone(), PlayerCardView::full_name);
+        let me = lobby.as_ref().is_some_and(|lobby| is_own_name(&full, lobby));
         registry.show_seated(name, me);
     }
-    if let (Some(mut online), Some(lobby)) = (online, lobby) {
+    if let (Some(mut online), Some(lobby), Some(card)) = (online, lobby, registry.inspected_card()) {
         let (mode, army) = (online.am_mode, registry.card_named(name).map(|card| card.faction.clone()));
-        ask_about(&mut online, &lobby, name, mode, &army.unwrap_or_default());
+        ask_about(&mut online, &lobby, &card.full_name(), mode, &army.unwrap_or_default());
     }
 }
 
@@ -641,6 +671,8 @@ impl Coh2Shown {
 #[derive(Clone, PartialEq)]
 struct CardShown {
     card: PlayerCardView,
+    /// The player at this computer sees their own tag.
+    own_tag: Option<String>,
     /// Who commands their army in the match that runs, if they play in it.
     pilot: SeatPilot,
     coh2: Coh2Shown,
@@ -652,7 +684,7 @@ impl CardShown {
     /// Whether `part` says the same of `other`.
     fn same(&self, other: &Self, part: CardPart) -> bool {
         match part {
-            CardPart::Who => self.card == other.card && self.pilot == other.pilot,
+            CardPart::Who => self.card == other.card && self.own_tag == other.own_tag && self.pilot == other.pilot,
             CardPart::Standing => self.card == other.card,
             CardPart::Coh2 => self.coh2 == other.coh2,
             CardPart::Odds => {
@@ -665,7 +697,7 @@ impl CardShown {
 
 fn spawn_part(part: CardPart, body: &mut ChildSpawnerCommands, shown: &CardShown) {
     match part {
-        CardPart::Who => spawn_who(body, &shown.card, shown.pilot),
+        CardPart::Who => spawn_who(body, &shown.card, shown.own_tag.as_deref(), shown.pilot),
         CardPart::Standing => spawn_standing(body, &shown.card),
         CardPart::Coh2 => spawn_coh2_record(body, &shown.coh2),
         CardPart::Odds => {
@@ -679,8 +711,12 @@ fn spawn_part(part: CardPart, body: &mut ChildSpawnerCommands, shown: &CardShown
     }
 }
 
-fn spawn_who(body: &mut ChildSpawnerCommands, card: &PlayerCardView, pilot: SeatPilot) {
-    text(body, &clip_chars(&card.name, 24), 22.0, BRASS, None, ());
+fn spawn_who(body: &mut ChildSpawnerCommands, card: &PlayerCardView, own_tag: Option<&str>, pilot: SeatPilot) {
+    let (name, tag) = name_and_tag(&clip_name(&card.name, 24), own_tag);
+    body.spawn(Node { align_items: AlignItems::Baseline, ..row(0.0) }).with_children(|line| {
+        text(line, &name, 22.0, BRASS, None, ());
+        text(line, &tag, 17.0, MUTED, None, ());
+    });
     if pilot != SeatPilot::Own {
         text(body, pilot.tag(), 13.0, pilot.color(), None, ());
     }
@@ -698,6 +734,15 @@ fn spawn_who(body: &mut ChildSpawnerCommands, card: &PlayerCardView, pilot: Seat
             text(tags, faction_label(&card.faction), 13.0, MUTED, None, ());
         }
     });
+}
+
+/// The parts of a shown name, the tag to be drawn quieter: the one it comes with, or `own`.
+pub(crate) fn name_and_tag(name: &str, own: Option<&str>) -> (String, String) {
+    match (split_tag(name), own) {
+        (Some((bare, tag)), None) => (bare.to_string(), format!("#{tag}")),
+        (Some((bare, tag)), Some(own)) if tag == own => (bare.to_string(), format!("#{tag}")),
+        (_, own) => (name.to_string(), own.map(|tag| format!("#{tag}")).unwrap_or_default()),
+    }
 }
 
 fn spawn_standing(body: &mut ChildSpawnerCommands, card: &PlayerCardView) {
@@ -785,7 +830,7 @@ fn press_card_buttons(
     mut ctrl: Option<ResMut<PlayerControlState>>,
     pressed: Query<(&Interaction, Option<&CardButton>), (Changed<Interaction>, Or<(With<CardButton>, With<PlayerCardPopup>)>)>,
 ) {
-    let Some(name) = registry.inspected_card().map(|card| card.name.clone()) else { return };
+    let Some((name, full)) = registry.inspected_card().map(|card| (card.name.clone(), card.full_name())) else { return };
     if let Some(ctrl) = ctrl.as_deref_mut() {
         claim_ui_pointer(ctrl, true);
     }
@@ -796,12 +841,12 @@ fn press_card_buttons(
         Some(CardButton::Stats) => profile.show(&name),
         Some(CardButton::AddFriend) => {
             if let (Some(online), Some(lobby)) = (online.as_deref_mut(), lobby.as_deref_mut()) {
-                add_friend(online, lobby, &name);
+                add_friend(online, lobby, &full);
             }
         }
         Some(CardButton::Mute) => {
-            if !moderation.unmute(&name) {
-                moderation.mute(&name);
+            if !moderation.unmute(&full) {
+                moderation.mute(&full);
             }
         }
     }
@@ -837,10 +882,15 @@ fn show_card(
     };
     let playing = lobby.as_deref().is_some_and(|l| !l.open) && names.replay().is_none();
     let pilot = sim.filter(|_| playing).map_or(SeatPilot::Own, |sim| pilot_of_person(&sim, &card.name));
+    let full = card.full_name();
+    let me = lobby.as_deref().is_some_and(|lobby| is_own_name(&full, lobby));
+    // Their own tag, for telling their friends; another player's where the name needs one.
+    let own_tag = lobby.as_deref().filter(|_| me).and_then(crate::lobby::own_tag::own_tag).map(|(_, tag)| tag);
     // The community site fills in what the server does not know.
     let site = online.as_mut().map(|online| &mut online.bypass_change_detection().site).zip(lobby.as_deref());
     let want = |career: Option<&Career>, asking| CardShown {
         card: registry.inspected_with(career).unwrap_or_default(),
+        own_tag: own_tag.clone(),
         pilot,
         coh2: Coh2Shown::new(career, asking),
         team_avg_elo: registry.team_avg_elo,
@@ -848,8 +898,8 @@ fn show_card(
     };
     let want = match site {
         Some((site, lobby)) => {
-            site.want(&card.name, lobby);
-            want(site.career_of(&card.name, lobby), site.is_asking(&card.name))
+            site.want(&full, lobby);
+            want(site.career_of(&full, lobby), site.is_asking(&full))
         }
         None => want(None, false),
     };
@@ -859,10 +909,9 @@ fn show_card(
         }
     }
 
-    let muted = moderation.is_muted(&card.name);
-    let me = lobby.is_some_and(|lobby| mute_key(&lobby.player_name) == mute_key(&card.name));
-    let friend = online.as_ref().is_some_and(|online| online.social.friends.is_friend(&card.name));
-    let asked = online.as_ref().is_some_and(|online| online.social.friends.has_asked(&card.name));
+    let muted = moderation.is_muted(&full);
+    let friend = online.as_ref().is_some_and(|online| online.social.friends.is_friend_id(card.player_id.as_deref(), &full));
+    let asked = online.as_ref().is_some_and(|online| online.social.friends.has_asked(&full));
     for (kind, interaction, mut node, mut edge, mut bg) in &mut buttons {
         let (fill, border, there) = match kind {
             CardButton::Close => (ROW_BG, STEEL_EDGE, true),
@@ -1250,6 +1299,67 @@ mod tests {
         app.world_mut().resource_mut::<LobbyState>().open = true;
         app.world_mut().run_system_cached(show_card).unwrap();
         assert!(says(&mut app, "Anna") && !says(&mut app, "(AI Copilot)"), "no match, no pilot");
+    }
+
+    /// Anna `n`, as the server tells of her.
+    fn one_anna(n: u32) -> PlayerCardView {
+        let key = format!("{n:064x}");
+        PlayerCardView {
+            player_id: poz2_net::player_id_from_pubkey(&key),
+            discriminator: poz2_net::discriminator_from_pubkey(&key),
+            ..anna()
+        }
+    }
+
+    #[test]
+    fn a_card_is_asked_about_by_name_and_tag() {
+        assert_eq!(anna().full_name(), "Anna", "no tag is known");
+        let full = format!("Anna#{}", one_anna(1).discriminator.unwrap());
+        assert_eq!(one_anna(1).full_name(), full);
+        assert_eq!(PlayerCardView { name: full.clone(), ..one_anna(1) }.full_name(), full, "never a second tag");
+        let by_id = format!("Anna#{}", one_anna(1).player_id.unwrap());
+        assert_eq!(PlayerCardView { name: by_id.clone(), ..one_anna(1) }.full_name(), by_id);
+        // Whoever has saved cards has none of it in the file.
+        let saved = serde_json::to_string(&one_anna(1)).unwrap();
+        assert!(!saved.contains("player_id") && !saved.contains("discriminator"), "{saved}");
+    }
+
+    #[test]
+    fn news_of_a_namesake_does_not_change_the_open_card() {
+        let mut cards = PlayerCardRegistry { looked_up: Some(one_anna(1)), ..PlayerCardRegistry::default() };
+        cards.learned(PlayerCardView { rank: 2, ..one_anna(2) });
+        assert_eq!(cards.looked_up.as_ref().unwrap().rank, anna().rank);
+        let tagged = one_anna(1).full_name();
+        cards.learned(PlayerCardView { rank: 3, name: tagged, ..one_anna(1) });
+        let shown = cards.looked_up.unwrap();
+        assert_eq!((shown.rank, shown.name.as_str()), (3, "Anna"), "in place, under the name it has");
+    }
+
+    /// The player's own card is where they find their tag, and a namesake's card says which.
+    #[test]
+    fn the_tag_stands_quietly_behind_the_name() {
+        assert_eq!(name_and_tag("Anna", None), ("Anna".into(), String::new()));
+        assert_eq!(name_and_tag("Anna", Some("0011")), ("Anna".into(), "#0011".into()));
+        assert_eq!(name_and_tag("Anna#0011", Some("0011")), ("Anna".into(), "#0011".into()));
+        assert_eq!(name_and_tag("Anna#0022", None), ("Anna".into(), "#0022".into()));
+
+        let mut app = card_app(1280.0, 720.0);
+        let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        lobby.player_name = "Anna".into();
+        lobby.identity = poz2_net::PlayerIdentity::generate().ok().map(std::sync::Arc::new);
+        let key = lobby.pubkey_hex().unwrap();
+        lobby.open = false;
+        app.insert_resource(lobby);
+        open(&mut app);
+        let texts = |app: &mut App| app.world_mut().query::<&Text>().iter(app.world()).map(|t| t.0.clone()).collect::<Vec<_>>();
+        let tag = format!("#{}", poz2_net::discriminator_from_pubkey(&key).unwrap());
+        let all = texts(&mut app);
+        assert!(all.contains(&"Anna".to_string()) && all.contains(&tag), "{all:?}");
+        assert!(all.iter().all(|line| !line.contains(&key[..12])), "the key itself is nobody's business");
+        app.world_mut().resource_mut::<LobbyState>().identity = None;
+        app.update();
+        app.update();
+        assert!(!texts(&mut app).contains(&tag), "no key, no tag");
     }
 
     /// The cards follow the session's seats, a click on a name opens one, and the menu forgets

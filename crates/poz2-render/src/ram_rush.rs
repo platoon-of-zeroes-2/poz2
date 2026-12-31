@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use poz2_sim::{SquadId, SimWorld};
 use std::collections::BTreeMap;
 
+use crate::battlefield_jump::BattleTime;
 use crate::graphics_presets::GraphicsQuality;
 use crate::{
     CombatVfxParticle, CombatVfxState, FogShroudState, GameOptions, MapScopedEntity, MuzzleLightPool, PuffSpec, SharedAssets,
@@ -31,7 +32,7 @@ pub(crate) struct RamClocks(BTreeMap<SquadId, [f32; 2]>);
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_ram_rush(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     interp: Res<SimPoseInterpolation>,
@@ -46,7 +47,7 @@ pub(crate) fn emit_ram_rush(
     if world.m23.rams.is_empty() {
         return;
     }
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let quality = battle_fx::quality_of(options.as_deref());
     let share = if quality <= GraphicsQuality::Low { 0.5 } else { 1.0 };
     let visible = visible_squad_ids(&sim, fog.as_deref(), &interp);

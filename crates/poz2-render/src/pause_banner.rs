@@ -12,17 +12,13 @@ use crate::gui::MatchVoteHud;
 use crate::input::PlayerControlState;
 use crate::keybinds::{KeyAction, KeybindConfig};
 use crate::lobby::widgets::{button, text};
-use crate::lobby::{LobbyState, ReplayPlaybackState};
-use crate::ui_chrome::NoChrome;
+use crate::lobby::{GO, GO_EDGE, GOLD, LobbyState, PAPER, ReplayPlaybackState, button_hover_style};
 use crate::ui_button::Interaction;
+use crate::ui_theme::{DarkGround, Face, HudWindow, Skin, ThemedButton, sheet};
 use crate::{PauseMenuState, SimResource};
 
 /// Over the HUD, under the Esc menu (215).
 const BANNER_Z: i32 = 212;
-
-const GOLD: Color = Color::srgb(1.0, 0.86, 0.38);
-const RESUME_BG: Color = Color::srgba(0.16, 0.38, 0.18, 0.98);
-const RESUME_EDGE: Color = Color::srgb(0.52, 0.88, 0.46);
 
 #[derive(Component)]
 pub(crate) struct PauseBanner;
@@ -40,9 +36,9 @@ pub(crate) fn pause_hint(paused: bool, covered: bool, hud: &MatchVoteHud, key: &
         return None;
     }
     Some(if hud.online {
-        format!("Press {key} or click Resume to vote for going on (half of each team)")
+        format!("Press {key} or click Resume to vote for going on (half of each team).")
     } else {
-        format!("Units do not move. Press {key} or click Resume to go on")
+        format!("Units do not move. Press {key} or click Resume to go on.")
     })
 }
 
@@ -50,6 +46,8 @@ pub(crate) fn spawn_pause_banner(mut commands: Commands) {
     commands
         .spawn((
             PauseBanner,
+            HudWindow,
+            DarkGround,
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Percent(20.0),
@@ -65,24 +63,17 @@ pub(crate) fn spawn_pause_banner(mut commands: Commands) {
             GlobalZIndex(BANNER_Z),
         ))
         .with_children(|root| {
-            root.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: Val::Px(8.0),
-                    padding: UiRect::axes(Val::Px(44.0), Val::Px(14.0)),
-                    border: UiRect::all(Val::Px(3.0)),
-                    ..default()
-                },
-                NoChrome,
-                BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.90)),
-                BorderColor::all(GOLD),
-                FocusPolicy::Block,
-            ))
-            .with_children(|panel| {
+            let node = Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::axes(Val::Px(44.0), Val::Px(18.0)),
+                ..default()
+            };
+            sheet(root, Skin::Room, node, FocusPolicy::Block, |panel| {
                 text(panel, "PAUSED", 58.0, GOLD, None, ());
-                text(panel, "", 16.0, Color::srgb(0.94, 0.94, 0.91), None, PauseHint);
-                button(panel, ResumeButton, "Resume", (), Val::Px(190.0), 42.0, 19.0, RESUME_BG, RESUME_EDGE);
+                text(panel, "", 16.0, PAPER, None, (PauseHint, Face::Body));
+                button(panel, (ResumeButton, ThemedButton::Cta), "Resume", (), Val::Px(190.0), 42.0, 21.0, GO, GO_EDGE);
             });
         });
 }
@@ -130,12 +121,10 @@ pub(crate) fn sync_pause_banner(
             // On a server this is the wish to go on; its answer decides (`drive_session_peer`).
             sim.paused = false;
         }
-        let fill = match *interaction {
-            Interaction::Pressed => RESUME_BG.lighter(0.16),
-            Interaction::Hovered => RESUME_BG.lighter(0.08),
-            Interaction::None => RESUME_BG,
-        };
-        bg.set_if_neq(BackgroundColor(fill));
+        // Only at a change: in between, the theme has painted over it.
+        if interaction.is_changed() {
+            bg.0 = button_hover_style(GO, GO_EDGE, *interaction).0;
+        }
     }
 }
 

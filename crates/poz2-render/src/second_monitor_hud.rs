@@ -130,7 +130,8 @@ pub(crate) fn fit_second_monitor_map(
     mut maps: Query<&mut Node, With<SecondMonitorTacMapImage>>,
 ) {
     for (room, children) in &rooms {
-        let side = Val::Px((room.size() * room.inverse_scale_factor()).min_element().floor());
+        // In whole pixels of the screen, or it is rounded to one more in one of its directions.
+        let side = Val::Px(room.size().min_element().floor() * room.inverse_scale_factor());
         for child in children {
             if let Ok(mut map) = maps.get_mut(*child)
                 && (map.width, map.height) != (side, side)
@@ -145,7 +146,7 @@ pub(crate) fn fit_second_monitor_map(
 pub(crate) fn spawn_second_monitor_hint(root: &mut ChildSpawnerCommands) {
     root.spawn((
         Text::new(HINT),
-        TextFont { font_size: FontSize::Px(12.0), ..default() },
+        TextFont { font_size: FontSize::Px(14.0), ..default() },
         TextColor(Color::srgb(0.78, 0.76, 0.66)),
         TextLayout::justify(Justify::Center),
         Node { flex_shrink: 0.0, max_width: Val::Percent(96.0), ..default() },

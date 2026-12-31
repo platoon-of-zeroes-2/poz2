@@ -973,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn a_double_tapped_control_group_snaps_the_camera_to_its_middle() {
+    fn a_double_tapped_control_group_glides_the_camera_to_its_middle() {
         let mut w = world();
         let a = squad_at(&mut w, 0, SquadRole::LineInfantry, -40.0, 10.0);
         let b = squad_at(&mut w, 0, SquadRole::LineInfantry, -20.0, 30.0);
@@ -985,7 +985,14 @@ mod tests {
         assert_eq!(m.selected(), vec![a, b], "one tap selects");
         assert_eq!(m.camera(), Vec3::ZERO, "and leaves the camera");
         m.tap(&[KeyCode::Digit3]);
-        assert_eq!((m.camera().x, m.camera().z), (-30.0, 20.0));
+        let to_go = |m: &mut Match| (m.camera().x + 30.0).hypot(m.camera().z - 20.0);
+        assert!(to_go(&mut m) > 1.0, "it does not snap");
+        let begun = std::time::Instant::now();
+        while to_go(&mut m) > 0.5 && begun.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            m.0.update();
+        }
+        assert!(to_go(&mut m) <= 0.5, "{:?}", m.camera());
         assert_eq!(m.selected(), vec![a, b]);
     }
 

@@ -226,7 +226,7 @@ fn detail_text(report: &FairPlayReport) -> String {
             let first = first.map(|f| format!(", first at {}", mmss_from_tick(f.tick))).unwrap_or_default();
             let others = report.summary.advisory + report.summary.suspicious - 1;
             let others = if others > 0 { format!(" (+{})", count(others, "player", "players")) } else { String::new() };
-            format!("{}: {}{first}{others}", clip_chars(&player.name, 16), what.join(", "))
+            format!("{}: {}{first}{others}", crate::player_names::clip_name(&player.name, 16), what.join(", "))
         }
     };
     if let Some(why) = report.warnings.first() {

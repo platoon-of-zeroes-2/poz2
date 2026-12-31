@@ -559,3 +559,26 @@ fn garbled_bytes_never_panic() {
     assert!(Oc2Replay::from_bytes(&deep).is_err());
     assert!(recover(&deep).is_err());
 }
+
+/// The stats a match was played with are noted in its file, where a reader that does not know
+/// the note reads the same replay.
+#[test]
+fn the_stats_of_a_match_are_noted_in_its_file() {
+    let whole = &recorded().replay;
+    let dir = temp_dir("stamp");
+    let path = dir.join("match.pz2rec");
+    whole.write_stamped(&path, "0123abcd").unwrap();
+    assert_eq!(poz2_replay::oc2rec::read_stats_hash(&path), "0123abcd");
+    assert_eq!(Oc2Replay::read(&path).unwrap(), *whole);
+    // Cut off, it still says so.
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+    assert_eq!(poz2_replay::oc2rec::read_stats_hash(&path), "0123abcd");
+    assert!(Oc2Replay::read_or_recover(&path).unwrap().1.is_some());
+    // A file from before the note, or none at all.
+    whole.write(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), whole.to_bytes().unwrap());
+    assert_eq!(poz2_replay::oc2rec::read_stats_hash(&path), "");
+    assert_eq!(poz2_replay::oc2rec::read_stats_hash(&dir.join("none.pz2rec")), "");
+    std::fs::remove_dir_all(dir).unwrap();
+}

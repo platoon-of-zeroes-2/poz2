@@ -698,6 +698,7 @@ fn the_automatch_panel_fits_every_window() {
             (
                 sync_online_ui,
                 crate::lobby::war_room::dress_war_room,
+                crate::lobby::war_room::size_left_rail,
                 crate::party_and_ladder::sync_sheets,
                 crate::lobby::friends_ui::sync_friends,
                 crate::lobby::fit_lobby_button_labels,

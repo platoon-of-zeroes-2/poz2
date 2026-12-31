@@ -5,7 +5,13 @@
 //! put together field by field from [`Row`] and [`Match`]: player names as the players typed
 //! them, armies, ratings and results, and from `identities.json` whether a name is verified,
 //! its country, its CoH2 rank and its imported CoH2 record. Nothing else in the files can reach
-//! the page.
+//! the page. Of a player's key only the public player ID does, and the four digits made from it.
+//!
+//! **Whose rows.** Players may share a name, so a row belongs to a key (`pubkey_hex`). Rows without
+//! one are from before v0.99 or of a player who proved none: they go by the name, and count for the
+//! player who holds it, by the same rules by which `poz2-server` writes the keys in
+//! (`poz2_net::LadderStore::settle`). A name comes out ready to show: as `Name#1234` where the
+//! ladder has more than one player of that name, and that is also how to ask for one of them.
 //!
 //! A **position** is a place on a board, 1 for the highest Elo. A **rank** is a level from 1 to 20
 //! that depends on the Elo alone. The pages call them `#1` and `Lv 15`.
@@ -13,12 +19,13 @@
 //! How many players wait in the automatch queues is not in these files: the game asks the
 //! matchmaker itself (`queue_pulse` of its server info).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use poz2_version::{discriminator_from_player_id, player_id_from_pubkey, split_tag, tag_among, tag_is_of, tell_apart};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +38,10 @@ pub const MAX_ROWS: usize = 100;
 pub const MAX_MATCHES: usize = 50;
 /// Longest player name, in characters (as `poz2-server` cuts them).
 pub const MAX_NAME: usize = 32;
+/// Longest way to ask for a player: the name and a tag, with blanks around the `#`.
+pub const MAX_QUESTION: usize = MAX_NAME + poz2_version::MAX_TAG_CHARS + 2;
+/// Most players of one name an answer lists.
+pub const MAX_CANDIDATES: usize = 20;
 
 /// Where `poz2-server` starts a player it knows nothing about, and the bounds it keeps an
 /// imported start within.
@@ -117,6 +128,15 @@ struct Entry {
     losses: u32,
     #[serde(default)]
     streak: i32,
+    /// Whose row it is; see the [module](self).
+    #[serde(default)]
+    pubkey_hex: Option<String>,
+}
+
+impl Entry {
+    fn played(&self) -> bool {
+        self.wins + self.losses > 0
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +153,9 @@ struct Played {
     winning_team: u8,
     ended_unix: u64,
     players: Vec<PlayedBy>,
+    /// The keys of the players, in their order. Missing in results from before v0.99.
+    #[serde(default)]
+    player_keys: Vec<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,12 +169,56 @@ struct PlayedBy {
     party: bool,
 }
 
+/// How a player is called, in every list that has one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Who {
+    /// Ready to show and to ask with: `Name#1234` when the ladder has others of the name.
+    pub name: String,
+    /// The name alone.
+    pub display_name: String,
+    /// The public player ID; `null` for a player whose key is not known.
+    pub player_id: Option<String>,
+    /// The four digits of `Name#1234`, also when `name` does without.
+    pub discriminator: Option<String>,
+}
+
+impl Who {
+    /// `name` ready to show, of the player with this key.
+    fn new(name: String, display_name: String, key: Option<&str>) -> Self {
+        let player_id = key.and_then(player_id_from_pubkey);
+        Self { name, display_name, discriminator: player_id.as_deref().and_then(discriminator_from_player_id), player_id }
+    }
+
+    /// Whether a search for `text` finds this player: part of the name, or of `Name#1234`.
+    fn fits(&self, text: &str) -> bool {
+        let needle = text.trim().to_lowercase();
+        let tagged = || self.discriminator.as_ref().map(|tag| format!("{}#{tag}", self.display_name).to_lowercase());
+        self.display_name.to_lowercase().contains(&needle)
+            || needle.contains('#') && tagged().is_some_and(|tagged| tagged.contains(&needle))
+    }
+
+    /// Whether `text` is this player's name with their tag.
+    fn is_tagged(&self, text: &str) -> bool {
+        split_tag(text).is_some_and(|(name, tag)| {
+            name_key(name) == name_key(&self.display_name)
+                && [&self.player_id, &self.discriminator].into_iter().flatten().any(|own| *own == tag)
+        })
+    }
+}
+
+/// What a search for `text` finds: the one player a whole tag names, else every fit.
+fn search<T>(all: Vec<T>, text: &str, who: impl Fn(&T) -> &Who) -> Vec<T> {
+    let one = split_tag(text).is_some() && all.iter().any(|item| who(item).is_tagged(text));
+    all.into_iter().filter(|item| if one { who(item).is_tagged(text) } else { who(item).fits(text) }).collect()
+}
+
 /// One line of a leaderboard.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Row {
     /// 1-based place on the board asked for: the whole queue's, or that of one army in it.
     pub position: usize,
-    pub name: String,
+    #[serde(flatten)]
+    pub who: Who,
     pub faction: String,
     pub army: &'static str,
     pub mode: Mode,
@@ -196,7 +263,8 @@ impl BestPosition {
 /// A player with a linked Steam account, whether or not they have a rating here.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LinkedPlayer {
-    pub name: String,
+    #[serde(flatten)]
+    pub who: Who,
     /// Always true: the others have no Steam account.
     pub verified: bool,
     pub country_code: Option<String>,
@@ -206,9 +274,9 @@ pub struct LinkedPlayer {
 }
 
 impl LinkedPlayer {
-    fn new(identity: &Identity) -> Self {
+    fn new(who: Who, identity: &Identity) -> Self {
         Self {
-            name: shown(&identity.display_name),
+            who,
             verified: identity.verified(),
             country_code: identity.country(),
             coh2_imported_rank: identity.coh2_imported_rank,
@@ -237,22 +305,46 @@ fn best_army(identity: &Identity, mode: Mode, army: Option<&str>) -> Option<(&'s
     boards.max_by_key(|(b, _)| (b.rank, b.best_rank, b.wins)).map(|(_, code)| code)
 }
 
-/// What a linked player brought along from CoH2.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Career {
-    pub player: LinkedPlayer,
-    pub boards: Vec<Coh2Board>,
-    pub recent_matches: Vec<Coh2Match>,
+/// One of several players a name can mean.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Candidate {
+    #[serde(flatten)]
+    pub who: Who,
+    pub verified: bool,
+    pub country_code: Option<String>,
+    /// As in [`Row::global_elo`]; `null` before the first automatch here.
+    pub global_elo: Option<f64>,
 }
 
-impl Career {
-    fn of(identity: &Identity) -> Self {
-        Self {
-            player: LinkedPlayer::new(identity),
-            boards: identity.coh2_boards.clone(),
-            recent_matches: identity.coh2_recent_matches.clone(),
-        }
-    }
+/// Whom to look up.
+#[derive(Debug, Clone, Copy)]
+pub enum Ask<'a> {
+    /// A name, or `Name#1234`.
+    Name(&'a str),
+    /// A player key. Whoever has it asks about themself, so their own name comes without a tag.
+    Key(&'a str),
+}
+
+/// What there is to know about one player.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Profile {
+    /// As asked when nobody is known by it, `null` for a key nobody uses.
+    pub name: Option<String>,
+    pub display_name: Option<String>,
+    pub player_id: Option<String>,
+    pub discriminator: Option<String>,
+    /// `null` without a linked Steam account.
+    pub player: Option<LinkedPlayer>,
+    pub best_position: Option<BestPosition>,
+    /// Best first, each with its place among the players of the same army and queue.
+    pub ratings: Vec<Row>,
+    /// Newest first.
+    pub matches: Vec<Match>,
+    pub coh2_boards: Vec<Coh2Board>,
+    pub coh2_recent_matches: Vec<Coh2Match>,
+    /// Several players have the name asked for: ask again for one of these. All of the above is
+    /// empty then.
+    pub candidates: Vec<Candidate>,
 }
 
 /// One finished match.
@@ -269,7 +361,8 @@ pub struct Match {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MatchPlayer {
-    pub name: String,
+    #[serde(flatten)]
+    pub who: Who,
     pub faction: String,
     pub army: &'static str,
     pub team: u8,
@@ -358,85 +451,117 @@ impl Ladder {
 
     /// The board of `mode` (and one army), best first: whoever has played this queue here, then
     /// the linked players their CoH2 standings give a starting Elo ([`Row::coh2_seed`]). With
-    /// `search`, only the players whose name contains it, each with their place on the whole
-    /// board.
-    pub fn board(&self, mode: Mode, army: Option<&str>, search: &str, limit: usize) -> io::Result<Vec<Row>> {
+    /// `text`, only the players whose name contains it, or the one it names with a tag, each with
+    /// their place on the whole board.
+    pub fn board(&self, mode: Mode, army: Option<&str>, text: &str, limit: usize) -> io::Result<Vec<Row>> {
         let file = self.ratings.read()?.unwrap_or_default();
-        let needle = search.trim().to_lowercase();
         let known = self.known();
         let people = People::new(&file, &known);
-        let mut rows = places(&file, &people, mode, army);
-        rows.extend(seeds(&file, &people, &known, mode, army, rows.len()));
-        let rows = rows.into_iter();
-        Ok(rows.filter(|row| row.name.to_lowercase().contains(&needle)).take(limit.min(MAX_ROWS)).collect())
-    }
-
-    /// Every rating of the player called `name`, best first, each with its place among the
-    /// players of the same army and queue.
-    pub fn player(&self, name: &str) -> io::Result<Vec<Row>> {
-        let Some(file) = self.ratings.read()? else {
-            return Ok(Vec::new());
-        };
-        let lower = name.trim().to_lowercase();
-        let known = self.known();
-        let people = People::new(&file, &known);
-        let mut rows = Vec::new();
-        for entry in file.entries.values().filter(|e| shown(&e.name).to_lowercase() == lower) {
-            let board = places(&file, &people, entry.mode, Some(&entry.faction));
-            rows.extend(board.into_iter().filter(|row| row.name.to_lowercase() == lower));
-        }
-        rows.sort_by_key(|row| std::cmp::Reverse(row.elo));
+        let mut rows: Vec<Row> = places(&file, &people, mode, army, None).into_iter().map(|(_, row)| row).collect();
+        rows.extend(seeds(&file, &people, mode, army, rows.len()));
+        let mut rows = search(rows, text, |row| &row.who);
+        rows.truncate(limit.min(MAX_ROWS));
         Ok(rows)
     }
 
-    /// The CoH2 record of the linked player called `name`.
-    pub fn career(&self, name: &str) -> Option<Career> {
-        let key = name_key(name);
-        let known = self.known();
-        known.players.values().find(|p| !key.is_empty() && name_key(&p.display_name) == key && p.verified()).map(Career::of)
-    }
-
-    /// The display name behind a player key, and the CoH2 record when it is linked. `None` for
-    /// a key nobody uses, or no longer.
-    pub fn by_key(&self, pubkey_hex: &str) -> Option<(String, Option<Career>)> {
-        let known = self.known();
-        let identity = known.players.get(pubkey_hex).filter(|p| !p.revoked)?;
-        Some((shown(&identity.display_name), identity.verified().then(|| Career::of(identity))))
-    }
-
     /// The linked players no board shows yet, because they have neither finished an automatch
-    /// here nor any CoH2 standings, by name. With `search`, only those whose name contains it.
-    pub fn newcomers(&self, search: &str, limit: usize) -> io::Result<Vec<LinkedPlayer>> {
-        let file = self.ratings.read()?;
-        let entries = file.iter().flat_map(|f| f.entries.values());
-        let rated: HashSet<String> = entries.filter(|e| e.wins + e.losses > 0).map(|e| name_key(&e.name)).collect();
-        let needle = search.trim().to_lowercase();
+    /// here nor any CoH2 standings, by name. With `text`, only those it finds.
+    pub fn newcomers(&self, text: &str, limit: usize) -> io::Result<Vec<LinkedPlayer>> {
+        let file = self.ratings.read()?.unwrap_or_default();
         let known = self.known();
-        let linked = known.players.values().filter(|p| p.verified() && !has_standings(p));
-        let mut new: Vec<LinkedPlayer> = linked
-            .filter(|p| !rated.contains(&name_key(&p.display_name)))
-            .map(LinkedPlayer::new)
-            .filter(|p| !p.name.is_empty() && p.name.to_lowercase().contains(&needle))
-            .collect();
-        new.sort_by_cached_key(|p| p.name.to_lowercase());
+        let people = People::new(&file, &known);
+        let linked = known.players.iter().filter(|(key, p)| p.verified() && !has_standings(p) && !people.global.contains_key(*key));
+        let new = linked.map(|(key, p)| LinkedPlayer::new(people.who(key, &p.display_name, None), p));
+        let mut new = search(new.filter(|p| !p.who.name.is_empty()).collect(), text, |p| &p.who);
+        new.sort_by_cached_key(|p| p.who.name.to_lowercase());
         new.truncate(limit.min(MAX_ROWS));
         Ok(new)
     }
 
-    /// The latest matches, newest first: everyone's, or one player's.
+    /// Everything about one player, with their last `limit` matches. A bare name that several
+    /// players on the ladder have brings the list of them instead.
+    pub fn profile(&self, ask: Ask, limit: usize) -> io::Result<Profile> {
+        let file = self.ratings.read()?.unwrap_or_default();
+        let known = self.known();
+        let people = People::new(&file, &known);
+        let (id, viewer) = match ask {
+            Ask::Key(key) if people.identity(key).is_none() => return Ok(Profile::default()),
+            Ask::Key(key) => (key.to_string(), Some(key)),
+            Ask::Name(name) => match &people.called(&file, name)[..] {
+                [] => {
+                    // A result may still have the name.
+                    let matches = self.latest(&people, Some(&[name_key(name)].into()), None, None, limit)?;
+                    return Ok(Profile { name: Some(shown_question(name)), matches, ..Profile::default() });
+                }
+                [one] => (one.clone(), None),
+                several => {
+                    return Ok(Profile {
+                        name: Some(shown_question(name)),
+                        candidates: people.candidates(&file, several),
+                        ..Profile::default()
+                    });
+                }
+            },
+        };
+        let entries = file.entries.values().filter(|e| people.id(&e.name, e.pubkey_hex.as_deref()) == id);
+        let mut played: Vec<(Mode, &str, &str)> = entries.map(|e| (e.mode, e.faction.as_str(), e.name.as_str())).collect();
+        played.sort_by_key(|(mode, faction, _)| (mode.label(), *faction));
+        played.dedup_by_key(|(mode, faction, _)| (*mode, *faction));
+        let mut ratings = Vec::new();
+        for (mode, faction, _) in &played {
+            let board = places(&file, &people, *mode, Some(faction), viewer);
+            ratings.extend(board.into_iter().filter(|(whose, _)| *whose == id).map(|(_, row)| row));
+        }
+        ratings.sort_by_key(|row| std::cmp::Reverse(row.elo));
+        let who = people.who(&id, played.first().map_or("", |(_, _, name)| name), viewer);
+        let linked = people.identity(&id).filter(|p| p.verified());
+        Ok(Profile {
+            matches: self.latest(&people, Some(&[id].into()), viewer, None, limit)?,
+            best_position: BestPosition::of(&ratings),
+            ratings,
+            name: Some(who.name.clone()),
+            display_name: Some(who.display_name.clone()),
+            player_id: who.player_id.clone(),
+            discriminator: who.discriminator.clone(),
+            player: linked.map(|p| LinkedPlayer::new(who, p)),
+            coh2_boards: linked.map(|p| p.coh2_boards.clone()).unwrap_or_default(),
+            coh2_recent_matches: linked.map(|p| p.coh2_recent_matches.clone()).unwrap_or_default(),
+            candidates: Vec::new(),
+        })
+    }
+
+    /// The latest matches, newest first: everyone's, or those of the players a name means.
     pub fn matches(&self, name: Option<&str>, mode: Option<Mode>, limit: usize) -> io::Result<Vec<Match>> {
+        let file = self.ratings.read()?.unwrap_or_default();
+        let known = self.known();
+        let people = People::new(&file, &known);
+        let ids = name.map(|name| {
+            let ids: BTreeSet<String> = people.called(&file, name).into_iter().collect();
+            if ids.is_empty() { [name_key(name)].into() } else { ids }
+        });
+        self.latest(&people, ids.as_ref(), None, mode, limit)
+    }
+
+    fn latest(
+        &self,
+        people: &People,
+        ids: Option<&BTreeSet<String>>,
+        viewer: Option<&str>,
+        mode: Option<Mode>,
+        limit: usize,
+    ) -> io::Result<Vec<Match>> {
         let Some(file) = self.history.read()? else {
             return Ok(Vec::new());
         };
-        let lower = name.map(|n| n.trim().to_lowercase());
-        let played = file.matches.iter().rev();
-        Ok(played
-            .filter(|m| mode.is_none_or(|mode| m.mode == mode))
-            .filter(|m| {
-                lower.as_ref().is_none_or(|name| m.players.iter().any(|p| shown(&p.name).to_lowercase() == *name))
-            })
+        let of = |m: &Played| -> Vec<String> {
+            let keys = m.player_keys.iter().map(Option::as_deref).chain(std::iter::repeat(None));
+            m.players.iter().zip(keys).map(|(p, key)| people.id(&p.name, key)).collect()
+        };
+        let played = file.matches.iter().rev().filter(|m| mode.is_none_or(|mode| m.mode == mode)).map(|m| (m, of(m)));
+        let theirs = played.filter(|(_, players)| ids.is_none_or(|ids| players.iter().any(|id| ids.contains(id))));
+        Ok(theirs
             .take(limit.min(MAX_MATCHES))
-            .map(|m| Match {
+            .map(|(m, players)| Match {
                 mode: m.mode,
                 map: shown_map(&m.map),
                 duration_secs: m.duration_secs,
@@ -445,8 +570,9 @@ impl Ladder {
                 players: m
                     .players
                     .iter()
-                    .map(|p| MatchPlayer {
-                        name: shown(&p.name),
+                    .zip(players)
+                    .map(|(p, id)| MatchPlayer {
+                        who: people.who(&id, &p.name, viewer),
                         faction: p.faction.clone(),
                         army: army_name(&p.faction),
                         team: p.team,
@@ -458,6 +584,11 @@ impl Ladder {
             })
             .collect())
     }
+}
+
+/// A question about a player, fit to show: a name and maybe a tag.
+fn shown_question(text: &str) -> String {
+    text.trim().chars().filter(|c| !c.is_control()).take(MAX_QUESTION).collect()
 }
 
 /// `"4p_rails_and_metal"` as `"Rails And Metal"`.
@@ -473,41 +604,160 @@ pub(crate) fn shown_map(stem: &str) -> String {
     words.collect::<Vec<_>>().join(" ").chars().take(64).collect()
 }
 
-/// What the boards say about a player beyond one rating, by [`name_key`].
+/// Who is who on the ladder. A player goes by one text, their id here: the key in use, or without
+/// one the [`name_key`]. A name is at most [`MAX_NAME`] characters long and a key has 64.
 struct People<'a> {
+    known: &'a Identities,
+    /// Whose the rows without a key are, by [`name_key`]: the name's first holder, if no row has
+    /// their key yet.
+    heirs: HashMap<String, &'a str>,
+    /// Everybody's Elo over all their games. Whoever has none is not in it.
     global: HashMap<String, f64>,
-    identity: HashMap<String, &'a Identity>,
+    /// Everybody on the ladder by [`name_key`]: with a finished automatch or a Steam account.
+    /// Keys, and `None` for rows that are nobody's.
+    namesakes: HashMap<String, BTreeSet<Option<String>>>,
 }
 
 impl<'a> People<'a> {
     fn new(file: &LadderFile, known: &'a Identities) -> Self {
+        let owners = file.entries.values().filter_map(|e| e.pubkey_hex.as_deref());
+        let owners: HashSet<&str> = owners.map(|key| known.current_key(key)).collect();
+        let mut first: HashMap<String, (&'a str, &'a Identity)> = HashMap::new();
+        for (key, p) in known.players.iter().filter(|(_, p)| !p.revoked) {
+            let place = |p: &Identity| (!p.verified(), p.linked_at_epoch_secs);
+            first
+                .entry(name_key(p.claimed_name()))
+                .and_modify(|held| {
+                    if place(p) < place(held.1) {
+                        *held = (key, p);
+                    }
+                })
+                .or_insert((key, p));
+        }
+        let heirs = first.into_iter().filter(|(name, (key, _))| !name.is_empty() && !owners.contains(key));
+        let heirs = heirs.map(|(name, (key, _))| (name, key)).collect();
+        let mut people = Self { known, heirs, global: HashMap::new(), namesakes: HashMap::new() };
+
         let mut sums: HashMap<String, (f64, f64)> = HashMap::new();
-        for e in file.entries.values() {
+        for e in file.entries.values().filter(|e| e.played()) {
+            let id = people.id(&e.name, e.pubkey_hex.as_deref());
+            let key = e.pubkey_hex.is_some() || people.identity(&id).is_some();
+            let named = name_key(people.name(&id, &e.name));
+            people.namesakes.entry(named).or_default().insert(key.then(|| id.clone()));
             let games = f64::from(e.wins) + f64::from(e.losses);
-            let (elo, all) = sums.entry(name_key(&e.name)).or_default();
+            let (elo, all) = sums.entry(id).or_default();
             *elo += e.elo * games;
             *all += games;
         }
-        // Tenths are plenty.
-        let mean = |(elo, games): (f64, f64)| (elo / games * 10.0).round() / 10.0;
-        // The server also keeps keys without a Steam account. Should two hold one name, the
-        // one with an account counts, so it goes in last.
-        let mut active: Vec<&Identity> = known.players.values().filter(|p| !p.revoked).collect();
-        active.sort_by_key(|p| p.verified());
-        Self {
-            global: sums.into_iter().filter(|(_, (_, games))| *games > 0.0).map(|(name, sum)| (name, mean(sum))).collect(),
-            identity: active.into_iter().map(|p| (name_key(&p.display_name), p)).filter(|(name, _)| !name.is_empty()).collect(),
+        for (key, p) in known.players.iter().filter(|(_, p)| p.verified()) {
+            people.namesakes.entry(name_key(people.name(key, &p.display_name))).or_default().insert(Some(key.clone()));
         }
+        // Tenths are plenty.
+        people.global = sums.into_iter().map(|(id, (elo, games))| (id, (elo / games * 10.0).round() / 10.0)).collect();
+        people
+    }
+
+    /// Whose a row or a result under `name` is that has this key.
+    fn id(&self, name: &str, key: Option<&str>) -> String {
+        match key {
+            Some(key) => self.known.current_key(key).to_string(),
+            None => {
+                let name = name_key(name);
+                self.heirs.get(&name).map_or(name, |key| key.to_string())
+            }
+        }
+    }
+
+    fn identity(&self, id: &str) -> Option<&'a Identity> {
+        self.known.players.get(id).filter(|p| !p.revoked)
+    }
+
+    /// The name a player goes by now; `else_name` is the one in the row.
+    fn name<'n>(&self, id: &str, else_name: &'n str) -> &'n str
+    where
+        'a: 'n,
+    {
+        self.identity(id).map(Identity::claimed_name).filter(|name| !name.is_empty()).unwrap_or(else_name)
+    }
+
+    /// The player as a list shows them that `viewer` (a key) reads, or anybody.
+    fn who(&self, id: &str, else_name: &str, viewer: Option<&str>) -> Who {
+        let plain = shown(self.name(id, else_name));
+        let key = (id.len() == 64 && player_id_from_pubkey(id).is_some()).then_some(id);
+        if key.is_some() && key == viewer {
+            return Who::new(plain.clone(), plain, key);
+        }
+        let mut others: BTreeSet<Option<&str>> =
+            self.namesakes.get(&name_key(&plain)).into_iter().flatten().map(Option::as_deref).collect();
+        others.extend(viewer.filter(|viewer| name_key(self.name(viewer, "")) == name_key(&plain)).map(Some));
+        others.remove(&key);
+        Who::new(tag_among(&plain, key, !others.is_empty(), others.into_iter().flatten()), plain, key)
+    }
+
+    /// Whom `text` can mean: with a tag the player it belongs to, else whoever on the ladder has the
+    /// name, else everybody who has it.
+    fn called(&self, file: &LadderFile, text: &str) -> Vec<String> {
+        if let Some((name, tag)) = split_tag(text) {
+            let mut tagged = self.namesakes_of(file, name);
+            tagged.retain(|id| tag_is_of(&tag, id));
+            if !tagged.is_empty() {
+                return tagged;
+            }
+        }
+        let mut found = self.namesakes_of(file, text);
+        let on_ladder = |id: &String| self.global.contains_key(id) || self.identity(id).is_some_and(Identity::verified);
+        if found.len() > 1 && found.iter().any(on_ladder) {
+            found.retain(on_ladder);
+        }
+        found
+    }
+
+    fn namesakes_of(&self, file: &LadderFile, name: &str) -> Vec<String> {
+        let wanted = name_key(name);
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<String> = self.known.holders_of(name).into_iter().map(str::to_string).collect();
+        for e in file.entries.values() {
+            let id = self.id(&e.name, e.pubkey_hex.as_deref());
+            if name_key(self.name(&id, &e.name)) == wanted && !found.contains(&id) {
+                found.push(id);
+            }
+        }
+        found
+    }
+
+    /// The list to choose from, the best rated first.
+    fn candidates(&self, file: &LadderFile, ids: &[String]) -> Vec<Candidate> {
+        let row_name = |id: &str| file.entries.values().find(|e| self.id(&e.name, e.pubkey_hex.as_deref()) == id).map_or("", |e| &e.name);
+        let who: Vec<Who> = ids.iter().map(|id| self.who(id, row_name(id), None)).collect();
+        // None of them may be on the ladder, where a name goes without a tag.
+        let keys = who.iter().zip(ids).map(|(who, id)| (who.display_name.as_str(), who.player_id.is_some().then_some(id.as_str())));
+        let names = tell_apart(&keys.collect::<Vec<_>>());
+        let mut all: Vec<Candidate> = who
+            .into_iter()
+            .zip(names)
+            .zip(ids)
+            .map(|((who, name), id)| Candidate {
+                who: Who { name, ..who },
+                verified: self.identity(id).is_some_and(Identity::verified),
+                country_code: self.identity(id).and_then(Identity::country),
+                global_elo: self.global.get(id).copied(),
+            })
+            .collect();
+        all.sort_by(|a, b| b.global_elo.unwrap_or(0.0).total_cmp(&a.global_elo.unwrap_or(0.0)));
+        all.truncate(MAX_CANDIDATES);
+        all
     }
 }
 
 /// Who has played `mode` here, in the order of `poz2_net::LadderStore`: the higher Elo, then more
-/// wins, then the name, then the army.
-fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) -> Vec<Row> {
+/// wins, then the name, then the army. Each row comes with its player's id in [`People`].
+fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>, viewer: Option<&str>) -> Vec<(String, Row)> {
     let mut entries: Vec<&Entry> = file
         .entries
         .values()
-        .filter(|e| e.mode == mode && e.wins + e.losses > 0 && army.is_none_or(|a| e.faction == a))
+        .filter(|e| e.mode == mode && e.played() && army.is_none_or(|a| e.faction == a))
         .collect();
     entries.sort_by(|a, b| {
         b.elo
@@ -515,14 +765,15 @@ fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) ->
             .then(b.wins.cmp(&a.wins))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.faction.cmp(&b.faction))
+            .then_with(|| a.pubkey_hex.cmp(&b.pubkey_hex))
     });
     let rows = entries.into_iter().enumerate().map(|(i, e)| {
-        let key = name_key(&e.name);
-        let identity = people.identity.get(&key);
+        let id = people.id(&e.name, e.pubkey_hex.as_deref());
+        let identity = people.identity(&id);
         let verified = identity.filter(|p| p.verified());
-        Row {
+        let row = Row {
             position: i + 1,
-            name: shown(&e.name),
+            who: people.who(&id, &e.name, viewer),
             faction: e.faction.clone(),
             army: army_name(&e.faction),
             mode: e.mode,
@@ -533,10 +784,11 @@ fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) ->
             streak: e.streak,
             verified: verified.is_some(),
             country_code: identity.and_then(|p| p.country()),
-            global_elo: people.global.get(&key).copied().unwrap_or(e.elo),
+            global_elo: people.global.get(&id).copied().unwrap_or(e.elo),
             coh2_imported_rank: verified.and_then(|p| p.coh2_imported_rank),
             coh2_seed: false,
-        }
+        };
+        (id, row)
     });
     rows.collect()
 }
@@ -544,25 +796,26 @@ fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) ->
 /// The linked players with CoH2 standings who have not played `mode` here, highest starting Elo
 /// first, placed after the `rated` rows of the board. With `army`, those with a CoH2 record of
 /// it in this queue.
-fn seeds(file: &LadderFile, people: &People, known: &Identities, mode: Mode, army: Option<&str>, rated: usize) -> Vec<Row> {
-    let played: HashSet<String> =
-        file.entries.values().filter(|e| e.mode == mode && e.wins + e.losses > 0).map(|e| name_key(&e.name)).collect();
-    let mut rows: Vec<Row> = known
+fn seeds(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>, rated: usize) -> Vec<Row> {
+    let played = file.entries.values().filter(|e| e.mode == mode && e.played());
+    let played: HashSet<String> = played.map(|e| people.id(&e.name, e.pubkey_hex.as_deref())).collect();
+    let mut rows: Vec<Row> = people
+        .known
         .players
-        .values()
-        .filter(|p| p.verified() && has_standings(p) && !played.contains(&name_key(&p.display_name)))
-        .filter_map(|p| {
+        .iter()
+        .filter(|(key, p)| p.verified() && has_standings(p) && !played.contains(*key))
+        .filter_map(|(key, p)| {
             let best = best_army(p, mode, army);
             if army.is_some() && best.is_none() {
                 return None;
             }
             let (faction, army) = best.unwrap_or(("", ANY_ARMY));
             // Whoever has played other queues here starts from that.
-            let global = people.global.get(&name_key(&p.display_name)).copied();
+            let global = people.global.get(key).copied();
             let elo = global.map_or_else(|| seed_elo(p), |elo| elo.clamp(SEED_ELO_MIN, SEED_ELO_MAX));
             Some(Row {
                 position: 0,
-                name: shown(&p.display_name),
+                who: people.who(key, &p.display_name, None),
                 faction: faction.into(),
                 army,
                 mode,
@@ -578,9 +831,9 @@ fn seeds(file: &LadderFile, people: &People, known: &Identities, mode: Mode, arm
                 coh2_seed: true,
             })
         })
-        .filter(|row| !row.name.is_empty())
+        .filter(|row| !row.who.name.is_empty())
         .collect();
-    rows.sort_by_cached_key(|row| (std::cmp::Reverse((row.elo, row.coh2_imported_rank)), row.name.to_lowercase()));
+    rows.sort_by_cached_key(|row| (std::cmp::Reverse((row.elo, row.coh2_imported_rank)), row.who.name.to_lowercase()));
     for (i, row) in rows.iter_mut().enumerate() {
         row.position = rated + i + 1;
     }

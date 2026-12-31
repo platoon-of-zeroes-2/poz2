@@ -2120,3 +2120,20 @@ Also: painted river ice breaks in the sim; the Pantherturm and German bunker cre
 - Needs a retail probe: `capture_distance`, teammates sharing a house, a bush at the shooter's own feet as cover.
 - Not built: `hold_ext/percent_unload_on_death`, KV-2 siege shells in flight, the ram's 17 m run-up and acceleration, the land mine's arming delay and reduced friendly damage, `brit_17_pounder_he_barrage_mp`, build rows for nine squads.
 - Generals of AI players do not come along into a server's room.
+
+### v0.98 Wave 2B: Encyclopedia controls and hotkeys (GitHub issues #169, #172)
+
+| Issue | Cause found | Fix |
+| --- | --- | --- |
+| #169 | The passives of a squad were a word in a list; the page always showed a whole squad in no cover. | `squads/conditional_passives.rs` works out what acts at a rank, a number of men and in cover, and the figures, the bars and the curve are fed with it. The rules a match plays are read from the sim's own constants. |
+| #169 | A greyed "+" of a weapon pickup emptied the stack. | It does nothing. |
+| #172 | `P` and `N` were read as raw keys and also did what the player had bound to them; `Space` and `Delete` could not be changed. | Raw keys step aside for a binding; both are lines of the Hotkeys window. |
+| #172 | A building added to a group of squads with Shift wiped it. | A group holds squads and structures. Its number goes from one part to the next. |
+| #172 | Repair, Hold Fire and Salvage had no key in Classic; the commander's bar, the attack stance and a queued unit had none in any layout. | They have one, and `every_control_has_a_key_in_every_preset` keeps it so. |
+| found on the way | A server can draw a map the player lacks. The title over the map is then its file name, and the longest ones were cut off. The lobby tests failed whenever one was drawn. | The title shortens a file name; the status line has all of it (`the_longest_map_file_fits_over_the_map`). |
+
+**Open after Wave 2B**
+
+- **No match plays To the Last Man.** Retail gives it to the Penal Battalion at its first star, in one step for every man lost: accuracy, cooldown (not reload) and received accuracy. The Encyclopedia works it out and says that matches do not play it. Playing it changes the balance and with it the vanilla stats hash.
+- Alt and a number moves the selection to that group. Retail's Alt only empties the group, which here needs an empty selection.
+- `.sga` mods that change the steps of To the Last Man are not read: they are constants, checked against the archive by a `live_` test.

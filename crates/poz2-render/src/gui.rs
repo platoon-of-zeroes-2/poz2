@@ -30,9 +30,10 @@ use crate::set_neq;
 use crate::hud_panels::HudTitle;
 use crate::ui_chrome::{nine_slice, Chrome, NoChrome, Plate, PortraitCrop};
 use crate::lobby::widgets::button;
-use crate::lobby::{BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_EDGE, button_hover_style};
+use crate::lobby::online::{OFF_BG, STOP_BG};
+use crate::lobby::{BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, GOLD, MUTED, PAPER, ROW_BG, ROW_ON, STEEL_EDGE, button_hover_style};
 use crate::menu_themes::MenuThemes;
-use crate::ui_theme::{Face, Skin, ThemeRoot, ThemedButton, hairline, sheet};
+use crate::ui_theme::{DarkGround, Face, HudWindow, PaintedBox, Skin, ThemeRoot, ThemedButton, hairline, sheet};
 use crate::options_draft::{OptionsEdits, OtherSettings};
 use crate::player_loadouts_tab::LoadoutsTab;
 use crate::player_names::{NameSource, PlayerName};
@@ -55,16 +56,21 @@ const HUD_GREEN: Color = Color::srgb(49.0 / 255.0, 155.0 / 255.0, 17.0 / 255.0);
 #[allow(dead_code)]
 const HUD_RED: Color = Color::srgb(1.0, 51.0 / 255.0, 0.0);
 /// Crimson cost/lock text for unaffordable command-card & commander abilities.
-pub(crate) const HUD_CRIMSON: Color = Color::srgb(0.96, 0.24, 0.20);
+pub(crate) const HUD_CRIMSON: Color = Color::srgb(1.0, 0.42, 0.36);
 /// The same refusal on a command tile's small caption (`TECH`, `20M`): warm and light, so
-/// it reads at 10 px through the locked tile's veil. [`HUD_CRIMSON`] there was 2.6:1.
+/// it reads through the locked tile's veil.
 pub(crate) const TILE_REFUSED_TEXT: Color = Color::srgb(1.0, 0.66, 0.52);
 /// [`HUD_GREEN`] (`READY`, `On way`) on the same captions.
 pub(crate) const TILE_GOOD_TEXT: Color = Color::srgb(0.62, 0.90, 0.46);
+/// Munitions and fuel, as their icons have them but light enough to be read in the ticker.
+pub(crate) const MUNITIONS_TEXT: Color = Color::srgb(1.0, 0.60, 0.42);
+pub(crate) const FUEL_TEXT: Color = Color::srgb(0.70, 0.88, 0.56);
 /// The dark pill under a tile's caption.
 pub(crate) const TILE_CAPTION_BACKING: Color = Color::srgba(0.02, 0.02, 0.02, 0.97);
 /// Dimmed icon tint for unaffordable, locked, or cooling-down buttons (~0.40 alpha).
 const ICON_DIM_COLOR: Color = Color::srgba(0.42, 0.42, 0.46, 0.40);
+/// Room between the sides of a tooltip and its words.
+const TOOLTIP_PADDING_PX: f32 = 14.0;
 /// Cancel mark. The built-in font has no dingbat, so this stays a plain ASCII X.
 const HUD_CANCEL_MARK: &str = "X";
 
@@ -105,6 +111,8 @@ pub mod squad_asset_audit;
 
 /// The commanders on the Team Status panel and the strip of their abilities.
 pub(crate) mod team_status;
+/// The lines of a tooltip: price, words, figures.
+pub(crate) mod tooltip;
 mod card_cells;
 #[cfg(test)]
 mod card_cells_tests;
@@ -1204,7 +1212,11 @@ impl PreloadedUiIcons {
         wanted.extend(kit.iter().map(String::as_str));
         wanted.extend(kit_aliases.iter().map(|(_, alt)| alt.as_str()));
         wanted.push(KIT_FALLBACK_ICON);
+        let mut portraits = crate::commander_portraits::full_pictures(vfs);
+        portraits.retain(|small, _| symbols.contains(&small.as_str()));
+        wanted.extend(portraits.values().map(String::as_str));
         let mut icons = atlas.load_icons(vfs, &wanted);
+        crate::commander_portraits::sharpen_portraits(&mut icons, &portraits);
         for (name, alt) in &aliases {
             if let Some(icon) = icons.get(alt).cloned() {
                 icons.insert(name.to_string(), icon);
@@ -2155,15 +2167,21 @@ fn pause_button_shown(button: PauseMenuBtn, single_player: bool) -> bool {
 }
 
 /// BUG-225: pause menu panel width and button height (px, before UI scale).
-pub const PAUSE_MENU_WIDTH_PX: f32 = 280.0;
+pub const PAUSE_MENU_WIDTH_PX: f32 = 300.0;
 pub const PAUSE_MENU_BUTTON_H_PX: f32 = 34.0;
+const PAUSE_MENU_RESUME_H_PX: f32 = 40.0;
+const PAUSE_MENU_TITLE_PX: f32 = 26.0;
+const PAUSE_MENU_PADDING_PX: f32 = 18.0;
+const PAUSE_MENU_GAP_PX: f32 = 4.0;
 
 /// BUG-225: total pause panel height (px): padding, title, buttons and gaps. Small enough
 /// to sit inside a 720 px window at the largest HUD scale.
 #[cfg(test)]
 pub fn pause_menu_panel_height_px() -> f32 {
     let n = PAUSE_MENU_ENTRIES.len() as f32;
-    2.0 * 14.0 + 2.0 * 2.0 + 34.0 + n * PAUSE_MENU_BUTTON_H_PX + n * 6.0
+    let head = PAUSE_MENU_TITLE_PX * 1.2 + 1.0 + 2.0 * PAUSE_MENU_GAP_PX;
+    let buttons = PAUSE_MENU_RESUME_H_PX + (n - 1.0) * (PAUSE_MENU_BUTTON_H_PX + PAUSE_MENU_GAP_PX);
+    2.0 * (PAUSE_MENU_PADDING_PX + 1.0) + head + buttons
 }
 
 #[derive(Component)]
@@ -2349,45 +2367,37 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 right: Val::Px(crate::command_tooltip::COMMAND_TOOLTIP_RIGHT),
                 width: Val::Px(crate::command_tooltip::COMMAND_TOOLTIP_W),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(4.0),
-                padding: UiRect::all(Val::Px(10.0)),
-                border: UiRect::all(Val::Px(1.5)),
+                row_gap: Val::Px(8.0),
+                padding: UiRect::axes(Val::Px(TOOLTIP_PADDING_PX), Val::Px(10.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.96)),
-            BorderColor::all(Color::srgba(
-                239.0 / 255.0,
-                228.0 / 255.0,
-                154.0 / 255.0,
-                0.72,
-            )),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             Visibility::Hidden,
             TooltipBox,
             ZIndex(crate::command_tooltip::COMMAND_TOOLTIP_Z),
-            Chrome::Plate(Plate::Tooltip),
+            (HudWindow, Skin::Tip, DarkGround),
             FactionHudRoot,
         ))
         .with_children(|tip| {
             tip.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(15.0),
+                    font_size: FontSize::Px(19.0),
                     ..default()
                 },
-                TextColor(HUD_GOLD_BRIGHT),
+                TextColor(GOLD),
                 TooltipTitleText,
                 HudTitle,
             ));
             tip.spawn((
-                Text::new(""),
-                TextFont {
-                    font_size: FontSize::Px(12.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.88, 0.92, 0.96)),
-                TooltipBodyText,
-            ));
+                Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() },
+                tooltip::TooltipWords::default(),
+                Pickable::IGNORE,
+            ))
+            .with_children(|lines| tooltip::spawn_tooltip_lines(lines, Some(icons), ""));
         });
 
     // 3. BOTTOM-CENTER COMMAND DECK (flush between circular minimap [226px] and 4x3 grid [254px]!)
@@ -2485,7 +2495,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             dial.spawn((
                                 Text::new("0"),
                                 TextFont {
-                                    font_size: FontSize::Px(17.0),
+                                    font_size: FontSize::Px(19.0),
                                     ..default()
                                 },
                                 TextColor(HUD_GOLD_BRIGHT),
@@ -2632,7 +2642,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     btn.spawn((
                                         Text::new(""),
                                         TextFont {
-                                            font_size: FontSize::Px(13.0),
+                                            font_size: FontSize::Px(14.0),
                                             ..default()
                                         },
                                         TextColor(HUD_GOLD_BRIGHT),
@@ -2956,7 +2966,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             vbar.spawn((
                                 Text::new(""),
                                 TextFont {
-                                    font_size: FontSize::Px(9.0),
+                                    font_size: FontSize::Px(12.0),
                                     ..default()
                                 },
                                 TextColor(Color::srgb(1.0, 0.97, 0.88)),
@@ -2965,10 +2975,12 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     position_type: PositionType::Absolute,
                                     left: Val::Px(0.0),
                                     right: Val::Px(0.0),
-                                    top: Val::Px(-1.0),
+                                    // The middle of its capitals on the middle of the bar.
+                                    top: Val::Px(-2.8),
                                     ..default()
                                 },
                                 Pickable::IGNORE,
+                                Face::Strong,
                                 SelectedVetXpBarLabel,
                             ));
                         });
@@ -3038,7 +3050,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         head.spawn((
                                             Text::new(hq_default_card_lines(player_faction).0),
                                             TextFont {
-                                                font_size: FontSize::Px(17.0),
+                                                font_size: FontSize::Px(19.0),
                                                 ..default()
                                             },
                                             TextColor(HUD_GOLD),
@@ -3059,7 +3071,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         .with_child((
                                             Text::new(faction_commander_title(player_faction)),
                                             TextFont {
-                                                font_size: FontSize::Px(12.0),
+                                                font_size: FontSize::Px(13.0),
                                                 ..default()
                                             },
                                             TextLayout::no_wrap(),
@@ -3118,11 +3130,12 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                 chip.spawn((
                                                     Text::new(""),
                                                     TextFont {
-                                                        font_size: FontSize::Px(10.5),
+                                                        font_size: FontSize::Px(13.0),
                                                         ..default()
                                                     },
                                                     TextColor(HUD_GOLD_BRIGHT),
                                                     Pickable::IGNORE,
+                                                    Face::Strong,
                                                     SelectedUpgradeEmblemTag(slot),
                                                 ));
                                             });
@@ -3136,7 +3149,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                             align_items: AlignItems::Center,
                                             column_gap: Val::Px(6.0),
                                             width: Val::Percent(100.0),
-                                            height: Val::Px(16.0),
+                                            height: Val::Px(18.0),
                                             padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
                                             border: UiRect::all(Val::Px(1.0)),
                                             display: Display::None,
@@ -3163,11 +3176,12 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         prow.spawn((
                                             Text::new(""),
                                             TextFont {
-                                                font_size: FontSize::Px(11.0),
+                                                font_size: FontSize::Px(13.0),
                                                 ..default()
                                             },
                                             TextColor(HUD_GOLD_BRIGHT),
                                             Pickable::IGNORE,
+                                            Face::Strong,
                                             SelectedUpgradeProgressText,
                                         ));
                                     });
@@ -3176,7 +3190,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(hq_default_card_lines(player_faction).1),
                                     TextFont {
-                                        font_size: FontSize::Px(11.5),
+                                        font_size: FontSize::Px(13.0),
                                         ..default()
                                     },
                                     TextColor(Color::srgb(0.84, 0.87, 0.90)),
@@ -3186,10 +3200,11 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: FontSize::Px(11.5),
+                                        font_size: FontSize::Px(14.0),
                                         ..default()
                                     },
                                     TextColor(HUD_GOLD_BRIGHT),
+                                    Face::Strong,
                                     SelectedUnitStatsText,
                                 ));
                                 // Active training bar + clickable production queue for the focused building.
@@ -3276,7 +3291,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                     track.spawn((
                                                         Text::new(""),
                                                         TextFont {
-                                                            font_size: FontSize::Px(10.5),
+                                                            font_size: FontSize::Px(13.0),
                                                             ..default()
                                                         },
                                                         TextColor(Color::WHITE),
@@ -3287,7 +3302,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                                 bar.spawn((
                                                     Text::new(HUD_CANCEL_MARK),
                                                     TextFont {
-                                                        font_size: FontSize::Px(13.0),
+                                                        font_size: FontSize::Px(15.0),
                                                         ..default()
                                                     },
                                                     TextColor(HUD_CRIMSON),
@@ -3357,7 +3372,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: FontSize::Px(9.0),
+                                        font_size: FontSize::Px(12.0),
                                         ..default()
                                     },
                                     TextColor(Color::srgb(0.62, 0.88, 0.98)),
@@ -3371,10 +3386,11 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 txt_col.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: FontSize::Px(10.5),
+                                        font_size: FontSize::Px(13.0),
                                         ..default()
                                     },
-                                    TextColor(HUD_GREEN),
+                                    TextColor(TILE_GOOD_TEXT),
+                                    Face::Strong,
                                     HudSelectionText,
                                 ));
                             });
@@ -3615,6 +3631,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             bottom: Val::Px(232.0),
             width: Val::Px(248.0),
             flex_direction: FlexDirection::ColumnReverse,
+            align_items: AlignItems::FlexStart,
             row_gap: Val::Px(4.0),
             ..default()
         },
@@ -3773,7 +3790,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         btn.spawn((
                             Text::new(""),
                             TextFont {
-                                font_size: FontSize::Px(11.0),
+                                font_size: FontSize::Px(13.0),
                                 ..default()
                             },
                             TextColor(HUD_GOLD),
@@ -3783,7 +3800,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         btn.spawn((
                             Text::new(caption),
                             TextFont {
-                                font_size: FontSize::Px(9.5),
+                                font_size: FontSize::Px(12.0),
                                 ..default()
                             },
                             TextColor(Color::srgb(0.86, 0.84, 0.74)),
@@ -4498,8 +4515,8 @@ pub(crate) fn spawn_resource_readouts(
 ) {
     let icon = |name: &str| icons.get(&format!("ResourceDisplay_Resource_{name}_56x56"));
     spawn_inline_resource(bar, icon("Manpower"), "400 +270", HUD_GOLD, manpower);
-    spawn_inline_resource(bar, icon("Munitions"), "60 +18", HUD_RED, munitions);
-    spawn_inline_resource(bar, icon("Fuel"), "30 +12", HUD_GREEN, fuel);
+    spawn_inline_resource(bar, icon("Munitions"), "60 +18", MUNITIONS_TEXT, munitions);
+    spawn_inline_resource(bar, icon("Fuel"), "30 +12", FUEL_TEXT, fuel);
     spawn_inline_resource(bar, icon("Popcap"), "5/100", HUD_GOLD, popcap);
 }
 
@@ -4531,7 +4548,7 @@ fn spawn_inline_resource<M: Component>(
             row.spawn((
                 Text::new(initial),
                 TextFont {
-                    font_size: FontSize::Px(13.0),
+                    font_size: FontSize::Px(16.0),
                     ..default()
                 },
                 TextColor(color),
@@ -4615,7 +4632,7 @@ fn tile_has_progress(action: GuiAction) -> bool {
     )
 }
 
-/// A status colour as a tile's 10 px caption wears it: the dark HUD red and green lightened
+/// A status colour as a tile's small caption wears it: the dark HUD red and green lightened
 /// until they read on the caption's backing under the locked tile's veil.
 pub(crate) fn tile_caption_color(color: Color) -> Color {
     if color == HUD_CRIMSON {
@@ -4711,7 +4728,7 @@ fn spawn_coh2_grid_tile_inner(
                 btn.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(if reinforce { 10.0 } else { 13.0 }),
+                        font_size: FontSize::Px(if reinforce { 12.0 } else { 14.0 }),
                         ..default()
                     },
                     TextColor(HUD_GOLD_BRIGHT),
@@ -4788,7 +4805,7 @@ fn spawn_coh2_grid_tile_inner(
                 // `sync_tile_keys` writes the key of the place the tile is put on.
                 Text::new(if action == GuiAction::CloseBuildSubmenu { BUILD_MENU_BACK_HOTKEY } else { "" }),
                 TextFont {
-                    font_size: FontSize::Px(11.0),
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
@@ -4807,7 +4824,7 @@ fn spawn_coh2_grid_tile_inner(
             btn.spawn((
                 Text::new(cost_badge),
                 TextFont {
-                    font_size: FontSize::Px(10.0),
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD_BRIGHT),
@@ -6017,7 +6034,7 @@ fn spawn_inline_queue_tile(strip: &mut ChildSpawnerCommands<'_>, slot: usize) {
             tile.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(10.0),
+                    font_size: FontSize::Px(12.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
@@ -6062,7 +6079,7 @@ fn spawn_inline_queue_tile(strip: &mut ChildSpawnerCommands<'_>, slot: usize) {
             tile.spawn((
                 Text::new(HUD_CANCEL_MARK),
                 TextFont {
-                    font_size: FontSize::Px(10.0),
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(HUD_CRIMSON),
@@ -6255,7 +6272,7 @@ pub fn sync_top_right_roster(
                         sh.spawn((
                             Text::new(format!("{}", sq.models)),
                             TextFont {
-                                font_size: FontSize::Px(10.5),
+                                font_size: FontSize::Px(13.0),
                                 ..default()
                             },
                             TextColor(Color::WHITE),
@@ -6381,7 +6398,7 @@ pub fn sync_top_right_roster(
                                     ubox.spawn((
                                         Text::new(""),
                                         TextFont {
-                                            font_size: FontSize::Px(8.5),
+                                            font_size: FontSize::Px(12.0),
                                             ..default()
                                         },
                                         TextColor(HUD_GOLD_BRIGHT),
@@ -6435,7 +6452,7 @@ pub fn sync_top_right_roster(
                             pill.spawn((
                                 Text::new(""),
                                 TextFont {
-                                    font_size: FontSize::Px(10.5),
+                                    font_size: FontSize::Px(12.0),
                                     ..default()
                                 },
                                 TextColor(Color::WHITE),
@@ -7657,11 +7674,12 @@ fn spawn_selected_status_row(parent: &mut ChildSpawnerCommands, icons: &UiIconBa
                 chip.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(10.5),
+                        font_size: FontSize::Px(13.0),
                         ..default()
                     },
                     TextColor(COVER_GREEN),
                     Pickable::IGNORE,
+                    Face::Strong,
                     SelectedStatusWidget::CoverText,
                 ));
             });
@@ -7691,18 +7709,19 @@ fn spawn_selected_status_row(parent: &mut ChildSpawnerCommands, icons: &UiIconBa
                 pill.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(10.5),
+                        font_size: FontSize::Px(13.0),
                         ..default()
                     },
                     TextColor(Color::BLACK),
                     Pickable::IGNORE,
+                    Face::Strong,
                     SelectedStatusWidget::SuppressionText,
                 ));
             });
             row.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(10.5),
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
@@ -7711,6 +7730,7 @@ fn spawn_selected_status_row(parent: &mut ChildSpawnerCommands, icons: &UiIconBa
                     ..default()
                 },
                 Pickable::IGNORE,
+                Face::Strong,
                 SelectedStatusWidget::SlotsText,
             ));
             for (widget, w, h) in [
@@ -7736,7 +7756,7 @@ fn spawn_selected_status_row(parent: &mut ChildSpawnerCommands, icons: &UiIconBa
             row.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(10.5),
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(HUD_CRITICAL_ORANGE),
@@ -7745,6 +7765,7 @@ fn spawn_selected_status_row(parent: &mut ChildSpawnerCommands, icons: &UiIconBa
                     ..default()
                 },
                 Pickable::IGNORE,
+                Face::Strong,
                 SelectedStatusWidget::CriticalsText,
             ));
         });
@@ -7758,7 +7779,7 @@ fn spawn_reinforce_progress_row(parent: &mut ChildSpawnerCommands) {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 width: Val::Percent(100.0),
-                height: Val::Px(16.0),
+                height: Val::Px(18.0),
                 padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 display: Display::None,
@@ -7785,11 +7806,12 @@ fn spawn_reinforce_progress_row(parent: &mut ChildSpawnerCommands) {
             prow.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(10.0),
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.82, 0.95, 1.0)),
                 Pickable::IGNORE,
+                Face::Strong,
                 SelectedStatusWidget::ReinforceText,
             ));
         });
@@ -8205,15 +8227,7 @@ pub fn update_commander_hud(
             Without<CommanderSlotBadge>,
         ),
     >,
-    mut tip_body_q: Query<
-        &mut Text,
-        (
-            With<TooltipBodyText>,
-            Without<TooltipTitleText>,
-            Without<CommanderCpNumberText>,
-            Without<CommanderSlotBadge>,
-        ),
-    >,
+    mut tip_words: Query<&mut tooltip::TooltipWords>,
     mut cp_fill_q: Query<
         &mut Node,
         (
@@ -8391,10 +8405,14 @@ pub fn update_commander_hud(
     }
     if let Some((title, body)) = tip {
         if let Ok(mut t) = tip_title_q.single_mut() {
-            set_neq!(t.0, title);
+            // Without the key [`name_the_tile_key_in_its_tooltip`] puts behind it: taking that
+            // off and putting it back would set the title anew in every frame.
+            if title_without_key(&t.0) != title_without_key(&title) {
+                t.0 = title;
+            }
         }
-        if let Ok(mut t) = tip_body_q.single_mut() {
-            set_neq!(t.0, body);
+        if let Ok(mut words) = tip_words.single_mut() {
+            words.set_if_neq(tooltip::TooltipWords(body));
         }
     }
 }
@@ -9464,8 +9482,8 @@ fn squad_upgrade_munitions(upgrade: SquadUpgrade) -> f32 {
 const KILL_COUNTER_CIRCLE_PX: f32 = 20.0;
 /// Same medal on a top-right roster card, beside the 11px vet stars.
 const ROSTER_KILL_COUNTER_PX: f32 = 12.0;
-const PORTRAIT_KILL_COUNTER_FONT: f32 = 11.5;
-const ROSTER_KILL_COUNTER_FONT: f32 = 8.0;
+const PORTRAIT_KILL_COUNTER_FONT: f32 = 13.0;
+const ROSTER_KILL_COUNTER_FONT: f32 = 12.0;
 
 /// `TaskbarBridge_KC` is 38×29. The round medal, excluding the right-hand drop-shadow
 /// smear (alpha ≥ 180 out to x=34 on rows y=9..=15), is the inclusive box (1, 0, 27, 27).
@@ -9475,10 +9493,9 @@ const KC_DISC_MIN_X: f32 = 1.0;
 const KC_DISC_MIN_Y: f32 = 0.0;
 const KC_DISC_MAX_X: f32 = 27.0;
 const KC_DISC_MAX_Y: f32 = 27.0;
-/// Fira Mono digits sit 0.01 em above the line-box center
-/// (ascent 935, descent −265, cap height 690, unitsPerEm 1000). A positive top
-/// margin nudges the glyph down onto the disc.
-const KC_DIGIT_BASELINE_EM: f32 = (265.0 + 690.0 / 2.0 - (935.0 + 265.0) / 2.0) / 1000.0;
+/// Barlow's digits sit 0.05 em under the line-box center (ascent 1000, descent −200, cap
+/// height 700, unitsPerEm 1000): this much of a top margin lifts them onto the disc.
+const KC_DIGIT_BASELINE_EM: f32 = (200.0 + 700.0 / 2.0 - (1000.0 + 200.0) / 2.0) / 1000.0;
 
 /// UI-pixel shift that puts a centered digit on the visible `TaskbarBridge_KC` disc
 /// when the 38×29 sprite is stretched into a `display_w`×`display_h` box.
@@ -12148,13 +12165,13 @@ fn spawn_commander_preview_card(commands: &mut Commands) {
     commands
         .spawn((
             commander_card_node(),
-            BackgroundColor(COMMANDER_CARD_BG),
-            BorderColor::all(COMMANDER_CARD_EDGE),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             ZIndex(COMMANDER_PREVIEW_Z),
             GlobalZIndex(COMMANDER_PREVIEW_Z),
             Pickable::IGNORE,
             CommanderPreviewCard,
-            Chrome::Plate(Plate::Tooltip),
+            (HudWindow, DarkGround, Skin::Tip),
             FactionHudRoot,
         ))
         .with_children(|card| spawn_commander_card_body(card, CommanderCardHost::Match));
@@ -12235,8 +12252,8 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildSpawnerCommands<'_>, hos
             Pickable::IGNORE,
         ))
         .with_children(|titles| {
-            titles.spawn((text(21.0, HUD_GOLD_BRIGHT, CommanderPreviewText::Title), HudTitle));
-            titles.spawn(text(12.0, HUD_GOLD, CommanderPreviewText::Subtitle));
+            titles.spawn((text(26.0, GOLD, CommanderPreviewText::Title), HudTitle));
+            titles.spawn(text(15.0, MUTED, CommanderPreviewText::Subtitle));
         });
     });
     card.spawn((
@@ -12298,20 +12315,18 @@ pub(crate) fn spawn_commander_card_body(card: &mut ChildSpawnerCommands<'_>, hos
                                 BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.92)),
                                 Pickable::IGNORE,
                             ))
-                            .with_child(text(11.5, HUD_GOLD_BRIGHT, CommanderPreviewText::Cp(i)));
+                            .with_child((text(14.0, GOLD, CommanderPreviewText::Cp(i)), Face::Strong));
                     });
-                    let white = Color::srgb(0.96, 0.96, 0.94);
-                    let grey = Color::srgb(0.82, 0.84, 0.86);
                     col.spawn((
-                        text(13.0, white, CommanderPreviewText::Name(i)),
+                        text(16.0, PAPER, CommanderPreviewText::Name(i)),
                         TextLayout::justify(Justify::Center),
                         HudTitle,
                     ));
-                    for line in [
-                        text(11.5, HUD_GOLD, CommanderPreviewText::Terms(i)),
-                        text(11.5, grey, CommanderPreviewText::Blurb(i)),
+                    for (line, face) in [
+                        (text(14.0, HUD_GOLD, CommanderPreviewText::Terms(i)), Face::Strong),
+                        (text(14.0, MUTED, CommanderPreviewText::Blurb(i)), Face::Body),
                     ] {
-                        col.spawn((line, TextLayout::justify(Justify::Center)));
+                        col.spawn((line, face, TextLayout::justify(Justify::Center)));
                     }
                 });
         }
@@ -13861,11 +13876,14 @@ pub fn kit_upgrade_letters(
 
 /// `title` with the key its tile answers to, in place of the one it named a frame ago.
 fn title_with_key(title: &str, key: &str) -> String {
-    let bare = match title.rfind(" [") {
+    format!("{} [{key}]", title_without_key(title))
+}
+
+fn title_without_key(title: &str) -> &str {
+    match title.rfind(" [") {
         Some(at) if title.ends_with(']') => &title[..at],
         _ => title,
-    };
-    format!("{bare} [{key}]")
+    }
 }
 
 /// The tooltip of a tile names the key printed on that tile, which follows the place the tile
@@ -17190,6 +17208,7 @@ pub struct CardClickInput<'w, 's> {
     keybinds: Option<Res<'w, crate::keybinds::KeybindConfig>>,
     chat: Option<Res<'w, crate::chat_ping::ChatState>>,
     lobby: Option<Res<'w, crate::lobby::LobbyState>>,
+    pause: Option<Res<'w, PauseMenuState>>,
     windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     node_geom: Query<'w, 's, (&'static UiGlobalTransform, &'static ComputedNode)>,
     node_ranks: Query<'w, 's, &'static bevy::ui::ComputedStackIndex>,
@@ -17233,6 +17252,7 @@ pub fn handle_command_gui_clicks(
         keybinds,
         chat,
         lobby,
+        pause,
         windows,
         node_geom,
         node_ranks,
@@ -17262,6 +17282,7 @@ pub fn handle_command_gui_clicks(
     // where both have the key of the same order (Classic): one press gives both orders.
     let typing_or_menu = chat.as_deref().is_some_and(|c| c.typing)
         || lobby.as_deref().is_some_and(|l| l.open)
+        || pause.as_deref().is_some_and(|p| p.open || p.input_frozen)
         || keybinds.as_deref().is_some_and(|k| k.modal_open);
     let mut grid_tiles: Vec<Entity> = Vec::new();
     if let Some(keys) = keys.as_deref().filter(|_| !typing_or_menu && !replay_active) {
@@ -17270,6 +17291,14 @@ pub fn handle_command_gui_clicks(
             .filter(|(key, _)| key.0.as_ref().is_some_and(|chord| chord.just_pressed(keys)))
             .map(|(_, parent)| parent.parent());
         grid_tiles.extend(pressed.filter(|tile| node_geom.get(*tile).is_ok_and(|(_, node)| !node.is_empty())));
+    }
+    // The commander's bar has keys of its own.
+    let slot = keybinds.as_deref().zip(keys.as_deref()).filter(|_| !typing_or_menu && !replay_active).and_then(|(kb, keys)| {
+        crate::keybinds::COMMANDER_ABILITIES.iter().position(|action| kb.just_pressed(*action, keys))
+    });
+    if let Some(slot) = slot {
+        let tile = interaction_q.iter().find(|(_, _, action, ..)| **action == GuiAction::CommanderSlot(slot)).map(|tile| tile.0);
+        grid_tiles.extend(tile.filter(|tile| node_geom.get(*tile).is_ok_and(|(_, node)| !node.is_empty())));
     }
     grid_tiles.sort_unstable();
     let lets_out = |tile: &Entity| {
@@ -17285,6 +17314,7 @@ pub fn handle_command_gui_clicks(
         ctrl.card_took_key = !grid_tiles.is_empty();
     }
 
+    let shift = keys.as_deref().is_some_and(crate::input::shift_held);
     let local_pid = sim.local_player_id;
     let (mp, mun, fuel, hq, commander, cp, p0_faction, local_team) = {
         let p0 = sim
@@ -18736,6 +18766,13 @@ pub fn handle_command_gui_clicks(
                             }]);
                         }
                     }
+                }
+                GuiAction::SelectSquad(sid) if shift => {
+                    // One more squad, or one less; a second click is no double click.
+                    *last_card_click = None;
+                    crate::input::toggle_squad(&mut ctrl, sid);
+                    modal.force_base_card = false;
+                    sfx.write(GameSfx::UiClick);
                 }
                 GuiAction::SelectSquad(sid) => {
                     let now = time.elapsed_secs_f64();
@@ -21014,7 +21051,7 @@ fn spawn_replay_button(row: &mut ChildSpawnerCommands, button: ReplayHudButton, 
     .with_child((
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(12.0),
+            font_size: FontSize::Px(14.0),
             ..default()
         },
         TextColor(HUD_GOLD),
@@ -21064,7 +21101,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                 row.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(13.0),
+                        font_size: FontSize::Px(15.0),
                         ..default()
                     },
                     TextColor(HUD_GOLD),
@@ -21075,6 +21112,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                     },
                     Pickable::IGNORE,
                     TextLayout::no_wrap(),
+                    Face::Strong,
                     HudOverlayText::ReplayTitle,
                 ));
                 row.spawn((
@@ -21093,20 +21131,22 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
                 ))
                 .with_child((
                     Text::new(""),
-                    TextFont { font_size: FontSize::Px(13.0), ..default() },
+                    TextFont { font_size: FontSize::Px(14.0), ..default() },
                     TextColor(Color::WHITE),
                     TextLayout::no_wrap(),
                     Pickable::IGNORE,
+                    Face::Strong,
                     HudOverlayText::ReplayPov,
                 ));
                 row.spawn((
                     Text::new("00:00 / 00:00"),
                     TextFont {
-                        font_size: FontSize::Px(13.0),
+                        font_size: FontSize::Px(15.0),
                         ..default()
                     },
                     TextColor(Color::WHITE),
                     Pickable::IGNORE,
+                    Face::Strong,
                     HudOverlayText::ReplayTimeline,
                 ));
             });
@@ -21194,11 +21234,12 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
         .with_child((
             Text::new(""),
             TextFont {
-                font_size: FontSize::Px(12.0),
+                font_size: FontSize::Px(14.0),
                 ..default()
             },
             TextColor(HUD_CRIMSON),
             Pickable::IGNORE,
+            Face::Strong,
             HudOverlayText::TargetBlock,
         ));
 
@@ -21239,7 +21280,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
             hint.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.96, 0.90, 0.72)),
@@ -21600,10 +21641,10 @@ pub fn sync_battlefield_event_feed(
         }
         let (glyph, accent) = match ev.kind {
             SimEventKind::PointCaptured => ("VP", Color::srgb(0.45, 0.85, 1.0)),
-            SimEventKind::PointLost => ("!", HUD_RED),
+            SimEventKind::PointLost => ("!", HUD_CRIMSON),
             SimEventKind::InfantryUnderAttack => ("X", HUD_GOLD_BRIGHT),
-            SimEventKind::VehicleUnderAttack => ("V", HUD_RED),
-            SimEventKind::SquadReady => ("+", HUD_GREEN),
+            SimEventKind::VehicleUnderAttack => ("V", HUD_CRIMSON),
+            SimEventKind::SquadReady => ("+", TILE_GOOD_TEXT),
             SimEventKind::VeterancyUp => ("V+", HUD_GOLD_BRIGHT),
             SimEventKind::AbilityReady => ("Rdy", HUD_GOLD),
             SimEventKind::BuildingComplete | SimEventKind::UnitReady => {
@@ -21615,7 +21656,7 @@ pub fn sync_battlefield_event_feed(
             .spawn((
                 Button,
                 Node {
-                    width: Val::Px(242.0),
+                    min_width: Val::Px(242.0),
                     height: Val::Px(26.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
@@ -21655,7 +21696,7 @@ pub fn sync_battlefield_event_feed(
                         r.spawn((
                             Text::new(glyph),
                             TextFont {
-                                font_size: FontSize::Px(13.0),
+                                font_size: FontSize::Px(15.0),
                                 ..default()
                             },
                             TextColor(accent),
@@ -21665,10 +21706,13 @@ pub fn sync_battlefield_event_feed(
                 r.spawn((
                     Text::new(ev.label.clone()),
                     TextFont {
-                        font_size: FontSize::Px(11.5),
+                        font_size: FontSize::Px(14.0),
                         ..default()
                     },
+                    Face::Strong,
                     TextColor(Color::srgb(0.95, 0.94, 0.90)),
+                    // A long name makes the row longer, not higher.
+                    TextLayout::no_wrap(),
                 ));
             })
             .id();
@@ -21683,6 +21727,7 @@ pub fn spawn_pause_menu(commands: &mut Commands) {
     commands
         .spawn((
             PauseMenuRoot,
+            HudWindow,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
@@ -21700,73 +21745,40 @@ pub fn spawn_pause_menu(commands: &mut Commands) {
             GlobalZIndex(215),
         ))
         .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: Val::Px(PAUSE_MENU_WIDTH_PX),
-                    max_height: Val::Percent(94.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Stretch,
-                    row_gap: Val::Px(6.0),
-                    padding: UiRect::all(Val::Px(20.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-                Chrome::Plate(Plate::Dialog),
-                BackgroundColor(Color::srgba(0.06, 0.08, 0.10, 0.96)),
-                BorderColor::all(Color::srgba(0.56, 0.62, 0.68, 0.92)),
-            ))
-            .with_children(|box_node| {
-                box_node
-                    .spawn(Node {
-                        justify_content: JustifyContent::Center,
-                        padding: UiRect::bottom(Val::Px(6.0)),
-                        margin: UiRect::bottom(Val::Px(2.0)),
-                        border: UiRect::bottom(Val::Px(1.0)),
-                        flex_shrink: 0.0,
-                        ..default()
-                    })
-                    .insert(BorderColor::all(Color::srgba(0.46, 0.52, 0.58, 0.70)))
-                    .with_child((
-                        Text::new("Game Paused"),
-                        TextFont {
-                            font_size: FontSize::Px(22.0),
-                            ..default()
-                        },
-                        TextColor(HUD_GOLD),
-                    ));
-
+            let node = Node {
+                width: Val::Px(PAUSE_MENU_WIDTH_PX),
+                max_height: Val::Percent(96.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                row_gap: Val::Px(PAUSE_MENU_GAP_PX),
+                padding: UiRect::all(Val::Px(PAUSE_MENU_PADDING_PX)),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            };
+            sheet(root, Skin::Window, node, (), |menu| {
+                menu.spawn((
+                    Text::new("GAME PAUSED"),
+                    TextFont { font_size: FontSize::Px(PAUSE_MENU_TITLE_PX), ..default() },
+                    TextColor(PAPER),
+                    Node { align_self: AlignSelf::Center, flex_shrink: 0.0, ..default() },
+                ));
+                hairline(menu);
                 for (label, kind) in PAUSE_MENU_ENTRIES {
-                    box_node
-                        .spawn((
-                            Button,
-                            kind,
-                            Node {
-                                height: Val::Px(PAUSE_MENU_BUTTON_H_PX),
-                                min_height: Val::Px(PAUSE_MENU_BUTTON_H_PX),
-                                flex_shrink: 0.0,
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border: UiRect::all(Val::Px(1.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.14, 0.17, 0.21, 0.96)),
-                            BorderColor::all(Color::srgba(0.58, 0.64, 0.70, 0.85)),
-                        ))
-                        .with_children(|btn| {
-                            btn.spawn((
-                                Text::new(label),
-                                TextFont {
-                                    font_size: FontSize::Px(15.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(0.95, 0.95, 0.93)),
-                                Pickable::IGNORE,
-                            ));
-                        });
+                    // Going on is the one thing to press here.
+                    let (look, height, size) = match kind {
+                        PauseMenuBtn::Resume => (ThemedButton::Cta, PAUSE_MENU_RESUME_H_PX, 20.0),
+                        _ => (ThemedButton::Entry, PAUSE_MENU_BUTTON_H_PX, 18.0),
+                    };
+                    let (fill, edge) = pause_button_colors(kind);
+                    button(menu, (kind, look), label, (), Val::Percent(100.0), height, size, fill, edge);
                 }
             });
         });
+}
+
+/// What a button of the pause menu is painted, before the theme has its say.
+fn pause_button_colors(kind: PauseMenuBtn) -> (Color, Color) {
+    if kind == PauseMenuBtn::Resume { (GO, GO_EDGE) } else { (ROW_BG, STEEL_EDGE) }
 }
 
 /// Toggles the centered `[ESC]` Pause Menu in-game and handles its buttons.
@@ -21783,7 +21795,7 @@ pub fn handle_pause_menu(
     mut sfx: MessageWriter<GameSfx>,
     mut app_exit: MessageWriter<bevy::app::AppExit>,
     mut root_q: Query<&mut Node, (With<PauseMenuRoot>, Without<PauseMenuBtn>)>,
-    mut btn_q: Query<(Entity, &Interaction, &PauseMenuBtn, &mut BackgroundColor, &mut Node), With<Button>>,
+    mut btn_q: Query<(Entity, Ref<Interaction>, &PauseMenuBtn, &mut BackgroundColor, &mut Node), With<Button>>,
     // Same press-edge rule as the command card: a held click must not repeat.
     press_q: Query<
         (Entity, &Interaction),
@@ -21871,11 +21883,11 @@ pub fn handle_pause_menu(
     for (entity, inter, &btn, mut bg, mut node) in &mut btn_q {
         let shown = pause_button_shown(btn, single_player);
         set_neq!(node.display, if shown { Display::Flex } else { Display::None });
-        set_neq!(*bg, match *inter {
-            Interaction::Pressed => BackgroundColor(Color::srgba(0.28, 0.36, 0.46, 0.98)),
-            Interaction::Hovered => BackgroundColor(Color::srgba(0.22, 0.27, 0.34, 0.98)),
-            Interaction::None => BackgroundColor(Color::srgba(0.14, 0.17, 0.21, 0.96)),
-        });
+        // Only at a change: in between, the theme has painted over it.
+        if inter.is_changed() {
+            let (fill, edge) = pause_button_colors(btn);
+            bg.0 = button_hover_style(fill, edge, *inter).0;
+        }
         if button_click_should_fire(
             press_edges.contains(&entity),
             *inter == Interaction::Pressed,
@@ -22018,9 +22030,10 @@ pub fn spawn_match_vote_banners(commands: &mut Commands) {
     commands
         .spawn((
             TacticalPauseBanner,
+            (HudWindow, DarkGround, Skin::Room),
             banner(64.0),
-            BackgroundColor(Color::srgba(0.05, 0.07, 0.10, 0.90)),
-            BorderColor::all(Color::srgba(0.95, 0.78, 0.30, 0.90)),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             ZIndex(210),
             GlobalZIndex(210),
         ))
@@ -22030,15 +22043,16 @@ pub fn spawn_match_vote_banners(commands: &mut Commands) {
                 font_size: FontSize::Px(16.0),
                 ..default()
             },
-            TextColor(Color::srgb(1.0, 0.86, 0.38)),
+            TextColor(GOLD),
             Pickable::IGNORE,
         ));
     commands
         .spawn((
             SurrenderVoteBanner,
+            (HudWindow, DarkGround, Skin::Room),
             banner(100.0),
-            BackgroundColor(Color::srgba(0.12, 0.04, 0.04, 0.92)),
-            BorderColor::all(Color::srgba(0.92, 0.36, 0.30, 0.92)),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             ZIndex(211),
             GlobalZIndex(211),
         ))
@@ -22050,33 +22064,15 @@ pub fn spawn_match_vote_banners(commands: &mut Commands) {
                     font_size: FontSize::Px(15.0),
                     ..default()
                 },
-                TextColor(Color::srgb(0.98, 0.90, 0.86)),
+                Face::Strong,
+                TextColor(PAPER),
                 Pickable::IGNORE,
             ));
-            for (label, btn, color) in [
-                ("Accept", SurrenderVoteBtn::Accept, Color::srgba(0.18, 0.40, 0.20, 0.96)),
-                ("Decline", SurrenderVoteBtn::Decline, Color::srgba(0.42, 0.14, 0.12, 0.96)),
+            for (label, btn, fill, edge) in [
+                ("Accept", SurrenderVoteBtn::Accept, ROW_BG, STEEL_EDGE),
+                ("Decline", SurrenderVoteBtn::Decline, STOP_BG, STEEL_EDGE),
             ] {
-                row.spawn((
-                    Button,
-                    btn,
-                    Node {
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(color),
-                    BorderColor::all(Color::srgba(0.85, 0.85, 0.82, 0.85)),
-                ))
-                .with_child((
-                    Text::new(label),
-                    TextFont {
-                        font_size: FontSize::Px(13.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.96, 0.96, 0.94)),
-                    Pickable::IGNORE,
-                ));
+                button(row, (btn, ThemedButton::Chip), label, (), Val::Px(76.0), 26.0, 15.0, fill, edge);
             }
         });
 }
@@ -27835,7 +27831,7 @@ mod m11_w3_lane_a_hud_tests {
             PORTRAIT_KILL_COUNTER_FONT,
         );
         // Disc center (14, 13.5) against the 38×29 bitmap center (18.5, 14), plus the
-        // Fira Mono digit sitting 0.01 em above the line box.
+        // digit sitting 0.05 em under the middle of the line box.
         assert!((dx - (14.0 - 18.5) * (20.0 / 38.0)).abs() < 1e-4);
         assert!(
             (dy - ((13.5 - 14.0) * (20.0 / 29.0)
@@ -27851,7 +27847,7 @@ mod m11_w3_lane_a_hud_tests {
             Justify::Center
         );
         let font = w.get::<TextFont>(text).unwrap();
-        assert!((11.0..=12.0).contains(&crate::engine_helpers::font_px(font)));
+        assert!((12.0..=14.0).contains(&crate::engine_helpers::font_px(font)));
         for (kills, want) in [(0, "0"), (3, "3"), (12, "12")] {
             assert_eq!(kill_count_label(kills), want);
         }
@@ -34812,7 +34808,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                         btn.spawn((
                             Text::new(glyph),
                             TextFont {
-                                font_size: FontSize::Px(10.0),
+                                font_size: FontSize::Px(13.0),
                                 ..default()
                             },
                             TextColor(HUD_GOLD),
@@ -34824,7 +34820,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
             root.spawn((
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(11.0),
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD_BRIGHT),
@@ -34838,6 +34834,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                 BackgroundColor(Color::srgba(0.04, 0.05, 0.06, 0.88)),
                 Visibility::Hidden,
                 Pickable::IGNORE,
+                Face::Strong,
                 MinimapButtonTooltip,
             ));
         });
@@ -35705,7 +35702,7 @@ fn spawn_demo_charge_decorator(
             btn.spawn((
                 Text::new(label),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(if progress.is_some() {
@@ -35927,7 +35924,7 @@ pub fn m26_action_label(
                 return None;
             }
             crate::input::m26_cancel_target(world, pid, ctrl.selected_building, ctrl.selected_defense)
-                .map(|t| format!("{} [Del]", t.label()))
+                .map(|t| t.label().to_string())
         }
         M26ActionButton::EmergencyEngineers => world
             .can_call_emergency_engineers(pid)
@@ -36020,7 +36017,7 @@ fn spawn_m26_action_bar(commands: &mut Commands) {
                     b.spawn((
                         Text::new(""),
                         TextFont {
-                            font_size: FontSize::Px(13.0),
+                            font_size: FontSize::Px(14.0),
                             ..default()
                         },
                         TextColor(HUD_GOLD_BRIGHT),
@@ -36043,6 +36040,7 @@ pub fn handle_m26_action_bar(
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     mut buttons: Query<(&Interaction, &M26ActionButton, &mut Node)>,
     mut labels: Query<(&M26ActionLabel, &mut Text)>,
+    keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
     mut held: Local<bool>,
 ) {
     if buttons.is_empty() {
@@ -36068,9 +36066,12 @@ pub fn handle_m26_action_bar(
         if node.display != display {
             node.display = display;
         }
-        let Some(label) = label else {
+        let Some(mut label) = label else {
             continue;
         };
+        if button == M26ActionButton::CancelOrScuttle {
+            label = crate::keybinds::KeybindConfig::with_key(&label, crate::keybinds::KeyAction::CancelProduction, keybinds.as_deref());
+        }
         for (tag, mut text) in &mut labels {
             if tag.0 == button && text.0 != label {
                 text.0 = label.clone();
@@ -37137,7 +37138,7 @@ fn spawn_transport_panel_row(parent: &mut ChildSpawnerCommands) {
                 .with_children(|b| {
                     b.spawn((
                         Text::new(""),
-                        TextFont { font_size: FontSize::Px(8.5), ..default() },
+                        TextFont { font_size: FontSize::Px(12.0), ..default() },
                         TextColor(Color::srgb(0.86, 0.88, 0.82)),
                         Pickable::IGNORE,
                         TransportPanelLabel(i),
@@ -37558,7 +37559,7 @@ fn spawn_construction_bar(commands: &mut Commands, icons: Option<&UiIconBank>, d
                     root.spawn((
                         Text::new("+"),
                         TextFont {
-                            font_size: FontSize::Px(10.0),
+                            font_size: FontSize::Px(13.0),
                             ..default()
                         },
                         TextColor(HUD_GOLD_BRIGHT),
@@ -37608,11 +37609,12 @@ fn spawn_construction_bar(commands: &mut Commands, icons: Option<&UiIconBank>, d
             root.spawn((
                 Text::new(construction_bar_label(0.0)),
                 TextFont {
-                    font_size: FontSize::Px(10.0),
+                    font_size: FontSize::Px(13.0),
                     ..default()
                 },
                 TextColor(HUD_GOLD),
                 Pickable::IGNORE,
+                Face::Strong,
                 ConstructionBarLabel(defense_id),
             ));
         });
@@ -38090,7 +38092,7 @@ fn spawn_under_attack_cue_row(commands: &mut Commands, icons: Option<&UiIconBank
                     r.spawn((
                         Text::new("!"),
                         TextFont {
-                            font_size: FontSize::Px(14.0),
+                            font_size: FontSize::Px(15.0),
                             ..default()
                         },
                         TextColor(accent),
@@ -38112,9 +38114,10 @@ fn spawn_under_attack_cue_row(commands: &mut Commands, icons: Option<&UiIconBank
             r.spawn((
                 Text::new(cue.label.clone()),
                 TextFont {
-                    font_size: FontSize::Px(11.5),
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
+                Face::Strong,
                 TextColor(Color::srgb(1.0, 0.90, 0.82)),
                 Pickable::IGNORE,
             ));
@@ -38395,7 +38398,7 @@ pub fn sync_guc_attack_flash(
                         o.spawn((
                             Text::new("X"),
                             TextFont {
-                                font_size: FontSize::Px(12.0),
+                                font_size: FontSize::Px(14.0),
                                 ..default()
                             },
                             TextColor(HUD_RED),
@@ -39152,7 +39155,7 @@ const TEAM_OVERLAY_PADDING: UiRect =
     UiRect { left: Val::Px(24.0), right: Val::Px(24.0), top: Val::Px(20.0), bottom: Val::Px(20.0) };
 /// The panel is as wide as its longest line or row of buttons. No row's text is narrower than
 /// this, a line of full banks, so the panel does not twitch with every resource tick.
-const TEAM_ROW_TEXT_W: f32 = 238.0;
+const TEAM_ROW_TEXT_W: f32 = 250.0;
 /// How far right of its row a commander's ability strip opens: past the padding and the edge.
 const TEAM_STRIP_CLEAR: f32 = 31.0;
 /// Most characters of a teammate's name, and of a commander's, on the panel.
@@ -39177,12 +39180,44 @@ pub enum M41HudText {
     RowTag(u8),
     /// Army and commander of row `n`.
     RowArmy(u8),
-    /// `MP / Mun / Fuel | Pop used/max` of row `n`.
-    RowStats(u8),
+    /// What row `n` has, one figure to a text, each in a place of its own.
+    RowFigure(u8, TeamFigure),
     /// Hover tooltip of the send buttons.
     Tooltip,
     OfferText(u8),
     RematchTitle,
+}
+
+/// What the Team Status panel says a teammate has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamFigure {
+    Manpower,
+    Munitions,
+    Fuel,
+    Population,
+}
+
+impl TeamFigure {
+    const ALL: [Self; 4] = [Self::Manpower, Self::Munitions, Self::Fuel, Self::Population];
+
+    /// In the colour of its resource, with room for four digits.
+    fn look(self) -> (Color, f32) {
+        match self {
+            Self::Manpower => (HUD_GOLD, 54.0),
+            Self::Munitions => (MUNITIONS_TEXT, 58.0),
+            Self::Fuel => (FUEL_TEXT, 60.0),
+            Self::Population => (PAPER, 72.0),
+        }
+    }
+
+    fn text(self, row: &TeamStatusRow) -> String {
+        match self {
+            Self::Manpower => format!("MP {:.0}", row.manpower.floor()),
+            Self::Munitions => format!("Mun {:.0}", row.munitions.floor()),
+            Self::Fuel => format!("Fuel {:.0}", row.fuel.floor()),
+            Self::Population => format!("Pop {}/{}", row.pop_used, row.pop_max),
+        }
+    }
 }
 
 /// A Milestone 41 HUD button.
@@ -39213,21 +39248,23 @@ fn m41_button(parent: &mut ChildSpawnerCommands, button: M41HudButton, label: &s
         .spawn((
             Button,
             button,
+            // The one that stands by itself over the battlefield; the others are on a sheet.
+            if button == M41HudButton::PinOverlay { ThemedButton::Pill } else { ThemedButton::Chip },
             Node {
                 width: Val::Px(width),
-                height: Val::Px(20.0),
+                height: Val::Px(22.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(REPLAY_IDLE_BG),
-            BorderColor::all(Color::srgba(0.54, 0.62, 0.70, 0.90)),
+            BackgroundColor(ROW_BG),
+            BorderColor::all(STEEL_EDGE),
         ))
         .with_child((
             Text::new(label),
-            TextFont { font_size: FontSize::Px(10.5), ..default() },
-            TextColor(HUD_GOLD),
+            TextFont { font_size: FontSize::Px(14.0), ..default() },
+            TextColor(PAPER),
             TextLayout::justify(Justify::Center),
             Pickable::IGNORE,
         ));
@@ -39238,6 +39275,7 @@ fn m41_text(parent: &mut ChildSpawnerCommands, role: M41HudText, size: f32, colo
         Text::new(""),
         TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
+        Face::Strong,
         Pickable::IGNORE,
         role,
     ));
@@ -39249,6 +39287,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
     commands
         .spawn((
             M41HudRoot,
+            (HudWindow, DarkGround),
             team_status::TeamColumn,
             Node {
                 position_type: PositionType::Absolute,
@@ -39262,9 +39301,10 @@ fn spawn_m41_hud(commands: &mut Commands) {
             GlobalZIndex(45),
         ))
         .with_children(|root| {
-            m41_button(root, M41HudButton::PinOverlay, "TEAM [Tab]", 84.0);
+            m41_button(root, M41HudButton::PinOverlay, "TEAM [Tab]", 92.0);
             root.spawn((
                 TeamOverlayPanel,
+                Skin::Room,
                 Node {
                     align_self: AlignSelf::FlexStart,
                     flex_direction: FlexDirection::Column,
@@ -39274,12 +39314,13 @@ fn spawn_m41_hud(commands: &mut Commands) {
                     display: Display::None,
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.04, 0.05, 0.065, 0.93)),
-                BorderColor::all(Color::srgba(0.62, 0.58, 0.40, 0.95)),
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
                 Interaction::default(),
             ))
             .with_children(|panel| {
-                m41_text(panel, M41HudText::OverlayHeader, 12.0, HUD_GOLD_BRIGHT);
+                m41_text(panel, M41HudText::OverlayHeader, 18.0, GOLD);
+                hairline(panel);
                 for row in 0..TEAM_OVERLAY_ROWS {
                     panel
                         .spawn((
@@ -39290,7 +39331,6 @@ fn spawn_m41_hud(commands: &mut Commands) {
                                 padding: UiRect::all(Val::Px(3.0)),
                                 ..default()
                             },
-                            BackgroundColor(Color::srgba(0.10, 0.11, 0.13, 0.85)),
                         ))
                         .with_children(|r| {
                             team_status::spawn_commander_well(r, row);
@@ -39303,28 +39343,36 @@ fn spawn_m41_hud(commands: &mut Commands) {
                             .with_children(|r| {
                                 let line = || Node { column_gap: Val::Px(5.0), ..default() };
                                 r.spawn(line()).with_children(|name| {
-                                    m41_text(name, M41HudText::RowName(row), 11.5, Color::WHITE);
-                                    m41_text(name, M41HudText::RowTag(row), 11.5, Color::WHITE);
+                                    m41_text(name, M41HudText::RowName(row), 15.0, PAPER);
+                                    m41_text(name, M41HudText::RowTag(row), 14.0, PAPER);
                                 });
-                                m41_text(r, M41HudText::RowArmy(row), 10.5, Color::srgb(0.78, 0.82, 0.86));
-                                m41_text(r, M41HudText::RowStats(row), 10.5, HUD_GOLD);
+                                m41_text(r, M41HudText::RowArmy(row), 13.0, MUTED);
+                                r.spawn(Node::default()).with_children(|figures| {
+                                    for what in TeamFigure::ALL {
+                                        let (color, width) = what.look();
+                                        figures.spawn(Node { width: Val::Px(width), ..default() }).with_children(|place| {
+                                            m41_text(place, M41HudText::RowFigure(row, what), 13.0, color);
+                                        });
+                                    }
+                                });
                                 r.spawn(Node { column_gap: Val::Px(4.0), ..default() }).with_children(|b| {
                                     for res in TransferResource::ALL {
-                                        m41_button(b, M41HudButton::Send { row, res }, &res.button_label(), 54.0);
+                                        m41_button(b, M41HudButton::Send { row, res }, &res.button_label(), 58.0);
                                     }
-                                    m41_button(b, M41HudButton::OfferUnits(row), "Offer to Ally", 78.0);
+                                    m41_button(b, M41HudButton::OfferUnits(row), "Offer to Ally", 86.0);
                                 });
                             });
                             team_status::spawn_ability_strip(r, row, TEAM_STRIP_CLEAR);
                         });
                 }
-                m41_text(panel, M41HudText::Tooltip, 10.0, Color::srgb(0.78, 0.82, 0.86));
+                m41_text(panel, M41HudText::Tooltip, 13.0, MUTED);
             });
         });
 
     commands
         .spawn((
             M41HudRoot,
+            (HudWindow, DarkGround),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
@@ -39341,21 +39389,22 @@ fn spawn_m41_hud(commands: &mut Commands) {
             for slot in 0..OFFER_TOASTS {
                 col.spawn((
                     OfferToast(slot),
+                    Skin::Room,
                     Node {
                         width: Val::Px(300.0),
                         flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(3.0),
-                        padding: UiRect::all(Val::Px(6.0)),
+                        row_gap: Val::Px(8.0),
+                        padding: UiRect::all(Val::Px(12.0)),
                         border: UiRect::all(Val::Px(1.0)),
                         display: Display::None,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.06, 0.09, 0.07, 0.95)),
-                    BorderColor::all(Color::srgba(0.42, 0.95, 0.46, 0.9)),
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
                     Interaction::default(),
                 ))
                 .with_children(|card| {
-                    m41_text(card, M41HudText::OfferText(slot), 11.0, Color::WHITE);
+                    m41_text(card, M41HudText::OfferText(slot), 14.0, PAPER);
                     card.spawn(Node {
                         flex_direction: FlexDirection::Row,
                         column_gap: Val::Px(6.0),
@@ -39373,6 +39422,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
         .spawn((
             M41HudRoot,
             RematchPanel,
+            (HudWindow, DarkGround, Skin::Room),
             Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(96.0),
@@ -39387,13 +39437,13 @@ fn spawn_m41_hud(commands: &mut Commands) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.94)),
-            BorderColor::all(Color::srgba(0.86, 0.74, 0.46, 0.95)),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             Interaction::default(),
             GlobalZIndex(236),
         ))
         .with_children(|panel| {
-            m41_text(panel, M41HudText::RematchTitle, 12.0, HUD_GOLD_BRIGHT);
+            m41_text(panel, M41HudText::RematchTitle, 16.0, GOLD);
             panel
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
@@ -39506,7 +39556,7 @@ fn m41_hud_text(role: M41HudText, view: &M41HudView, tooltip: &str) -> String {
             .rows
             .get(usize::from(i))
             .map(|r| {
-                let name = crate::postgame::clip_chars(&r.name.name, TEAM_NAME_CHARS);
+                let name = crate::player_names::clip_name(&r.name.name, TEAM_NAME_CHARS);
                 format!("{name}{}", if r.is_local { " (You)" } else { "" })
             })
             .unwrap_or_default(),
@@ -39522,20 +39572,7 @@ fn m41_hud_text(role: M41HudText, view: &M41HudView, tooltip: &str) -> String {
                 format!("{} - {commander}", r.faction.display_name())
             })
             .unwrap_or_default(),
-        M41HudText::RowStats(i) => view
-            .rows
-            .get(usize::from(i))
-            .map(|r| {
-                format!(
-                    "MP {:.0}  Mun {:.0}  Fuel {:.0}  |  Pop {}/{}",
-                    r.manpower.floor(),
-                    r.munitions.floor(),
-                    r.fuel.floor(),
-                    r.pop_used,
-                    r.pop_max,
-                )
-            })
-            .unwrap_or_default(),
+        M41HudText::RowFigure(i, what) => view.rows.get(usize::from(i)).map(|r| what.text(r)).unwrap_or_default(),
         M41HudText::Tooltip => tooltip.to_string(),
         M41HudText::OfferText(i) => view.offers.get(usize::from(i)).map(UnitOfferCard::text).unwrap_or_default(),
         M41HudText::RematchTitle => "Play again?".to_string(),
@@ -39554,7 +39591,7 @@ pub fn sync_m41_hud(
     lobby: Option<ResMut<crate::lobby::LobbyState>>,
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     presses: Query<(&Interaction, &M41HudButton), (Changed<Interaction>, With<Button>)>,
-    mut buttons: Query<(&Interaction, &M41HudButton, &mut Node, &mut BackgroundColor)>,
+    mut buttons: Query<(&Interaction, &M41HudButton, &mut Node, &mut BackgroundColor, &PaintedBox)>,
     mut panels: Query<
         (&mut Node, Option<&TeamOverlayPanel>, Option<&TeamOverlayRow>, Option<&OfferToast>, Option<&RematchPanel>, Option<&Interaction>),
         (
@@ -39621,7 +39658,7 @@ pub fn sync_m41_hud(
         // Nothing to send, so no line about it either: the panel stays small.
         String::new()
     };
-    for (interaction, button, mut node, mut bg) in &mut buttons {
+    for (interaction, button, mut node, mut bg, painted) in &mut buttons {
         let shown = m41_button_shown(*button, &view);
         let display = if shown { Display::Flex } else { Display::None };
         if node.display != display {
@@ -39642,21 +39679,15 @@ pub fn sync_m41_hud(
         let usable = match *button {
             M41HudButton::Send { res, .. } => can_send_resource(&sim.world, local, res),
             M41HudButton::OfferUnits(_) => !ctrl.selected.is_empty(),
-            M41HudButton::PinOverlay => !ctrl.team_overlay.pinned,
             _ => true,
         };
-        let color = if !usable && !matches!(button, M41HudButton::PinOverlay) {
-            Color::srgba(0.07, 0.07, 0.08, 0.85)
-        } else if matches!(button, M41HudButton::PinOverlay) && ctrl.team_overlay.pinned {
-            REPLAY_ACTIVE_BG
-        } else if *interaction != Interaction::None {
-            REPLAY_HOVER_BG
-        } else {
-            REPLAY_IDLE_BG
+        let color = match button {
+            M41HudButton::PinOverlay if ctrl.team_overlay.pinned => ROW_ON,
+            M41HudButton::PinOverlay => ROW_BG,
+            _ if !usable => OFF_BG,
+            _ => ROW_BG,
         };
-        if bg.0 != color {
-            bg.0 = color;
-        }
+        painted.give(&mut bg, button_hover_style(color, STEEL_EDGE, *interaction).0);
     }
     for (mut node, overlay, row, toast, rematch, interaction) in &mut panels {
         let shown = if overlay.is_some() {
@@ -41073,7 +41104,7 @@ mod m26_pass_2b_hud_tests {
         ctrl.selected_defense = Some(sb);
         assert_eq!(
             m26_action_label(&w, 0, &ctrl, M26ActionButton::CancelOrScuttle).as_deref(),
-            Some("Cancel Construction (Full Refund) [Del]")
+            Some("Cancel Construction (Full Refund)")
         );
         assert_eq!(
             m26_action_command(&w, 0, &ctrl, M26ActionButton::CancelOrScuttle),
@@ -41082,7 +41113,7 @@ mod m26_pass_2b_hud_tests {
         w.field_defenses.last_mut().unwrap().build_progress = 1.0;
         assert_eq!(
             m26_action_label(&w, 0, &ctrl, M26ActionButton::CancelOrScuttle).as_deref(),
-            Some("Destroy / Scuttle [Del]")
+            Some("Destroy / Scuttle")
         );
         // A squad selection hides it.
         ctrl.selected.insert(con);
@@ -43416,8 +43447,9 @@ pub(crate) mod m41_gui_tests {
         assert_eq!(rows[0].pop_used, 14);
         assert_eq!(rows[0].commander, None);
         let line = |rows: Vec<TeamStatusRow>, role| m41_hud_text(role, &M41HudView { rows, ..Default::default() }, "");
-        let stats = line(rows.clone(), M41HudText::RowStats(0));
-        assert!(stats.contains("MP 432") && stats.contains("Pop 14/"), "{stats}");
+        let figure = |what| line(rows.clone(), M41HudText::RowFigure(0, what));
+        assert_eq!(figure(TeamFigure::Manpower), "MP 432");
+        assert!(figure(TeamFigure::Population).starts_with("Pop 14/"));
         assert_eq!(line(rows.clone(), M41HudText::RowName(0)), "P1 (You)");
         assert_eq!(line(rows, M41HudText::RowArmy(0)), "US Forces - No commander");
         // The Copilot used to be a word at the end of the numbers. It stands behind the name now,
@@ -46004,7 +46036,7 @@ mod colorblind_palette_tests {
             .init_resource::<AccessibilitySettings>()
             .init_resource::<ChatModeration>()
             .insert_resource(MenuThemes::new(7))
-            .add_plugins(crate::ui_theme::UiFacesPlugin)
+            .insert_resource(crate::ui_theme::UiTheme::default())
             .init_resource::<PlayerControlState>()
             .insert_resource(OptionsModalState { open: true, ..default() })
             .add_message::<GameSfx>()

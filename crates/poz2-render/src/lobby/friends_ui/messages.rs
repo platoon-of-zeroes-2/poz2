@@ -452,7 +452,7 @@ impl Page {
                     if let Some((who, when)) = &one.head {
                         let node = Node { padding: UiRect::top(Val::Px(if i == 0 { 0.0 } else { 12.0 })), flex_shrink: 0.0, ..row(8.0) };
                         p.spawn(node).with_children(|head| {
-                            text(head, &clip_chars(who, 28), 15.0, if one.mine { PAPER } else { BRASS }, None, Face::Strong);
+                            text(head, &clip_name(who, 28), 15.0, if one.mine { PAPER } else { BRASS }, None, Face::Strong);
                             text(head, when, 12.0, MUTED, None, Face::Body);
                         });
                     }
@@ -486,7 +486,7 @@ impl FriendRow {
             let who = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), overflow: Overflow::clip(), ..column(2.0) };
             line.spawn((who, FocusPolicy::Pass)).with_children(|who| {
                 who.spawn((row(8.0), FocusPolicy::Pass)).with_children(|top| {
-                    text(top, &clip_chars(&self.name, 24), 17.0, PAPER, None, Face::Strong);
+                    text(top, &clip_name(&self.name, 24), 17.0, PAPER, None, Face::Strong);
                     top.spawn(Node { flex_grow: 1.0, ..default() });
                     text(top, &self.when, 12.0, MUTED, None, Face::Body);
                 });
@@ -567,7 +567,7 @@ pub(crate) fn show_messages(
             MailPart::Friends => (matches!(page, Page::Friends(_)), String::new(), MUTED),
             MailPart::Talk => (matches!(page, Page::Talk(..)), String::new(), MUTED),
             MailPart::Said => (true, String::new(), MUTED),
-            MailPart::Name => (true, friend.map_or_else(String::new, |friend| clip_chars(&friend.name, 18)), PAPER),
+            MailPart::Name => (true, friend.map_or_else(String::new, |friend| clip_name(&friend.name, 18)), PAPER),
             MailPart::Doing => (true, friend.map_or_else(String::new, |friend| status_text(friend.status).0.into()), MUTED),
             MailPart::Light => {
                 if let Some(mut fill) = fill {

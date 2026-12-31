@@ -17,6 +17,7 @@ use crate::asset_packer_ui::AssetPacker;
 use crate::encyclopedia::Encyclopedia;
 use crate::gui::OptionsModalState;
 use crate::keybinds::KeybindConfig;
+use crate::lobby::own_tag::spawn_own_tag;
 use crate::lobby::profile_setup::ProfileSetup;
 use crate::lobby::search_bar::SearchBar;
 use crate::lobby::LobbyLabelFit;
@@ -42,7 +43,7 @@ const INVITE_CARDS: usize = 10;
 const CARD_H: f32 = 84.0;
 const LINE_GAP: f32 = 4.0;
 /// Height the drawer needs besides the lists: the tabs, a title or two, the notice and the foot.
-const FRIENDS_REST: f32 = 236.0;
+const FRIENDS_REST: f32 = 278.0;
 const INVITES_REST: f32 = 212.0;
 /// The header of the requests over the friends, the line under them and the rule.
 const TOP_CARDS_REST: f32 = 62.0;
@@ -132,7 +133,7 @@ fn badge(friends: &FriendsState) -> String {
 /// A button of the dock or the drawer: letters over a brass bar when it is chosen, wide enough for
 /// them where `width` is `Auto`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn press(
+pub(crate) fn press(
     parent: &mut ChildSpawnerCommands<'_>,
     kind: impl Bundle,
     label: &str,
@@ -269,6 +270,8 @@ pub(crate) fn spawn_drawer(mut commands: Commands) {
 }
 
 fn spawn_friends(page: &mut ChildSpawnerCommands<'_>) {
+    spawn_own_tag(page, 17.0);
+    hairline(page);
     page.spawn((TopCards, column(LINE_GAP))).with_children(|top| {
         text(top, "", 16.0, BRASS, None, FriendText::PendingTitle(FriendList::Top));
         for i in 0..TOP_CARDS as u8 {
@@ -284,6 +287,7 @@ fn spawn_friends(page: &mut ChildSpawnerCommands<'_>) {
         press(r, FriendsButton::Add, "ADD FRIEND", ThemedButton::Chip, Val::Px(106.0), 32.0, 17.0, ());
     });
     text(page, "", 13.0, MUTED, None, FriendText::Empty);
+    namesakes::spawn_namesakes(page);
     page.spawn(column(LINE_GAP)).with_children(|list| {
         for i in 0..DRAWER_LINES as u8 {
             friend_line(list, FriendList::Drawer, i, Val::Percent(100.0));

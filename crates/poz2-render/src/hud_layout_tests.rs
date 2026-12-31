@@ -563,7 +563,7 @@ fn every_picture_of_a_grouped_unit_carries_its_number() {
         // The base's own building, on its tab whatever is selected and on the portrait once it is.
         let hq = app.world().resource::<SimResource>().world.buildings.iter().find(|b| b.owner == 0).unwrap().id;
         let mut ctrl = app.world_mut().resource_mut::<PlayerControlState>();
-        ctrl.structure_groups.insert(7, GroupedStructure::Building(hq));
+        ctrl.structure_groups.insert(7, vec![GroupedStructure::Building(hq)]);
         app.update();
         assert_eq!((on(&mut app, tab), on(&mut app, portrait)), (vec!["7".to_string()], vec!["0".to_string()]), "{layout:?}");
         crate::input::select_building(&mut app.world_mut().resource_mut::<PlayerControlState>(), hq);
@@ -793,7 +793,7 @@ fn the_team_status_panel_keeps_its_text_off_the_frame() {
                 assert!(rect.min.x >= frame.min.x + dx && rect.max.x <= frame.max.x - dx, "{what}: {line} {rect:?} {frame:?}");
                 assert!(rect.min.y >= frame.min.y + dy && rect.max.y <= frame.max.y - dy, "{what}: {line} {rect:?} {frame:?}");
             }
-            assert_eq!(lines, 13, "{what}: the header and three lines on each of four players");
+            assert_eq!(lines, 1 + 4 * 6, "{what}: the header, and the name, the army and four figures of each of four players");
             let cut = cut_texts(&mut app);
             assert!(cut.is_empty(), "{what}: {cut:?}");
             for map in with::<MinimapInteractive>(&mut app) {

@@ -308,13 +308,13 @@ pub(crate) fn spawn_helper_tags(
     for (tile, action) in &tiles {
         if let Some(helper) = Helper::of_tile(*action) {
             let node = Node { top: Val::Px(1.0), left: Val::Px(1.0), ..tag_node() };
-            commands.queue(tag_command(tile, node, 9.0, TileHelperTag(helper)));
+            commands.queue(tag_command(tile, node, 12.0, TileHelperTag(helper)));
         }
     }
     for (card, entry) in &cards {
         // Close under the warning sign: the number of the control group comes next.
         let node = Node { top: Val::Px(29.0), right: Val::Px(-3.0), ..tag_node() };
-        commands.queue(tag_command(card, node, 9.0, RosterHelperBadge(entry.squad_id)));
+        commands.queue(tag_command(card, node, 12.0, RosterHelperBadge(entry.squad_id)));
     }
 }
 
@@ -337,6 +337,9 @@ fn tag_command(parent: Entity, node: Node, font_size: f32, tag: impl Component) 
             .spawn((
                 Text::new(""),
                 TextFont { font_size: FontSize::Px(font_size), ..default() },
+                crate::ui_theme::Face::Strong,
+                // No air over and under the capitals: the marks of a card stand close.
+                bevy::text::LineHeight::Px(font_size + 1.0),
                 TextColor(TAG_GREEN),
                 BackgroundColor(TAG_BG),
                 node,

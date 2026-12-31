@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use poz2_sim::combat::soldier_fire_cycles::ShotShooter;
 use poz2_sim::{ShotEvent, SimWorld, SquadId};
 
+use crate::battlefield_jump::BattleTime;
 use crate::fx_canvas::{FxCanvas, FxLight, Sheet, SpinePoint, Sprite};
 use crate::graphics_presets::GraphicsQuality;
 use crate::ice_surface::SurfaceHeight as _;
@@ -410,7 +411,7 @@ fn nozzle_of(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pour_flame_streams(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     interp: Res<SimPoseInterpolation>,
     shared: Res<SharedAssets>,
@@ -423,7 +424,7 @@ pub(crate) fn pour_flame_streams(
 ) {
     let world = &sim.world;
     let now = match_secs(world, Some(&interp));
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.1) };
     // Another match, or a replay that jumped: what burnt then is not burning now.
     if now < fire.clock - 0.5 || now > fire.clock + 2.0 {
         fire.bits.clear();

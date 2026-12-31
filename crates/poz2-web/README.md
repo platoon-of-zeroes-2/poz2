@@ -74,22 +74,45 @@ like any unknown path.
 
 | Endpoint | Parameters, all optional unless marked | Answer |
 | --- | --- | --- |
-| `GET /api/ladder` | `mode` (`1v1`, `2v2`, `3v3`, `4v4`; default `1v1`), `faction` (`soviet`, `german`, `aef`, `west_german`, `british`; default: all armies in one board), `search` (part of a name), `limit` (default and most 100) | `{"mode", "faction", "rows", "newcomers"}` |
-| `GET /api/ladder/player` | `name` (required), `limit` (matches; default 20, most 50) | `{"player", "ratings", "matches", "coh2_boards", "coh2_recent_matches"}` |
-| `GET /api/matches` | `mode`, `name` (a player), `limit` (default 20, most 50) | `{"matches"}`, newest first |
+| `GET /api/ladder` | `mode` (`1v1`, `2v2`, `3v3`, `4v4`; default `1v1`), `faction` (`soviet`, `german`, `aef`, `west_german`, `british`; default: all armies in one board), `search` (part of a name, or `Name#1234` for one player), `limit` (default and most 100) | `{"mode", "faction", "rows", "newcomers"}` |
+| `GET /api/ladder/player` | `name` (a name or `Name#1234`) or `pubkey` (64 hex, counts for more), one of them required; `limit` (matches; default 20, most 50) | `{"name", "display_name", "player_id", "discriminator", "player", "best_position", "ratings", "matches", "coh2_boards", "coh2_recent_matches", "candidates"}` |
+| `GET /api/matches` | `mode`, `name` (a name or `Name#1234`), `limit` (default 20, most 50) | `{"matches"}`, newest first |
+
+**Names.** Players may share a display name. The tag tells them apart: the public player ID (the
+first 16 hex digits of the SHA-256 of the raw key) read as one number, modulo 10,000, as four
+decimal digits (`poz2_version::discriminator_from_pubkey`). Whoever takes a new key gets a new
+tag. Every player in `rows`, `newcomers`, `ratings`, `candidates`, a match's `players`, and
+`player` has:
+
+| Field | What |
+| --- | --- |
+| `name` | ready to show, and to ask with: `Name#1234` when more than one player of that name has a finished automatch here or a linked Steam account, else the bare name. Asked with `pubkey`, that player's own name is always bare. If two of one name have the same tag, it is `Name#<player ID>` |
+| `display_name` | the bare name |
+| `player_id` | the public player ID, or `null` for a player who has proved no key |
+| `discriminator` | the four digits, or `null`; also there when `name` does without |
+
+Asked for a player by a bare name that several have, `/api/ladder/player` answers with `candidates`
+(best rated first, at most 20, with `verified`, `country_code` and `global_elo`), `player` `null` and the lists
+empty; `/api/matches` answers with the matches of them all. `candidates` is empty otherwise. Case
+and blanks do not count in a name or tag. The public key itself is in none of the answers: the game
+invites players by it.
+
+Rows and results belong to a key (`pubkey_hex` and `player_keys` in the files). Those without one,
+from before v0.99, count for the player who holds the name: linked before unlinked, then whoever
+linked first. `poz2-server` writes the keys in by the same rule when it starts.
 
 Beside the rating itself, each row of `rows` and `ratings` has:
 
 | Field | What |
 | --- | --- |
-| `verified` | the name belongs to a player with a linked Steam account (compared without case and spacing) |
+| `verified` | the player has linked a Steam account |
 | `country_code` | two letters or `null` |
 | `global_elo` | the player's Elo over all armies and queues, weighted by games played |
 | `coh2_imported_rank` | rank 1 to 20 on CoH2's own ladder or `null`; verified players only |
 
 `newcomers` lists the linked players no board shows yet, because they have not finished an
 automatch here (highest CoH2 rank first; `search` and `limit` apply, `mode` and `faction` do
-not). `player` is the linked player of that name or `null`. Both have `name`, `verified`,
+not). `player` is the player when they have linked Steam, or `null`. Both have `verified`,
 `country_code` and `coh2_imported_rank`.
 
 `coh2_boards` and `coh2_recent_matches` are what a linked player brought along from CoH2, as
@@ -125,9 +148,10 @@ the key is written to `<ladder-dir>/identities.json` (schema `poz2.identities.v1
   | `coh2_recent_matches`, newest first | `match_id`, `started_epoch_secs`, `finished_epoch_secs`, `map_name`, `mode` (`1v1` to `4v4`, `AI`, `Custom`), `army`, `won`, `duration_secs`, `source` (`coh2`) |
 
 - **Lost key.** Signing in with a Steam account that already has a key moves its name, rank and
-  CoH2 record to the new key and sets `revoked` on the old one.
-- **Names.** A name another active key holds is refused; the player gets the Steam name, else
-  `Player <id>`, and is told so. Linking the same key again with another name renames it.
+  CoH2 record to the new key and sets `revoked` on the old one. Their rating here follows.
+- **Names.** Any number of players may have one name, linked or not; the page tells a player
+  whose name is shared what their `Name#1234` is. Without a name of their own they get the Steam
+  name, else `Player <id>`. Linking the same key again with another name renames it.
   `Commander` is what a game without a name plays as: in a link it counts as no name, and
   nobody is linked under it, whatever they are called on Steam.
 - **Keys.** A key that belongs to one Steam account cannot be linked to another (409).
@@ -149,7 +173,7 @@ A player who opens the site under another name than `--public-url` cannot finish
 redirect names like `www.` to it. With `--ladder-dir ""` all four routes answer 404.
 
 `GET /api/identity/status` answers `{"linked", "verified", "revoked", "player_id",
-"display_name", "steam_linked", "steam_name", "coh2_imported_rank", "coh2_imported_elo"}`, never
+"discriminator", "display_name", "steam_linked", "steam_name", "coh2_imported_rank", "coh2_imported_elo"}`, never
 the Steam ID. A replaced key has `"revoked": true` and nothing else about its owner. A `pubkey`
 that is not 64 lower-case hex digits answers 400. It shares the ladder's rate limit.
 

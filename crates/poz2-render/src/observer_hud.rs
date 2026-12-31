@@ -23,15 +23,18 @@ use bevy::ui::FocusPolicy;
 use poz2_net::SlotController;
 use poz2_sim::{BuildingTech, FactionTech, PlayerId, PlayerState, PointKind, SIM_TICK_HZ, SimWorld, TechUpgrade};
 
+use crate::keybinds::KeyAction;
+use crate::accessibility::{NAME_GROUND, legible};
 use crate::gui::{self, UiIconBank};
 use crate::input::{PlayerControlState, claim_ui_pointer, handle_player_rts_input};
-use crate::lobby::{LobbyState, NetMode, ReplayPlaybackState};
+use crate::lobby::{LobbyState, NetMode, PAPER, ROW_BG, ReplayPlaybackState, STEEL_EDGE, button_hover_style};
 use crate::party_and_ladder::min_sec;
 use crate::player_loadouts_tab::commander_badge;
 use crate::player_names::PlayerName;
 use crate::postgame::{clip_chars, cpu_name, faction_crest_symbol, mmss_from_tick, seat_is_ai, seat_name};
 use crate::tick_playout::CatchUp;
 use crate::ui_button::{Button, Interaction};
+use crate::ui_theme::{DarkGround, Face, HudWindow, PaintedBox, ThemedButton};
 use crate::{SessionPeerBridge, SimResource};
 
 /// Shows or hides the caster overlay.
@@ -54,17 +57,14 @@ const COLUMN_TOP: f32 = 48.0;
 const CASTER_Z: i32 = 44;
 pub(crate) const CHIP_Z: i32 = 46;
 
-const PANEL_BG: Color = Color::srgba(0.035, 0.045, 0.055, 0.84);
+const PANEL_BG: Color = Color::srgba(0.035, 0.045, 0.055, 0.90);
 const TRACK: Color = Color::srgba(0.0, 0.0, 0.0, 0.75);
 const GOLD: Color = Color::srgb(0.98, 0.82, 0.32);
 const TEXT: Color = Color::srgb(0.90, 0.92, 0.90);
 const DIM: Color = Color::srgb(0.62, 0.66, 0.68);
 const RED: Color = Color::srgb(0.95, 0.42, 0.34);
-const CHIP_BG: Color = Color::srgba(0.10, 0.115, 0.13, 0.92);
-const CHIP_BG_HOVER: Color = Color::srgba(0.22, 0.24, 0.27, 0.96);
 /// Behind the live badge.
 const LIVE_BG: Color = Color::srgb(0.62, 0.09, 0.08);
-const CHIP_EDGE: Color = Color::srgb(0.42, 0.46, 0.50);
 
 // =======================================================================================
 // Who is watching
@@ -204,6 +204,11 @@ pub fn viewer_seat_is_ai(sim: &SimResource, index: usize, replay: Option<&Replay
         Some(saved) => saved.is_computer(index),
         None => seat_is_ai(sim, index),
     }
+}
+
+/// The colour of a seat for letters: its own, light enough for the dark of the HUD.
+pub fn seat_ink(sim: &SimResource, index: usize) -> Color {
+    legible(seat_color(sim, index), NAME_GROUND)
 }
 
 /// Seats in display order: the local (or viewed) player's team first, as the VP ticker.
@@ -510,7 +515,7 @@ pub fn vp_text(view: &ObserverView) -> String {
 /// `04:12  Name lost Tiger (ZiS-3)`.
 pub fn loss_text(loss: &Loss, owner: &str) -> String {
     let what = if loss.vehicle { "lost vehicle" } else { "lost" };
-    let line = format!("{}  {} {what} {}", mmss_from_tick(loss.tick), clip_chars(owner, 12), clip_chars(&loss.unit, 24));
+    let line = format!("{}  {} {what} {}", mmss_from_tick(loss.tick), crate::player_names::clip_name(owner, 12), clip_chars(&loss.unit, 24));
     match &loss.killer {
         Some(killer) => format!("{line} to {}", clip_chars(killer, 20)),
         None => line,
@@ -591,6 +596,7 @@ pub(crate) fn spawn_line(
         TextColor(color),
         TextLayout::no_wrap(),
         node,
+        Face::Strong,
         marker,
         FocusPolicy::Pass,
     ));
@@ -626,6 +632,7 @@ fn spawn_observer_hud(mut commands: Commands) {
                 column_gap: Val::Px(4.0),
                 ..default()
             },
+            (HudWindow, DarkGround),
             GlobalZIndex(CHIP_Z),
             FocusPolicy::Pass,
         ))
@@ -635,6 +642,7 @@ fn spawn_observer_hud(mut commands: Commands) {
                     .spawn((
                         Button,
                         chip,
+                        ThemedButton::Pill,
                         Node {
                             height: Val::Px(22.0),
                             padding: UiRect::horizontal(Val::Px(8.0)),
@@ -643,14 +651,14 @@ fn spawn_observer_hud(mut commands: Commands) {
                             display: Display::None,
                             ..default()
                         },
-                        BackgroundColor(CHIP_BG),
-                        BorderColor::all(CHIP_EDGE),
+                        BackgroundColor(ROW_BG),
+                        BorderColor::all(STEEL_EDGE),
                     ))
                     .with_children(|button| {
                         button.spawn((
                             Text::new(label),
-                            TextFont { font_size: FontSize::Px(11.0), ..default() },
-                            TextColor(TEXT),
+                            TextFont { font_size: FontSize::Px(13.0), ..default() },
+                            TextColor(PAPER),
                             FocusPolicy::Pass,
                         ));
                     });
@@ -664,7 +672,7 @@ fn spawn_observer_hud(mut commands: Commands) {
             };
             chips
                 .spawn((LiveBadge, node, BackgroundColor(LIVE_BG), FocusPolicy::Pass))
-                .with_children(|badge| spawn_line(badge, LiveBadgeText, 12.0, Color::WHITE, None));
+                .with_children(|badge| spawn_line(badge, LiveBadgeText, 13.0, Color::WHITE, None));
         });
     commands
         .spawn((
@@ -723,21 +731,21 @@ fn spawn_strip(column: &mut ChildSpawnerCommands<'_>, side: u8, slot: u8) {
             FocusPolicy::Pass,
         ))
         .with_children(|strip| {
-            strip.spawn((row(5.0, 19.0), FocusPolicy::Pass)).with_children(|line| {
+            strip.spawn((row(5.0, 20.0), FocusPolicy::Pass)).with_children(|line| {
                 spawn_picture(line, CasterIcon::Crest(side, slot), 18.0);
-                spawn_line(line, CasterText::Name(side, slot), 12.0, TEXT, Some(168.0));
-                spawn_line(line, CasterText::Popcap(side, slot), 11.0, TEXT, Some(74.0));
-                spawn_line(line, CasterText::Army(side, slot), 11.0, GOLD, Some(82.0));
+                spawn_line(line, CasterText::Name(side, slot), 14.0, TEXT, Some(168.0));
+                spawn_line(line, CasterText::Popcap(side, slot), 13.0, TEXT, Some(74.0));
+                spawn_line(line, CasterText::Army(side, slot), 13.0, GOLD, Some(82.0));
                 line.spawn((CasterBox::Commander(side, slot), Node::default(), FocusPolicy::Pass)).with_children(
                     |well| {
                         spawn_picture(well, CasterIcon::Commander(side, slot), 19.0);
                     },
                 );
             });
-            strip.spawn((row(4.0, 16.0), FocusPolicy::Pass)).with_children(|line| {
+            strip.spawn((row(4.0, 17.0), FocusPolicy::Pass)).with_children(|line| {
                 for resource in 0..3u8 {
                     spawn_picture(line, CasterIcon::Resource(resource), 14.0);
-                    spawn_line(line, CasterText::Resource(side, slot, resource), 11.0, TEXT, Some(100.0));
+                    spawn_line(line, CasterText::Resource(side, slot, resource), 13.0, TEXT, Some(100.0));
                 }
             });
             strip.spawn((row(3.0, 22.0), FocusPolicy::Pass)).with_children(|line| {
@@ -772,7 +780,7 @@ fn spawn_strip(column: &mut ChildSpawnerCommands<'_>, side: u8, slot: u8) {
                         });
                     });
                 }
-                spawn_line(line, CasterText::Overflow(side, slot), 10.0, DIM, None);
+                spawn_line(line, CasterText::Overflow(side, slot), 13.0, DIM, None);
             });
         });
 }
@@ -790,9 +798,9 @@ fn spawn_ticker(column: &mut ChildSpawnerCommands<'_>) {
             FocusPolicy::Pass,
         ))
         .with_children(|panel| {
-            spawn_line(panel, CasterText::Victory, 12.0, GOLD, None);
+            spawn_line(panel, CasterText::Victory, 15.0, GOLD, None);
             for line in 0..FEED_LINES as u8 {
-                spawn_line(panel, CasterText::Loss(line), 10.5, TEXT, Some(COLUMN_W - 12.0));
+                spawn_line(panel, CasterText::Loss(line), 13.0, TEXT, Some(COLUMN_W - 12.0));
             }
         });
 }
@@ -803,11 +811,30 @@ fn spawn_ticker(column: &mut ChildSpawnerCommands<'_>) {
 
 /// Whether no order is bound to `code`, so that [`bare_key`] answers to it.
 pub(crate) fn key_is_free(code: KeyCode, keybinds: Option<&crate::keybinds::KeybindConfig>) -> bool {
-    !keybinds.is_some_and(|k| k.bindings.values().any(|chord| crate::keybinds::key_to_code(&chord.key) == Some(code)))
+    key_is_free_but_for(|_| false, code, keybinds)
+}
+
+/// The same when the actions that `idle` names cannot be given.
+fn key_is_free_but_for(idle: impl Fn(KeyAction) -> bool, code: KeyCode, keybinds: Option<&crate::keybinds::KeybindConfig>) -> bool {
+    let has_it = |(action, chord): (&KeyAction, &crate::keybinds::KeyChord)| {
+        !idle(*action) && crate::keybinds::key_to_code(&chord.key) == Some(code)
+    };
+    !keybinds.is_some_and(|k| k.bindings.iter().any(has_it))
 }
 
 /// `code` pressed alone, by somebody who is not typing, for a key no order is bound to.
 pub(crate) fn bare_key(
+    keys: &ButtonInput<KeyCode>,
+    code: KeyCode,
+    keybinds: Option<&crate::keybinds::KeybindConfig>,
+    chat: Option<&crate::chat_ping::ChatState>,
+) -> bool {
+    bare_key_but_for(|_| false, keys, code, keybinds, chat)
+}
+
+/// The same when the actions that `idle` names cannot be given.
+fn bare_key_but_for(
+    idle: impl Fn(KeyAction) -> bool,
     keys: &ButtonInput<KeyCode>,
     code: KeyCode,
     keybinds: Option<&crate::keybinds::KeybindConfig>,
@@ -818,7 +845,7 @@ pub(crate) fn bare_key(
         && !keys.any_pressed([ControlLeft, ControlRight, ShiftLeft, ShiftRight, AltLeft, AltRight])
         && !chat.is_some_and(|c| c.typing)
         && !keybinds.is_some_and(|k| k.modal_open)
-        && key_is_free(code, keybinds)
+        && key_is_free_but_for(idle, code, keybinds)
 }
 
 /// Whether the match itself is on screen, not the menu or the loading screen.
@@ -845,7 +872,7 @@ pub(crate) fn control_observer_hud(
     keys: Res<ButtonInput<KeyCode>>,
     keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
     chat: Option<Res<crate::chat_ping::ChatState>>,
-    mut chip_q: Query<(&Interaction, &mut Node, &mut BackgroundColor), With<HudChip>>,
+    mut chip_q: Query<(&Interaction, &mut Node, &mut BackgroundColor, &PaintedBox), With<HudChip>>,
     pressed_q: Query<(&HudChip, &Interaction), Changed<Interaction>>,
     mut badge_q: Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>,
     mut badge_text_q: Query<&mut Text, With<LiveBadgeText>>,
@@ -872,14 +899,16 @@ pub(crate) fn control_observer_hud(
     let in_match = in_match(lobby.as_deref());
     let offered = in_match && mode.sees_everything();
     let clicked = pressed_q.iter().any(|(c, i)| *c == HudChip::Caster && *i == Interaction::Pressed);
-    if offered && (clicked || bare_key(&keys, CASTER_KEY, keybinds.as_deref(), chat.as_deref())) {
+    // Who watches gives no orders, so one that is bound to the key does not take it.
+    let orders = |action: KeyAction| crate::keybinds::UNIT_ORDERS.contains(&action);
+    if offered && (clicked || bare_key_but_for(orders, &keys, CASTER_KEY, keybinds.as_deref(), chat.as_deref())) {
         hud.open = !hud.open;
     }
-    for (interaction, mut node, mut fill) in &mut chip_q {
+    for (interaction, mut node, mut fill, painted) in &mut chip_q {
         show(&mut node, offered);
         let hovered = offered && *interaction != Interaction::None;
         claim_ui_pointer(&mut ctrl, hovered);
-        fill.set_if_neq(BackgroundColor(if hovered { CHIP_BG_HOVER } else { CHIP_BG }));
+        painted.give(&mut fill, button_hover_style(ROW_BG, STEEL_EDGE, *interaction).0);
     }
     paint_live_badge(live_badge(&hud).filter(|_| offered), &mut badge_q, &mut badge_text_q);
 }
@@ -997,7 +1026,7 @@ fn paint_observer_hud(
     let watched = (hud.mode == ViewerMode::Replay).then_some(&*names);
     let losses: Vec<(String, Color)> = feed
         .recent(sim.world.tick)
-        .map(|loss| (loss_text(loss, &viewer_seat_name(&sim, loss.owner, watched)), seat_color(&sim, loss.owner)))
+        .map(|loss| (loss_text(loss, &viewer_seat_name(&sim, loss.owner, watched)), seat_ink(&sim, loss.owner)))
         .collect();
     for (which, mut text, mut color) in &mut text_q {
         let (want, tint) = match *which {
@@ -1042,7 +1071,7 @@ fn strip_text(strip: &PlayerStrip, which: CasterText) -> (String, Color) {
         // A tag is mostly narrow letters, so a name with one gets a little more room.
         CasterText::Name(..) => {
             let room = if strip.name.pilot.tag().is_empty() { 20 } else { 24 };
-            (strip.name.fitted(room), strip.color)
+            (strip.name.fitted(room), legible(strip.color, NAME_GROUND))
         }
         CasterText::Popcap(..) => {
             let (used, max) = strip.popcap;

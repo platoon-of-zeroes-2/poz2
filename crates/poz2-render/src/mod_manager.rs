@@ -33,29 +33,22 @@ use poz2_sim::ArmyStatsDb;
 use poz2_vfs::{AppliedMod, ModKind, ModManifestError, ModOrigin, ModPackDiscovery, ModPackKind, ModRecord, NativeModPack};
 use serde::{Deserialize, Serialize};
 
-use crate::lobby::{
-    self, ALLIED_STEEL_BLUE, AXIS_CRIMSON_RUST, GUNMETAL_DEEP, GUNMETAL_PANEL, LaunchMatchRequest, LobbyState, MILITARY_BRASS,
-    MODS_HEADER_GOLD, MODS_IVORY, NetMode, WEATHERED_STEEL,
-};
+use crate::bug_report;
+use crate::lobby::hints::Hint;
+use crate::lobby::online::{BAD, OFF_BG};
+use crate::lobby::war_room::segment;
+use crate::lobby::widgets::{button, row};
+use crate::lobby::window::{FOOT_BUTTON, LIST_WINDOW, TAB_H, column, grow, scroll_list, shade, window};
+use crate::lobby::{self, BRASS, LaunchMatchRequest, LobbyState, MUTED, NetMode, PAPER, ROW_BG, ROW_ON, STEEL_EDGE};
 use crate::ui_button::{Button, Interaction};
-use crate::ui_chrome::NoChrome;
+use crate::ui_theme::{Face, Ink, Skin, ThemedButton, hairline};
 
 /// Holds the enabled packs, next to `last_lobby.json` in the config folder.
 const SAVE_FILE: &str = "mods_enabled.json";
 const ROWS_PER_PAGE: usize = 6;
+const ALL_OFF: &str = "Every mod is off.";
 /// Pixels for one notch of the wheel.
 const NOTCH: f32 = 36.0;
-
-const ON_GREEN: Color = Color::srgb(0.16, 0.42, 0.12);
-/// A card, and one that is on.
-const SLATE: Color = Color::srgb(0.085, 0.102, 0.125);
-const SLATE_ON: Color = Color::srgb(0.115, 0.135, 0.16);
-const SLATE_EDGE: Color = Color::srgb(0.21, 0.245, 0.29);
-/// Behind gold or ivory letters.
-const BRASS_DEEP: Color = Color::srgb(0.33, 0.25, 0.10);
-const ERROR_RED: Color = Color::srgb(0.62, 0.16, 0.13);
-const ERROR_TEXT: Color = Color::srgb(1.0, 0.56, 0.48);
-const DIM_TEXT: Color = Color::srgb(0.68, 0.71, 0.74);
 
 /// `mods_enabled.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -97,8 +90,11 @@ pub enum ModAction {
     ToggleArchive(String),
     Up(String),
     Down(String),
+    /// Every mod off, in all tabs.
+    DisableAll,
     Rescan,
     HotReload,
+    OpenFolder,
     PreviousPage,
     NextPage,
     Show(ModFilter),
@@ -198,7 +194,7 @@ impl ModManager {
 
     /// Put the active packs on `stats`: a match's own fresh copy, after its tuning patch.
     /// On an error `stats` is unchanged.
-    fn apply(&mut self, stats: &mut ArmyStatsDb) -> Result<(), String> {
+    pub(crate) fn apply(&mut self, stats: &mut ArmyStatsDb) -> Result<(), String> {
         let vanilla = stats.clone();
         let result = stats.apply_mod_packs(&self.active);
         self.vanilla = Some(Box::new(vanilla));
@@ -371,13 +367,26 @@ fn act(lobby: &mut LobbyState, action: &ModAction) {
         ModAction::Show(filter) => (lobby.native_mods.filter, lobby.native_mods.page) = (*filter, 0),
         ModAction::Close => lobby.mods_modal_open = false,
         ModAction::HotReload => lobby.native_mods.hot_reload_requested = true,
-        ModAction::Toggle(_) | ModAction::ToggleArchive(_) | ModAction::Up(_) | ModAction::Down(_) | ModAction::Rescan => {
+        ModAction::OpenFolder => {
+            let folder = poz2_vfs::native_mods_dir();
+            let opened = std::fs::create_dir_all(&folder).and_then(|()| bug_report::launch(bug_report::folder_command(&folder)));
+            if let Err(why) = opened {
+                lobby.native_mods.notice = format!("Could not open {} ({why}).", folder.display());
+            }
+        }
+        ModAction::Toggle(_)
+        | ModAction::ToggleArchive(_)
+        | ModAction::Up(_)
+        | ModAction::Down(_)
+        | ModAction::DisableAll
+        | ModAction::Rescan => {
             if let Some(why) = guest_lock(lobby) {
                 lobby.native_mods.notice = why.to_string();
                 return;
             }
             match action {
                 ModAction::ToggleArchive(id) => toggle_archive(lobby, id),
+                ModAction::DisableAll => disable_all(lobby),
                 _ => edit(lobby, action),
             }
         }
@@ -391,6 +400,25 @@ fn toggle_archive(lobby: &mut LobbyState, id: &str) {
     lobby.native_mods.notice = format!("{} is {}.", plain(name, 48), if on { "on" } else { "off" });
 }
 
+/// Turn off every mod, packs and archives, whichever tab is on screen.
+fn disable_all(lobby: &mut LobbyState) {
+    if !installed(lobby).iter().any(Installed::is_on) {
+        return;
+    }
+    if lobby.native_mods.active.is_empty() {
+        lobby.native_mods.notice = ALL_OFF.to_string();
+    } else {
+        edit(lobby, &ModAction::DisableAll);
+        // A host's guests were let in with these packs: the notice says so, and nothing changes.
+        if !lobby.native_mods.active.is_empty() {
+            return;
+        }
+    }
+    for id in lobby.enabled_mod_ids() {
+        lobby.toggle_mod(&id);
+    }
+}
+
 fn edit(lobby: &mut LobbyState, action: &ModAction) {
     let mods = &mut lobby.native_mods;
     let before = mods.active.clone();
@@ -398,6 +426,11 @@ fn edit(lobby: &mut LobbyState, action: &ModAction) {
         ModAction::Toggle(id) => mods.toggle(id),
         ModAction::Up(id) => mods.shift(id, true),
         ModAction::Down(id) => mods.shift(id, false),
+        ModAction::DisableAll => {
+            mods.active.clear();
+            mods.notice = ALL_OFF.to_string();
+            Ok(())
+        }
         _ => {
             mods.rescan();
             Ok(())
@@ -489,17 +522,16 @@ impl Kind {
         }
     }
 
-    /// The word on its pill, and the pill's fill.
-    fn badge(self) -> (&'static str, Color) {
+    fn label(self) -> &'static str {
         match self {
-            Self::Map => ("MAP", ALLIED_STEEL_BLUE),
-            Self::Tuning => ("TUNING", BRASS_DEEP),
-            Self::Balance => ("BALANCE", BRASS_DEEP),
-            Self::GameMode => ("GAME MODE", BRASS_DEEP),
-            Self::Assets => ("LOOKS", WEATHERED_STEEL),
-            Self::Faction => ("FACTION", AXIS_CRIMSON_RUST),
-            Self::Mixed => ("MIXED", WEATHERED_STEEL),
-            Self::Broken => ("UNREADABLE", ERROR_RED),
+            Self::Map => "Map",
+            Self::Tuning => "Tuning",
+            Self::Balance => "Balance",
+            Self::GameMode => "Game mode",
+            Self::Assets => "Looks",
+            Self::Faction => "Army",
+            Self::Mixed => "Mixed",
+            Self::Broken => "Unreadable",
         }
     }
 }
@@ -527,10 +559,19 @@ impl ModFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Maps => "Maps",
-            Self::Light => "Tuning / Light Mods",
-            Self::Packs => "Mod Packs & Factions",
+            Self::All => "ALL",
+            Self::Maps => "MAPS",
+            Self::Light => "TUNING / LIGHT MODS",
+            Self::Packs => "MOD PACKS & FACTIONS",
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            Self::All => 90.0,
+            Self::Maps => 104.0,
+            Self::Light => 224.0,
+            Self::Packs => 232.0,
         }
     }
 
@@ -608,9 +649,9 @@ fn origin_label(record: &ModRecord) -> &'static str {
         || record.sga_paths.iter().any(|path| from_workshop(path))
         || from_workshop(&record.root);
     match record.origin {
-        ModOrigin::Native => "LOCAL",
-        ModOrigin::RetailSga if workshop => "WORKSHOP",
-        ModOrigin::RetailSga => "RETAIL",
+        ModOrigin::Native => "Your mods folder",
+        ModOrigin::RetailSga if workshop => "Steam Workshop",
+        ModOrigin::RetailSga => "The game's archives",
     }
 }
 
@@ -639,15 +680,39 @@ struct CardView {
     place: Option<usize>,
     name: String,
     author: String,
-    /// Version, id, hash and the like, one pill each.
+    /// Version, id and the like, on one line after the kind.
     facts: Vec<String>,
+    /// What only somebody looking for a file or a conflict needs, under the pointer.
+    more: String,
     detail: String,
     error: Option<String>,
+}
+
+/// What [`crate::ui_capture`] shows: the example packs of the checkout, two of them on, and one that
+/// cannot be read.
+pub(crate) fn stage_mods_demo(lobby: &mut LobbyState, packs_tab: bool, all_off: bool) {
+    if lobby.native_mods.found.packs.is_empty() {
+        let vanilla = lobby.native_mods.vanilla.take().map_or_else(ArmyStatsDb::defaults, |stats| *stats);
+        let examples = mod_roots(None).into_iter().find(|root| root.is_dir());
+        lobby.native_mods = ModManager::open(examples.into_iter().collect(), None, vanilla);
+        let torn = ModManifestError::Parse { path: "torn-pack/poz2-mod.toml".into(), message: "line 3: expected a value".into() };
+        lobby.native_mods.found.errors.push(torn);
+        for id in ["fast-frontline", "tournament-skirmish"] {
+            act(lobby, &ModAction::Toggle(id.into()));
+        }
+    }
+    act(lobby, &ModAction::Show(if packs_tab { ModFilter::Packs } else if all_off { ModFilter::All } else { ModFilter::Light }));
+    if all_off {
+        act(lobby, &ModAction::DisableAll);
+    }
 }
 
 /// Everything the panel shows. The panel is rebuilt when it changes.
 #[derive(Debug, Clone, PartialEq)]
 struct PanelView {
+    /// How many mods are on, of how many.
+    on: usize,
+    all: usize,
     set: String,
     host: Option<String>,
     notice: String,
@@ -674,13 +739,19 @@ pub fn plain(text: &str, max: usize) -> String {
     clean.take(max.saturating_sub(3)).chain("...".chars()).collect()
 }
 
+/// `text` without the folders the packs were looked for in: a player knows where their mods are.
+fn without_roots(mods: &ModManager, text: &str) -> String {
+    let roots = mods.roots.iter().filter(|root| root.is_absolute());
+    roots.fold(text.to_string(), |text, root| text.replace(&format!("{}{}", root.display(), std::path::MAIN_SEPARATOR), ""))
+}
+
 fn card(mods: &ModManager, entry: &Installed) -> CardView {
     let kind = entry.kind();
     let on_off = if entry.is_on() { CardState::On } else { CardState::Off };
     match entry {
         Installed::Pack(pack, place) => {
             let m = &pack.manifest;
-            let error = mods.problems.get(&m.id).map(|why| plain(why, 260));
+            let error = mods.problems.get(&m.id).map(|why| plain(&without_roots(mods, why), 260));
             // A pack that is on can always be turned off, even when it stopped working.
             let usable = place.is_some() || error.is_none();
             CardView {
@@ -691,7 +762,8 @@ fn card(mods: &ModManager, entry: &Installed) -> CardView {
                 place: *place,
                 name: plain(&m.name, 48),
                 author: author_text(&m.author),
-                facts: vec![format!("v{}", m.version), plain(&m.id, 32), pack.content_hash[..12].to_string()],
+                facts: vec![format!("v{}", m.version), plain(&m.id, 32)],
+                more: format!("{}\nChecksum {}", pack.root.display(), &pack.content_hash[..12]),
                 detail: plain(&m.description, 180),
                 error,
             }
@@ -706,13 +778,10 @@ fn card(mods: &ModManager, entry: &Installed) -> CardView {
                 place: None,
                 name: plain(&m.name, 48),
                 author: author_text(&m.author),
-                facts: vec![
-                    format!("v{}", plain(&m.version, 16)),
-                    plain(&m.id, 32),
-                    origin_label(record).to_string(),
-                    format!("Priority {}", m.priority),
-                ],
-                detail: plain(&m.description, 180),
+                facts: archive_facts(record),
+                more: format!("{}, priority {}\nId {}\n{}", origin_label(record), m.priority, plain(&m.id, 80), archive_path(record).display()),
+                // An archive without a manifest is described by its path, which stands above.
+                detail: if m.description.contains(&*archive_path(record).to_string_lossy()) { String::new() } else { plain(&m.description, 180) },
                 error: None,
             }
         }
@@ -725,14 +794,32 @@ fn card(mods: &ModManager, entry: &Installed) -> CardView {
             name: "Unreadable mod pack".to_string(),
             author: String::new(),
             facts: Vec::new(),
+            more: error.to_string(),
             detail: String::new(),
-            error: Some(plain(&error.to_string(), 260)),
+            error: Some(plain(&without_roots(mods, &error.to_string()), 260)),
         },
     }
 }
 
+/// The archive a record stands for, or its folder.
+fn archive_path(record: &ModRecord) -> &Path {
+    record.sga_paths.first().unwrap_or(&record.root)
+}
+
+/// The version, when it is one, and the name of the file.
+fn archive_facts(record: &ModRecord) -> Vec<String> {
+    let version = plain(&record.manifest.version, 16);
+    let file = archive_path(record).file_name().map(|name| plain(&name.to_string_lossy(), 40));
+    version.starts_with(|c: char| c.is_ascii_digit()).then(|| format!("v{version}")).into_iter().chain(file).collect()
+}
+
 fn author_text(author: &str) -> String {
-    if author.trim().is_empty() { "by an unknown author".to_string() } else { format!("by {}", plain(author, 32)) }
+    match author.trim() {
+        "" => "by an unknown author".to_string(),
+        "Steam Workshop" => "from the Steam Workshop".to_string(),
+        "Retail" => "from the game's own files".to_string(),
+        name => format!("by {}", plain(name, 32)),
+    }
 }
 
 fn panel_view(lobby: &LobbyState) -> PanelView {
@@ -748,12 +835,15 @@ fn panel_view(lobby: &LobbyState) -> PanelView {
         "Mod set: Vanilla".to_string()
     } else {
         let order = plain(&mods.active_ids().join("  >  "), 90);
-        format!("Mod set {}, load order: {order}", set.mod_set_hash)
+        // As the lobby and a refusal name it.
+        format!("Mod set {}, load order: {order}", &set.mod_set_hash[..8])
     };
     PanelView {
-        set: format!("{on} of {} on.  {set}", all.len()),
+        on,
+        all: all.len(),
+        set,
         host: guest_lock(lobby).map(|_| format!("The host runs {}", lobby.lobby.mod_set().describe())),
-        notice: plain(&mods.notice, 320),
+        notice: plain(&without_roots(mods, &mods.notice), 300),
         filter: mods.filter,
         counts,
         cards: listed.iter().skip(page * ROWS_PER_PAGE).take(ROWS_PER_PAGE).map(|entry| card(mods, entry)).collect(),
@@ -767,7 +857,11 @@ fn panel_view(lobby: &LobbyState) -> PanelView {
 #[derive(Component)]
 struct ModScreen;
 
-/// The box whose contents follow [`PanelView`].
+/// The window. Its size never follows what is in it.
+#[derive(Component)]
+struct ModWindow;
+
+/// The column in it whose contents follow [`PanelView`].
 #[derive(Component)]
 struct PanelBody;
 
@@ -775,7 +869,7 @@ struct PanelBody;
 #[derive(Component)]
 struct CardList;
 
-/// Colours at rest of a flat control, which [`light_flat_controls`] changes under the pointer.
+/// Colours at rest of a control, which [`light_flat_controls`] changes under the pointer.
 #[derive(Component, Clone, Copy)]
 struct FlatLook {
     fill: Color,
@@ -789,7 +883,8 @@ impl Plugin for ModManagerPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<MouseWheel>().add_systems(Startup, spawn_screen).add_systems(
             Update,
-            (press_buttons, light_flat_controls, scroll_cards, announce_mods, show_screen)
+            // New controls get their colours in the frame they come in.
+            (press_buttons, scroll_cards, announce_mods, show_screen, light_flat_controls)
                 .chain()
                 .after(lobby::handle_lobby_ui_and_network),
         );
@@ -888,253 +983,196 @@ fn show_screen(
 }
 
 fn spawn_screen(mut commands: Commands) {
-    commands
-        .spawn((
-            ModScreen,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                display: Display::None,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.02, 0.02, 0.025, 0.72)),
-            // Over the lobby and its sheets.
-            (ZIndex(209), GlobalZIndex(209), FocusPolicy::Block),
-        ))
-        .with_children(|screen| {
-            screen.spawn((
-                PanelBody,
-                Node {
-                    width: Val::Px(960.0),
-                    max_width: Val::Percent(94.0),
-                    max_height: Val::Percent(94.0),
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    row_gap: Val::Px(6.0),
-                    ..default()
-                },
-                BackgroundColor(GUNMETAL_PANEL),
-                BorderColor::all(WEATHERED_STEEL),
-            ));
-        });
+    // Over the lobby and its sheets.
+    commands.spawn((ModScreen, shade(209))).with_children(|shade| window(shade, LIST_WINDOW, ModWindow, PanelBody, |_| {}));
 }
 
-fn row_node(gap: f32) -> Node {
-    Node {
-        width: Val::Percent(100.0),
-        flex_shrink: 0.0,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(gap),
-        ..default()
-    }
-}
-
-fn text(parent: &mut ChildSpawnerCommands<'_>, value: &str, size: f32, color: Color) {
+fn text(parent: &mut ChildSpawnerCommands<'_>, value: &str, size: f32, color: Color, face: impl Bundle) {
     if !value.is_empty() {
         parent.spawn((
             Text::new(value),
             TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(color),
-            // Paths and ids come without a space to break at.
+            // Ids and file names come without a space to break at.
             TextLayout::linebreak(LineBreak::WordOrCharacter),
             FocusPolicy::Pass,
+            face,
         ));
     }
 }
 
-fn button(parent: &mut ChildSpawnerCommands<'_>, action: ModAction, caption: &str, width: f32) {
-    parent
-        .spawn((
-            Button,
-            action,
-            Node {
-                width: Val::Px(width),
-                height: Val::Px(30.0),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(GUNMETAL_DEEP),
-            BorderColor::all(MILITARY_BRASS),
-            FocusPolicy::Block,
-        ))
-        .with_children(|inner| text(inner, caption, 13.0, MODS_IVORY));
+/// Letters that do something; without `able` they are greyed and have nothing to say to the pointer.
+fn tool(parent: &mut ChildSpawnerCommands<'_>, action: ModAction, caption: &str, width: f32, able: bool, hint: Hint) {
+    let (height, size) = FOOT_BUTTON;
+    if able {
+        let look = FlatLook { fill: ROW_BG, edge: STEEL_EDGE };
+        button(parent, (action, ThemedButton::Tool, look, hint), caption, (), Val::Px(width), height, size, look.fill, look.edge);
+    } else {
+        button(parent, (action, ThemedButton::Tool, hint), caption, (), Val::Px(width), height, size, OFF_BG, OFF_BG);
+    }
 }
 
-/// A button without the retail plate: a matte fill in a thin line.
-fn flat_button(parent: &mut ChildSpawnerCommands<'_>, action: ModAction, caption: &str, height: f32, on: bool) {
-    let look = if on { FlatLook { fill: BRASS_DEEP, edge: MILITARY_BRASS } } else { FlatLook { fill: SLATE, edge: SLATE_EDGE } };
-    parent
-        .spawn((
-            Button,
-            NoChrome,
-            action,
-            look,
-            Node {
-                height: Val::Px(height),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                padding: UiRect::axes(Val::Px(12.0), Val::Px(0.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(look.fill),
-            BorderColor::all(look.edge),
-            FocusPolicy::Block,
-        ))
-        .with_children(|inner| text(inner, caption, 13.0, if on { MODS_HEADER_GOLD } else { MODS_IVORY }));
-}
-
-/// A small word in a rounded box, `width` wide at least.
-fn pill(parent: &mut ChildSpawnerCommands<'_>, caption: &str, fill: Color, edge: Color, ink: Color, width: f32) {
-    parent
-        .spawn((
-            NoChrome,
-            Node {
-                flex_shrink: 0.0,
-                min_width: Val::Px(width),
-                justify_content: JustifyContent::Center,
-                padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(3.0)),
-                ..default()
-            },
-            BackgroundColor(fill),
-            BorderColor::all(edge),
-            FocusPolicy::Pass,
-        ))
-        .with_children(|inner| text(inner, caption, 11.0, ink));
-}
+const HELP: &str = "Click a mod to turn it on or off. Packs apply in their load order, and LAN players need the same ones; \
+                    online sessions play without packs.";
+/// Room for two lines under the count, whether there is something to say or not.
+const NOTICE_H: f32 = 36.0;
 
 fn spawn_panel(panel: &mut ChildSpawnerCommands<'_>, view: &PanelView, scroll: ScrollPosition) {
-    text(panel, "MODS", 18.0, MODS_HEADER_GOLD);
-    text(panel, &view.set, 12.0, MODS_IVORY);
-    if let Some(host) = &view.host {
-        text(panel, host, 13.0, MODS_HEADER_GOLD);
-    }
-    text(
-        panel,
-        "Click a mod to turn it on or off. Packs apply in their load order, and LAN players need the same ones; \
-         online sessions play without packs.",
-        12.0,
-        DIM_TEXT,
-    );
-    text(panel, &view.notice, 13.0, MODS_HEADER_GOLD);
-    panel.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), ..row_node(6.0) }).with_children(|tabs| {
+    panel.spawn(row(4.0)).with_children(|head| {
+        text(head, "MODS", 30.0, PAPER, ());
+        head.spawn(Node { width: Val::Px(16.0), ..default() });
         for (tab, count) in ModFilter::ALL.into_iter().zip(view.counts) {
-            flat_button(tabs, ModAction::Show(tab), &format!("{} ({count})", tab.label()), 28.0, tab == view.filter);
+            let fill = if tab == view.filter { ROW_ON } else { ROW_BG };
+            let look = FlatLook { fill, edge: if tab == view.filter { BRASS } else { STEEL_EDGE } };
+            let caption = format!("{}  {count}", tab.label());
+            segment(head, (ModAction::Show(tab), look), &caption, Val::Px(tab.width()), TAB_H, 20.0);
         }
     });
-    if view.cards.is_empty() {
-        text(panel, view.filter.empty_line(), 14.0, MODS_IVORY);
-    }
-    let list = Node {
-        flex_direction: FlexDirection::Column,
-        flex_shrink: 1.0,
-        min_height: Val::Px(0.0),
-        row_gap: Val::Px(5.0),
-        overflow: Overflow::scroll_y(),
-        ..default()
+    hairline(panel);
+    let count = match (view.on, view.all) {
+        (_, 0) => "No mods are installed.".to_string(),
+        (0, all) => format!("All {all} mods are off."),
+        (on, all) => format!("{on} of {all} mods are on."),
     };
-    panel.spawn((CardList, scroll, list)).with_children(|list| {
-        for card in &view.cards {
-            spawn_card(list, card);
+    panel.spawn(Node { height: Val::Px(24.0), overflow: Overflow::clip(), ..row(14.0) }).with_children(|line| {
+        text(line, &count, 19.0, PAPER, Face::Strong);
+        text(line, &view.set, 14.0, MUTED, ());
+    });
+    let said = Node { height: Val::Px(NOTICE_H), flex_shrink: 0.0, overflow: Overflow::clip(), ..column(2.0) };
+    panel.spawn(said).with_children(|said| match &view.host {
+        Some(host) => {
+            text(said, &plain(host, 150), 14.0, BRASS, ());
+            text(said, &plain(&view.notice, 150), 14.0, BRASS, ());
+        }
+        None if view.notice.is_empty() => text(said, HELP, 14.0, MUTED, ()),
+        None => text(said, &view.notice, 14.0, BRASS, ()),
+    });
+    hairline(panel);
+    scroll_list(panel, (CardList, scroll), CARD_GAP, |list| {
+        if view.cards.is_empty() {
+            list.spawn(Node { padding: UiRect::all(Val::Px(14.0)), ..default() })
+                .with_children(|line| text(line, view.filter.empty_line(), 16.0, MUTED, Face::Body));
+        }
+        for (i, card) in view.cards.iter().enumerate() {
+            spawn_card(list, card, i + 1 < view.cards.len());
         }
     });
-    panel.spawn(row_node(8.0)).with_children(|bar| {
-        if view.pages > 1 {
-            button(bar, ModAction::PreviousPage, "< Prev", 80.0);
-            text(bar, &format!("{} / {}", view.page + 1, view.pages), 13.0, MODS_IVORY);
-            button(bar, ModAction::NextPage, "Next >", 80.0);
-        }
-        button(bar, ModAction::Rescan, "Rescan folders", 130.0);
-        button(bar, ModAction::HotReload, "Hot-Reload Mods", 140.0);
-        bar.spawn(Node { flex_grow: 1.0, ..default() });
-        button(bar, ModAction::Close, "Close", 130.0);
-    });
-    text(panel, &format!("Your mods folder: {}", view.folder), 11.0, DIM_TEXT);
+    hairline(panel);
+    panel.spawn(row(10.0)).with_children(|foot| spawn_foot(foot, view));
 }
 
-fn spawn_card(list: &mut ChildSpawnerCommands<'_>, view: &CardView) {
-    let on = view.state == CardState::On;
-    let look = FlatLook {
-        fill: if on { SLATE_ON } else { SLATE },
-        edge: if view.error.is_some() { ERROR_RED } else { SLATE_EDGE },
+fn spawn_foot(foot: &mut ChildSpawnerCommands<'_>, view: &PanelView) {
+    let (caption, hint) = if view.on > 0 {
+        (format!("DISABLE ALL ({})", view.on), "Turns off every mod that is on, in all tabs.")
+    } else {
+        ("DISABLE ALL".to_string(), "Every mod is off already.")
     };
+    tool(foot, ModAction::DisableAll, &caption, 132.0, view.on > 0, Hint::line(hint));
+    tool(foot, ModAction::Rescan, "RESCAN", 70.0, true, Hint::line("Looks through the mods folders again for new and changed packs."));
+    let hint = "Reads the packs that are on from disk again, also for a match that is running.";
+    tool(foot, ModAction::HotReload, "HOT-RELOAD", 98.0, true, Hint::line(hint));
+    tool(foot, ModAction::OpenFolder, "OPEN MODS FOLDER", 142.0, true, Hint::line(&view.folder));
+    grow(foot);
+    if view.pages > 1 {
+        tool(foot, ModAction::PreviousPage, "PREVIOUS", 82.0, view.page > 0, Hint::default());
+        let middle = Node { width: Val::Px(70.0), justify_content: JustifyContent::Center, ..default() };
+        foot.spawn(middle).with_children(|at| text(at, &format!("{} / {}", view.page + 1, view.pages), 17.0, PAPER, Face::Strong));
+        tool(foot, ModAction::NextPage, "NEXT", 56.0, view.page + 1 < view.pages, Hint::default());
+    }
+    tool(foot, ModAction::Close, "CLOSE", 62.0, true, Hint::default());
+}
+
+/// Between two mods, on top of the line there.
+const CARD_GAP: f32 = 2.0;
+/// The switch at the left of a mod, the word beside it, and the room of the load order at its right.
+const SWITCH: Vec2 = Vec2::new(46.0, 20.0);
+const SWITCH_W: f32 = 112.0;
+const ORDER_W: f32 = 232.0;
+
+/// A mod: whether it is on, what it is called, and what there is to know about it.
+fn spawn_card(list: &mut ChildSpawnerCommands<'_>, view: &CardView, line_under: bool) {
+    let on = view.state == CardState::On;
+    // Most mods are on, as a rule: the switch says so, and a lit row is the one under the pointer.
+    let look = FlatLook { fill: ROW_BG, edge: STEEL_EDGE };
     let mut body = list.spawn((
-        NoChrome,
         Node {
-            padding: UiRect::new(Val::Px(12.0), Val::Px(8.0), Val::Px(6.0), Val::Px(6.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            ..row_node(10.0)
+            // A page of ordinary mods fills the list, and a long text makes its own row higher.
+            min_height: Val::Percent(100.0 / ROWS_PER_PAGE as f32 - 0.5),
+            padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+            border: UiRect::left(Val::Px(3.0)),
+            ..row(18.0)
         },
-        BackgroundColor(look.fill),
-        BorderColor::all(look.edge),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
     ));
     if let Some(action) = &view.press {
-        body.insert((Button, action.clone(), look, FocusPolicy::Block));
+        body.insert((Button, action.clone(), look, ThemedButton::Row, BackgroundColor(look.fill), BorderColor::all(look.edge), FocusPolicy::Block));
     }
     body.with_children(|line| {
-        if on {
-            // The bar down the left edge of what is on.
-            line.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(0.0),
-                    top: Val::Px(0.0),
-                    bottom: Val::Px(0.0),
-                    width: Val::Px(3.0),
-                    ..default()
-                },
-                BackgroundColor(MILITARY_BRASS),
-                FocusPolicy::Pass,
-            ));
-        }
-        let (word, fill, edge, ink) = match view.state {
-            CardState::On => ("ON", ON_GREEN, MILITARY_BRASS, MODS_IVORY),
-            CardState::Off => ("OFF", GUNMETAL_DEEP, SLATE_EDGE, DIM_TEXT),
-            CardState::Error => ("ERROR", GUNMETAL_DEEP, ERROR_RED, ERROR_TEXT),
-        };
-        pill(line, word, fill, edge, ink, 52.0);
-        let words = Node {
-            flex_direction: FlexDirection::Column,
-            flex_grow: 1.0,
-            flex_basis: Val::Px(0.0),
-            min_width: Val::Px(0.0),
-            row_gap: Val::Px(3.0),
-            ..default()
-        };
-        line.spawn(words).with_children(|words| {
-            let wrap = || Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(3.0), ..row_node(8.0) };
-            words.spawn(wrap()).with_children(|head| {
-                text(head, &view.name, 15.0, MODS_IVORY);
-                text(head, &view.author, 12.0, DIM_TEXT);
-            });
-            words.spawn(Node { column_gap: Val::Px(5.0), ..wrap() }).with_children(|pills| {
-                let (kind, fill) = view.kind.badge();
-                pill(pills, kind, fill, fill, MODS_IVORY, 0.0);
-                if let Some(place) = view.place {
-                    pill(pills, &format!("LOAD {place}"), GUNMETAL_DEEP, MILITARY_BRASS, MODS_HEADER_GOLD, 0.0);
-                }
-                for fact in &view.facts {
-                    pill(pills, fact, GUNMETAL_DEEP, SLATE_EDGE, DIM_TEXT, 0.0);
-                }
-            });
-            text(words, &view.detail, 12.0, DIM_TEXT);
-            text(words, view.error.as_deref().unwrap_or_default(), 12.0, ERROR_TEXT);
+        let cell = Node { width: Val::Px(SWITCH_W), flex_shrink: 0.0, ..row(10.0) };
+        line.spawn(cell).with_children(|cell| {
+            let (word, ink) = match view.state {
+                CardState::On => ("ON", BRASS),
+                CardState::Off => ("OFF", MUTED),
+                CardState::Error => ("ERROR", BAD),
+            };
+            if view.state != CardState::Error {
+                spawn_switch(cell, on);
+            }
+            text(cell, word, 17.0, ink, Face::Strong);
         });
-        if let Some(id) = &view.moves {
-            flat_button(line, ModAction::Up(id.clone()), "Up", 26.0, false);
-            flat_button(line, ModAction::Down(id.clone()), "Down", 26.0, false);
+        let words = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..column(3.0) };
+        line.spawn(words).with_children(|words| {
+            let head = Node { flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Baseline, ..row(12.0) };
+            words.spawn(head).with_children(|head| {
+                text(head, &view.name, 22.0, if view.state == CardState::Off { MUTED } else { PAPER }, ());
+                text(head, &view.author, 14.0, MUTED, Face::Body);
+            });
+            text(words, &view.detail, 15.0, PAPER, Face::Body);
+            let more = || (Face::Body, Interaction::default(), Hint::new(&view.name, &view.more));
+            if view.kind == Kind::Broken {
+                return text(words, view.error.as_deref().unwrap_or_default(), 14.0, BAD, more());
+            }
+            text(words, view.error.as_deref().unwrap_or_default(), 14.0, BAD, Face::Body);
+            let facts = std::iter::once(view.kind.label()).chain(view.facts.iter().map(String::as_str)).collect::<Vec<_>>();
+            text(words, &facts.join("  \u{b7}  "), 13.0, MUTED, more());
+        });
+        let order = Node { width: Val::Px(ORDER_W), flex_shrink: 0.0, justify_content: JustifyContent::FlexEnd, ..row(4.0) };
+        line.spawn(order).with_children(|order| {
+            if let (Some(id), Some(place)) = (&view.moves, view.place) {
+                text(order, &format!("Load order {place}"), 14.0, MUTED, Face::Body);
+                tool(order, ModAction::Up(id.clone()), "UP", 40.0, true, Hint::default());
+                tool(order, ModAction::Down(id.clone()), "DOWN", 62.0, true, Hint::default());
+            }
+        });
+        if line_under {
+            let node = Node {
+                position_type: PositionType::Absolute,
+                // From the outer edge of the row's brass mark on.
+                left: Val::Px(-3.0),
+                right: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                height: Val::Px(1.0),
+                ..default()
+            };
+            line.spawn((Skin::Hairline, node, BackgroundColor(Color::NONE), FocusPolicy::Pass));
         }
+    });
+}
+
+/// A knob at the one end of its slot or the other.
+fn spawn_switch(cell: &mut ChildSpawnerCommands<'_>, on: bool) {
+    let slot = Node {
+        width: Val::Px(SWITCH.x),
+        height: Val::Px(SWITCH.y),
+        flex_shrink: 0.0,
+        padding: UiRect::all(Val::Px(3.0)),
+        justify_content: if on { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+        ..default()
+    };
+    cell.spawn((Skin::Track, slot, BackgroundColor(Color::NONE), FocusPolicy::Pass)).with_children(|slot| {
+        let knob = Node { width: Val::Percent(50.0), height: Val::Percent(100.0), ..default() };
+        slot.spawn((Skin::Bar(if on { Ink::Accent } else { Ink::Soft }), knob, BackgroundColor(Color::NONE), FocusPolicy::Pass));
     });
 }
 
@@ -1491,7 +1529,7 @@ mod tests {
         let lobby = app.world().resource::<LobbyState>();
         let set = lobby.native_mods.mod_set();
         assert_eq!(lobby.lobby.mod_set(), set, "the lobby announces it");
-        assert!(after.contains(&set.mod_set_hash) && after.contains("ON"), "{after}");
+        assert!(after.contains(&set.mod_set_hash[..8]) && after.contains("ON"), "{after}");
 
         press(&mut app, ModAction::NextPage);
         assert!(texts(&mut app).contains("Pack g"));
@@ -1601,7 +1639,7 @@ mod tests {
 
     fn laid_out(lobby: LobbyState, w: f32, h: f32) -> App {
         let mut app = crate::ui_chrome_tests::ui_app(w, h);
-        app.insert_resource(lobby).add_plugins(ModManagerPlugin);
+        app.insert_resource(lobby).add_plugins((ModManagerPlugin, crate::ui_theme::UiThemePlugin));
         settle(&mut app);
         app
     }
@@ -1677,10 +1715,10 @@ mod tests {
         let action = ModAction::ToggleArchive("cheap".into());
         let card = control(&mut app, &action);
         let at = rect_of(app.world(), card).unwrap().center();
-        let fill = |app: &App, e: Entity| app.world().get::<BackgroundColor>(e).unwrap().0;
-        let rest = fill(&app, card);
+        let lit = |app: &App| app.world().get::<ImageNode>(card).is_some();
+        assert!(!lit(&app));
         point(&mut app, at, None);
-        assert_ne!(fill(&app, card), rest);
+        assert!(lit(&app));
         point(&mut app, at, Some(ButtonState::Pressed));
         for _ in 0..5 {
             point(&mut app, at, None);
@@ -1755,7 +1793,7 @@ mod tests {
                         // The load order's buttons lie on their card; what is scrolled away is clipped.
                         let nested = is_card(action) != is_card(other);
                         let clipped = |r: &Rect| r.intersect(list).is_empty();
-                        assert!(nested || clipped(at) || clipped(that) || !overlap(*at, *that), "{what}: {action:?} and {other:?}");
+                        assert!(nested || clipped(at) || clipped(that) || !overlap(*at, *that), "{what}: {action:?} {at:?} and {other:?} {that:?}");
                     }
                 }
                 assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{what}");
@@ -1779,6 +1817,176 @@ mod tests {
                 assert!((cards(&mut app)[0].min.y - first).abs() < 40.0, "{what}");
             }
         }
+    }
+
+    /// Packs with an order and archives of every kind, all of them on.
+    fn all_on(folder: &Folder) -> LobbyState {
+        let mut lobby = mixed(folder);
+        for id in ["rifles", "bocage", "light"] {
+            toggle(&mut lobby, id);
+        }
+        for id in ["all", "rush", "paint", "cheap"] {
+            act(&mut lobby, &ModAction::ToggleArchive(id.into()));
+        }
+        assert_eq!((lobby.native_mods.active.len(), lobby.enabled_mod_ids().len()), (3, 11));
+        lobby
+    }
+
+    #[test]
+    fn one_press_turns_every_mod_off_for_good() {
+        let folder = Folder::new();
+        let mut lobby = all_on(&folder);
+        assert_eq!(folder.open().active_ids().len(), 3);
+        // The tab on screen has one of them; the button is about all fourteen.
+        act(&mut lobby, &ModAction::Show(ModFilter::Packs));
+        assert_eq!(panel_view(&lobby).on, 14);
+        act(&mut lobby, &ModAction::DisableAll);
+        assert!(!installed(&lobby).iter().any(Installed::is_on));
+        assert_eq!((panel_view(&lobby).on, lobby.native_mods.notice.as_str()), (0, ALL_OFF));
+        assert!(lobby.native_mods.mod_set().is_vanilla(), "what the lobby announces");
+        assert_eq!(panel_view(&lobby).cards.len(), 3, "they are still installed");
+        // Read again, as at the next start.
+        let saved = folder.0.join("config").join(SAVE_FILE);
+        assert_eq!(folder.open().active_ids(), [""; 0]);
+        assert_eq!(dump(&launch(&mut lobby, false)), dump(&ArmyStatsDb::defaults()));
+
+        // A second press does nothing, not even write the file again.
+        std::fs::remove_file(&saved).unwrap();
+        lobby.native_mods.notice = "Read this.".into();
+        act(&mut lobby, &ModAction::DisableAll);
+        assert_eq!(lobby.native_mods.notice, "Read this.");
+        assert!(!saved.exists());
+
+        // Archives alone go off as well.
+        act(&mut lobby, &ModAction::ToggleArchive("m3".into()));
+        act(&mut lobby, &ModAction::DisableAll);
+        assert_eq!(panel_view(&lobby).on, 0);
+    }
+
+    /// The guests of a host were let in with these mods, and a guest's are the host's.
+    #[test]
+    fn nobody_turns_all_mods_off_under_a_lobby_with_guests() {
+        let folder = Folder::new();
+        let mut lobby = all_on(&folder);
+        let host = NetHost::bind("127.0.0.1:0", lobby.lobby.clone()).unwrap();
+        host.set_mods(lobby.native_mods.mod_set()).unwrap();
+        host.set_map("m".into(), 4);
+        let addr = host.local_addr().unwrap().to_string();
+        lobby.net = NetMode::Host(host);
+        let guest = NetClient::connect_with_mods(&addr, "Bob", None, lobby.native_mods.mod_set()).unwrap();
+        let start = Instant::now();
+        while guest.poll_messages().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        act(&mut lobby, &ModAction::DisableAll);
+        assert_eq!(panel_view(&lobby).on, 14);
+        assert!(lobby.native_mods.notice.contains("have joined"), "{}", lobby.native_mods.notice);
+        assert_eq!(folder.open().active_ids().len(), 3, "and the file keeps them");
+
+        let mut theirs = mixed(&folder);
+        theirs.net = NetMode::Client { client: guest, assigned_player_id: Some(2), rejoin_token: None };
+        act(&mut theirs, &ModAction::DisableAll);
+        assert_eq!(panel_view(&theirs).on, 10);
+        assert!(theirs.native_mods.notice.contains("the mods are fixed"));
+    }
+
+    #[test]
+    fn the_button_that_turns_all_off_says_how_many_and_is_grey_without_any() {
+        let folder = Folder::new();
+        let mut app = laid_out(all_on(&folder), 1280.0, 720.0);
+        let captions = |app: &mut App| -> Vec<String> {
+            with::<Text>(app).into_iter().map(|e| app.world().get::<Text>(e).unwrap().0.clone()).collect()
+        };
+        let ink = |app: &mut App| {
+            let button = control(app, &ModAction::DisableAll);
+            let caption = app.world().get::<Children>(button).unwrap()[0];
+            app.world().get::<TextColor>(caption).unwrap().0.alpha()
+        };
+        assert!(captions(&mut app).contains(&"DISABLE ALL (14)".to_string()));
+        assert_eq!(ink(&mut app), 1.0);
+        click(&mut app, &ModAction::DisableAll);
+        let said = captions(&mut app);
+        assert!(said.contains(&"DISABLE ALL".to_string()) && said.contains(&"All 16 mods are off.".to_string()), "{said:?}");
+        assert!(ink(&mut app) < 0.7);
+    }
+
+    /// Whatever is listed and said, in every theme: the window, the list and the buttons that are
+    /// always there do not move.
+    #[test]
+    fn the_window_stands_still_whatever_is_in_it() {
+        use crate::ui_theme::{UiTheme, UiThemeId};
+        let folder = Folder::new();
+        let long = "A long word about a mod that goes on. ".repeat(20);
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+            for id in UiThemeId::ALL {
+                let mut empty = LobbyState::new(Vec::new(), "data/scenarios/mp/x.sgb", true);
+                (empty.open, empty.mods_modal_open) = (true, true);
+                let mut app = laid_out(empty, w, h);
+                app.insert_resource(UiTheme { id });
+                settle(&mut app);
+                let places = |app: &mut App| {
+                    let kept = [ModAction::Close, ModAction::DisableAll, ModAction::OpenFolder, ModAction::Show(ModFilter::Packs)];
+                    let kept = kept.map(|action| {
+                        let button = control(app, &action);
+                        rect_of(app.world(), button)
+                    });
+                    (one::<ModWindow>(app), one::<CardList>(app), kept)
+                };
+                let at_first = places(&mut app);
+                let window = at_first.0;
+                assert!(window.width() > 1100.0 && window.height() > 750.0, "it uses the screen: {window:?}");
+                let same = |app: &mut App, what: &str| {
+                    settle(app);
+                    assert_eq!(places(app), at_first, "{w}x{h} {id:?}: {what}");
+                    assert_eq!(cut_texts(app), Vec::<String>::new(), "{w}x{h} {id:?}: {what}");
+                    assert_eq!(flat_boxes(app), Vec::<String>::new(), "{w}x{h} {id:?}: {what}");
+                };
+                same(&mut app, "no mods");
+                app.insert_resource(all_on(&folder));
+                for tab in ModFilter::ALL {
+                    for page in 0..3 {
+                        let mut lobby = app.world_mut().resource_mut::<LobbyState>();
+                        (lobby.native_mods.filter, lobby.native_mods.page) = (tab, page);
+                        same(&mut app, &format!("{tab:?}, page {page}"));
+                    }
+                }
+                app.world_mut().resource_mut::<LobbyState>().native_mods.notice = long.clone();
+                same(&mut app, "a long notice");
+                for pack in &mut app.world_mut().resource_mut::<LobbyState>().native_mods.active {
+                    (pack.manifest.name, pack.manifest.author, pack.manifest.description) = (long.clone(), long.clone(), long.clone());
+                }
+                same(&mut app, "long texts");
+                act(&mut app.world_mut().resource_mut::<LobbyState>(), &ModAction::DisableAll);
+                same(&mut app, "all off");
+                let mut lobby = app.world_mut().resource_mut::<LobbyState>();
+                lobby.mod_registry.mods.truncate(1);
+                lobby.native_mods.found = ModPackDiscovery::default();
+                same(&mut app, "a single mod");
+            }
+        }
+    }
+
+    /// Where a file lies is for whoever asks: a row names the file, and the rest is a hint.
+    #[test]
+    fn a_row_names_the_file_and_its_hint_says_where_it_is() {
+        let folder = Folder::new();
+        folder.pack("typo", &[], "[squads.riflmen]\ncost_mp = 1\n");
+        let mut lobby = folder.lobby();
+        let path = Path::new("/games/steam/workshop/content/1/2435.sga");
+        let mut record = archive("2435", "Isle", ModKind::MapPack, true);
+        record.sga_paths = vec![path.to_path_buf()];
+        record.manifest.version = "retail".into();
+        record.manifest.description = format!("An archive at {}", path.display());
+        lobby.mod_registry.mods = vec![record];
+        let cards = panel_view(&lobby).cards;
+        let isle = &cards[0];
+        assert_eq!((isle.facts.as_slice(), isle.detail.as_str()), (["2435.sga".to_string()].as_slice(), ""));
+        assert_eq!(isle.author, "from the Steam Workshop");
+        assert!(isle.more.contains(&path.display().to_string()) && isle.more.contains("priority 100"), "{}", isle.more);
+        let error = cards[1].error.as_deref().unwrap();
+        assert!(!error.contains(&*folder.0.to_string_lossy()), "{error}");
+        assert!(cards[1].more.contains(&*folder.0.to_string_lossy()), "{}", cards[1].more);
     }
 
     fn one<T: Component>(app: &mut App) -> Rect {

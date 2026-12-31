@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.98.1";
+const RELEASE: &str = "v0.98.2";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("5x Lower GPU VRAM Usage", "Native BC1/BC3/BC5/BC7 GPU textures & lazy faction loading cut Hamburg VRAM 80%."),
-    ("Ultra Low / Potato Preset", "New Ultra Low preset runs 8p Hamburg in ~542 MiB VRAM for 2 GB & integrated GPUs."),
-    ("Render Scale (50% - 100%)", "Scale 3D resolution down for huge iGPU FPS gains while keeping HUD and text native."),
-    ("New Graphics Controls", "Tune Shadows, Smoke & FX, and Weather Effects independently in Options -> Graphics."),
-    ("3x - 6x Integrated GPU FPS", "Intel iGPU jumps from ~12-15 FPS to 48-86+ FPS, plus +42% FPS on discrete High."),
+    ("Replays, Resume & Minimaps", "Fixed replay sync, 3D destruction on scrub/resume, 8x FX, and 7 official minimaps."),
+    ("Standalone Encyclopedia", "Launch with --encyclopedia in ~2 s, with Weapon Pickups, Men stepper & passives."),
+    ("Control Groups & Hotkeys", "Added Shift+# add, Alt+# move, Shift+Click selection, and 78 rebindable keys."),
+    ("UI Polish & Sharp Portraits", "Restyled Party, Hotkeys, Mods (Disable All), AI General, Rules, HUD & 68 portraits."),
+    ("Shared Names (#1234 Tags)", "Players can share display names with #XXXX tags without merging ladder ratings."),
 ];
 
 /// One button of the link strip.

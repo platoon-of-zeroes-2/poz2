@@ -23,8 +23,10 @@ use serde::Serialize;
 use crate::gui::{GuiAction, OptionsModalState, PauseMenuState};
 use crate::input::{BuildSubmenu, PlayerControlState};
 use crate::keybinds::KeybindConfig;
+use crate::lobby::host_mode::{HostMode, stage_host_mode_demo};
 use crate::lobby::{LobbyState, OptionsTab};
 use crate::ui_chrome::{Chrome, ChromePaint, Plate};
+use crate::encyclopedia::LoadChange;
 use crate::ui_theme::UiThemeId;
 use crate::postgame::PostgameState;
 use crate::ui_button::Button;
@@ -93,10 +95,60 @@ pub enum UiShot {
     CustomLobbyBook,
     /// The title screen over the frontline wallpaper.
     MainMenu,
+    /// The same seats against the AI, in a room for friends and in one of a server.
+    CustomMatchAi,
+    CustomMatchPrivate,
+    CustomMatchPublic,
+    /// The maps to veto in the size that has the fewest.
+    VetoesFewMaps,
+    /// A search set up by a squad with everything on.
+    SquadSearch,
+    /// Packs that are on, in their load order; an army and a pack that cannot be read; nothing on.
+    ModsLight,
+    ModsPacks,
+    ModsAllOff,
+    /// The saved replays, with one chosen.
+    ReplaysSaved,
+    /// The party of its leader, the way into one, and what a member sees.
+    Party,
+    PartyNone,
+    PartyMember,
+    Ladder,
+    WatchLive,
+    AiGeneral,
+    MatchRules,
+    /// The hotkeys over the lobby, with changed keys and one that waits for its key.
+    HotkeysEdited,
+    /// The friends drawer with the player's own tag, and with a name that several players have.
+    FriendsOwnTag,
+    FriendsWhich,
+    /// The name and the tag in the options, and a lobby where two players have one name.
+    OptionsProfile,
+    LobbyNamesakes,
+    /// What a player opens during a match, and what he sees at its end.
+    TeamStatus,
+    BattleLog,
+    PlayersInMatch,
+    MatchStatsCoach,
+    MatchResult,
+    BuildTooltip,
+    /// What a new player is asked for.
+    ProfileSetup,
+    /// The weapons a squad can pick up, listed over its page and over the comparison.
+    EncyclopediaPickups,
+    /// A Penal Battalion that has earned To the Last Man, whole and with two men left.
+    EncyclopediaLastManFull,
+    EncyclopediaLastManTwo,
+    EncyclopediaCompareParchment,
+    EncyclopediaComparePickups,
+    /// The layout with the most letters.
+    HotkeysClassic,
+    /// Both teams side by side for whoever watches. The last, for it empties the player's seat.
+    CasterHud,
 }
 
 impl UiShot {
-    pub const ALL: [UiShot; 48] = [
+    pub const ALL: [UiShot; 83] = [
         UiShot::Lobby,
         UiShot::MatchHud,
         UiShot::PauseMenu,
@@ -145,6 +197,41 @@ impl UiShot {
         UiShot::OptionsUi,
         UiShot::CustomLobbyBook,
         UiShot::MainMenu,
+        UiShot::CustomMatchAi,
+        UiShot::CustomMatchPrivate,
+        UiShot::CustomMatchPublic,
+        UiShot::VetoesFewMaps,
+        UiShot::SquadSearch,
+        UiShot::ModsLight,
+        UiShot::ModsPacks,
+        UiShot::ModsAllOff,
+        UiShot::ReplaysSaved,
+        UiShot::Party,
+        UiShot::PartyNone,
+        UiShot::PartyMember,
+        UiShot::Ladder,
+        UiShot::WatchLive,
+        UiShot::AiGeneral,
+        UiShot::MatchRules,
+        UiShot::HotkeysEdited,
+        UiShot::FriendsOwnTag,
+        UiShot::FriendsWhich,
+        UiShot::OptionsProfile,
+        UiShot::LobbyNamesakes,
+        UiShot::TeamStatus,
+        UiShot::BattleLog,
+        UiShot::PlayersInMatch,
+        UiShot::MatchStatsCoach,
+        UiShot::MatchResult,
+        UiShot::BuildTooltip,
+        UiShot::ProfileSetup,
+        UiShot::EncyclopediaPickups,
+        UiShot::EncyclopediaLastManFull,
+        UiShot::EncyclopediaLastManTwo,
+        UiShot::EncyclopediaCompareParchment,
+        UiShot::EncyclopediaComparePickups,
+        UiShot::HotkeysClassic,
+        UiShot::CasterHud,
     ];
 
     /// Whether the pointer should rest on `action`'s tile in this shot.
@@ -152,6 +239,7 @@ impl UiShot {
         match self {
             UiShot::CommanderChoice => *action == GuiAction::PickRetailCommander(0),
             UiShot::Tooltip => matches!(action, GuiAction::Produce(_)),
+            UiShot::BuildTooltip => matches!(action, GuiAction::BuildStructure(_)),
             _ => false,
         }
     }
@@ -207,6 +295,41 @@ impl UiShot {
             UiShot::OptionsUi => "46_options_ui",
             UiShot::CustomLobbyBook => "47_custom_lobby_encyclopedia",
             UiShot::MainMenu => "48_main_menu",
+            UiShot::CustomMatchAi => "49_custom_match_ai",
+            UiShot::CustomMatchPrivate => "50_custom_match_private",
+            UiShot::CustomMatchPublic => "51_custom_match_public",
+            UiShot::VetoesFewMaps => "52_vetoes_of_few_maps",
+            UiShot::SquadSearch => "53_squad_search",
+            UiShot::ModsLight => "54_mods_light",
+            UiShot::ModsPacks => "55_mods_packs",
+            UiShot::ModsAllOff => "56_mods_all_off",
+            UiShot::ReplaysSaved => "57_replays_saved",
+            UiShot::Party => "58_party",
+            UiShot::PartyNone => "59_party_none",
+            UiShot::PartyMember => "60_party_member",
+            UiShot::Ladder => "61_ladder",
+            UiShot::WatchLive => "62_watch_live",
+            UiShot::AiGeneral => "63_ai_general",
+            UiShot::MatchRules => "64_match_rules",
+            UiShot::HotkeysEdited => "65_hotkeys_edited",
+            UiShot::FriendsOwnTag => "66_friends_own_tag",
+            UiShot::FriendsWhich => "67_friends_which_player",
+            UiShot::OptionsProfile => "68_options_profile",
+            UiShot::LobbyNamesakes => "69_lobby_namesakes",
+            UiShot::TeamStatus => "70_team_status",
+            UiShot::BattleLog => "71_battle_log",
+            UiShot::PlayersInMatch => "72_players_in_match",
+            UiShot::MatchStatsCoach => "73_match_stats_coach",
+            UiShot::MatchResult => "74_match_result",
+            UiShot::BuildTooltip => "75_build_tooltip",
+            UiShot::ProfileSetup => "76_profile_setup",
+            UiShot::EncyclopediaPickups => "77_encyclopedia_pickups",
+            UiShot::EncyclopediaLastManFull => "78_encyclopedia_last_man_6_of_6",
+            UiShot::EncyclopediaLastManTwo => "79_encyclopedia_last_man_2_of_6",
+            UiShot::EncyclopediaCompareParchment => "80_encyclopedia_compare_parchment",
+            UiShot::EncyclopediaComparePickups => "81_encyclopedia_compare_pickups",
+            UiShot::HotkeysClassic => "82_hotkeys_classic",
+            UiShot::CasterHud => "83_caster_hud",
         }
     }
 
@@ -218,6 +341,11 @@ impl UiShot {
                 | UiShot::EncyclopediaParchment
                 | UiShot::EncyclopediaGunmetal
                 | UiShot::EncyclopediaCompare
+                | UiShot::EncyclopediaPickups
+                | UiShot::EncyclopediaLastManFull
+                | UiShot::EncyclopediaLastManTwo
+                | UiShot::EncyclopediaCompareParchment
+                | UiShot::EncyclopediaComparePickups
         )
     }
 
@@ -228,6 +356,10 @@ impl UiShot {
             | UiShot::WarRoomVetoes
             | UiShot::EncyclopediaSmoked
             | UiShot::EncyclopediaCompare
+            | UiShot::EncyclopediaPickups
+            | UiShot::EncyclopediaLastManFull
+            | UiShot::EncyclopediaLastManTwo
+            | UiShot::EncyclopediaComparePickups
             | UiShot::FriendsMessages
             | UiShot::FriendsDrawer
             | UiShot::UpdateDownload
@@ -239,6 +371,7 @@ impl UiShot {
             | UiShot::CustomLobbyBook => Some(UiThemeId::SmokedMinimal),
             UiShot::WarRoomParchment
             | UiShot::EncyclopediaParchment
+            | UiShot::EncyclopediaCompareParchment
             | UiShot::CustomLobbyParchment
             | UiShot::LoadoutsParchment => Some(UiThemeId::FieldManualParchment),
             UiShot::WarRoomGunmetal | UiShot::EncyclopediaGunmetal => Some(UiThemeId::ClassicGunmetal),
@@ -264,6 +397,8 @@ pub struct UiCapture {
     shots: Vec<UiShot>,
     /// The player's theme, for the shots that are not about one.
     theme: Option<UiThemeId>,
+    /// The player's keys, for the shots that are not about changing them.
+    keys: Option<KeybindConfig>,
     shot: usize,
     frames: u32,
     /// Set while a screenshot is being written.
@@ -273,16 +408,17 @@ pub struct UiCapture {
 }
 
 impl UiCapture {
-    /// The names of the shots there are, when none has `only` in it.
+    /// The names of the shots there are, when a part of `only` is in none of them.
     pub fn unknown(only: &str) -> Option<String> {
-        let names: Vec<_> = UiShot::ALL.into_iter().map(UiShot::name).collect();
-        (!names.iter().any(|name| name.contains(only))).then(|| names.join(", "))
+        let names = UiShot::ALL.map(UiShot::name);
+        (!only.split(',').all(|part| names.iter().any(|name| name.contains(part)))).then(|| names.join(", "))
     }
 
-    /// `only` keeps the shots with that in their name.
+    /// `only` keeps the shots with that in their name, or with one of several, set apart by commas.
     pub fn new(out_dir: PathBuf, only: Option<&str>) -> Self {
-        let shots = UiShot::ALL.into_iter().filter(|shot| only.is_none_or(|part| shot.name().contains(part))).collect();
-        Self { out_dir, shots, theme: None, shot: 0, frames: 0, saving: None, failed: false, squad: None }
+        let kept = |shot: &UiShot| only.is_none_or(|only| only.split(',').any(|part| shot.name().contains(part)));
+        let shots = UiShot::ALL.into_iter().filter(kept).collect();
+        Self { out_dir, shots, theme: None, keys: None, shot: 0, frames: 0, saving: None, failed: false, squad: None }
     }
 }
 
@@ -315,6 +451,7 @@ pub struct UiStates<'w, 's> {
     pause: ResMut<'w, PauseMenuState>,
     options: ResMut<'w, OptionsModalState>,
     keybinds: ResMut<'w, KeybindConfig>,
+    setup: ResMut<'w, crate::lobby::profile_setup::ProfileSetup>,
     postgame: ResMut<'w, PostgameState>,
     sim: ResMut<'w, SimResource>,
     ctrl: ResMut<'w, PlayerControlState>,
@@ -325,6 +462,8 @@ pub struct UiStates<'w, 's> {
     settings: ResMut<'w, crate::lobby::GameOptions>,
     updater: ResMut<'w, crate::updater::Updater>,
     main_menu: ResMut<'w, crate::main_menu::MainMenu>,
+    log: ResMut<'w, crate::callout_log::CalloutLog>,
+    players: ResMut<'w, crate::player_loadouts_tab::LoadoutsTab>,
 }
 
 type BoxItems = (
@@ -342,10 +481,12 @@ type BoxItems = (
 );
 
 /// Put every screen away, then open the one `shot` shows.
-fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
+fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys: &KeybindConfig) {
     let lobby = &mut *ui.lobby;
     lobby.open = false;
     ui.main_menu.shown = false;
+    // It would open by itself over the main menu, and stay.
+    crate::lobby::profile_setup::stage_profile_setup(lobby, &mut ui.setup, shot == UiShot::ProfileSetup);
     lobby.loadout_open = false;
     lobby.map_modal_open = false;
     lobby.mods_modal_open = false;
@@ -358,6 +499,8 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
     ui.options.open = false;
     ui.options.tab = OptionsTab::default();
     ui.book.set_open(false);
+    // The hotkey shots change keys, and every label names its key.
+    *ui.keybinds = own_keys.clone();
     ui.keybinds.modal_open = false;
     ui.postgame.stats_open = false;
     ui.ctrl.selected.clear();
@@ -369,12 +512,18 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
     ui.sim.local_player_id = 0;
     ui.sim.fog_pov = FogPov::Team0Blue;
     ui.sim.paused = true;
+    ui.sim.world.winner_team = None;
+    ui.log.open = false;
+    ui.players.open = false;
+    (ui.ctrl.team_overlay.pinned, ui.ctrl.team_overlay.visible) = (false, false);
     crate::lobby::online::close_online_sheets(&mut ui.online);
+    crate::lobby::match_rules_sheet::close(lobby);
+    crate::lobby::general_picker::close(lobby);
     *ui.updater = default();
 
     match shot {
         UiShot::Lobby => lobby.open = true,
-        UiShot::MainMenu => {
+        UiShot::MainMenu | UiShot::ProfileSetup => {
             lobby.open = true;
             ui.main_menu.shown = true;
         }
@@ -384,6 +533,15 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
             if shot == UiShot::CustomLobbyBook {
                 ui.book.open(true);
             }
+        }
+        UiShot::CustomMatchAi | UiShot::CustomMatchPrivate | UiShot::CustomMatchPublic => {
+            lobby.open = true;
+            crate::lobby::stage_lobby_demo(lobby);
+            stage_host_mode_demo(&mut ui.online, lobby, match shot {
+                UiShot::CustomMatchPrivate => HostMode::Private,
+                UiShot::CustomMatchPublic => HostMode::Public,
+                _ => HostMode::VsAi,
+            });
         }
         UiShot::CommanderPicker
         | UiShot::BulletinPicker
@@ -403,6 +561,15 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
         UiShot::Mods => {
             lobby.open = true;
             lobby.mods_modal_open = true;
+        }
+        UiShot::ModsLight | UiShot::ModsPacks | UiShot::ModsAllOff => {
+            lobby.open = true;
+            lobby.mods_modal_open = true;
+            crate::mod_manager::stage_mods_demo(lobby, shot == UiShot::ModsPacks, shot == UiShot::ModsAllOff);
+        }
+        UiShot::ReplaysSaved => {
+            lobby.open = true;
+            crate::lobby::replays_window::stage_replays_demo(lobby);
         }
         UiShot::Replays => {
             lobby.open = true;
@@ -443,12 +610,21 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
         | UiShot::EncyclopediaSmoked
         | UiShot::EncyclopediaParchment
         | UiShot::EncyclopediaGunmetal
-        | UiShot::EncyclopediaCompare => {
+        | UiShot::EncyclopediaCompare
+        | UiShot::EncyclopediaPickups
+        | UiShot::EncyclopediaLastManFull
+        | UiShot::EncyclopediaLastManTwo
+        | UiShot::EncyclopediaCompareParchment
+        | UiShot::EncyclopediaComparePickups => {
             lobby.open = true;
             ui.book.open(false);
         }
         UiShot::Hotkeys => ui.keybinds.modal_open = true,
-        UiShot::SquadCard | UiShot::BuildMenu => {
+        UiShot::HotkeysClassic => {
+            ui.keybinds.set_preset(crate::keybinds::HotkeyPreset::Classic);
+            ui.keybinds.modal_open = true;
+        }
+        UiShot::SquadCard | UiShot::BuildMenu | UiShot::BuildTooltip => {
             let role = if shot == UiShot::SquadCard { SquadRole::LineInfantry } else { SquadRole::Pioneer };
             let world = &ui.sim.world;
             let found = world.squads.values().find(|s| s.owner == 0 && s.role == role).map(|s| s.id);
@@ -458,7 +634,7 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
                 ui.ctrl.subselection_focus = Some(id);
                 *squad = Some(id);
             }
-            if shot == UiShot::BuildMenu {
+            if shot != UiShot::SquadCard {
                 ui.ctrl.build_submenu = BuildSubmenu::Primary;
             }
         }
@@ -488,6 +664,32 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
             ui.postgame.active_tab = 4;
             ui.postgame.build_compare = true;
         }
+        UiShot::TeamStatus => {
+            stage_match(ui);
+            ui.sim.world.rules = poz2_sim::MatchRules::allied_logistics();
+            (ui.ctrl.team_overlay.pinned, ui.ctrl.team_overlay.visible) = (true, true);
+        }
+        UiShot::BattleLog => {
+            stage_match(ui);
+            select_hq(ui);
+            ui.log.open = true;
+            ui.log.stage_demo(ui.sim.world.tick);
+        }
+        UiShot::PlayersInMatch => ui.players.open = true,
+        UiShot::MatchStatsCoach => {
+            stage_match_stats(ui);
+            ui.postgame.active_tab = crate::postgame::COACH_TAB;
+        }
+        UiShot::MatchResult => {
+            stage_match_stats(ui);
+            ui.postgame.stats_open = false;
+            ui.sim.world.winner_team = Some(0);
+        }
+        UiShot::CasterHud => {
+            stage_match(ui);
+            ui.ctrl.human_playing_team0 = false;
+            ui.sim.slot_controllers = vec![poz2_net::SlotController::TacticalAi; ui.sim.world.players.len()];
+        }
         UiShot::LobbyOnlineRoom => {
             lobby.open = true;
             crate::lobby::online::stage_room_demo(&mut ui.online);
@@ -505,10 +707,45 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
             crate::lobby::online::stage_war_room_demo(&mut ui.online);
             ui.online.veto_modal_open = shot == UiShot::WarRoomVetoes;
         }
+        UiShot::VetoesFewMaps => {
+            lobby.open = true;
+            crate::lobby::online::stage_war_room_demo(&mut ui.online);
+            ui.online.veto_tab = poz2_net::TeamSize::ThreeVThree;
+            ui.online.veto_modal_open = true;
+        }
+        UiShot::SquadSearch => {
+            lobby.open = true;
+            crate::lobby::online::stage_war_room_demo(&mut ui.online);
+            ui.online.am_also_ai = true;
+            crate::lobby::friends_ui::stage_squad_demo(&mut ui.online, &lobby.player_name);
+        }
         UiShot::UpdateDownload | UiShot::UpdateReady => {
             lobby.open = true;
             crate::lobby::online::stage_war_room_demo(&mut ui.online);
             crate::updater::stage_update_demo(&mut ui.updater, shot == UiShot::UpdateReady);
+        }
+        UiShot::FriendsOwnTag | UiShot::FriendsWhich => {
+            lobby.open = true;
+            crate::lobby::own_tag::stage_own_tag_demo(lobby);
+            crate::lobby::online::stage_war_room_demo(&mut ui.online);
+            crate::lobby::friends_ui::stage_messages_demo(&mut ui.online);
+            ui.online.social.open_drawer(crate::lobby::friends_ui::DrawerTab::Friends);
+            ui.online.social.typing = None;
+            if shot == UiShot::FriendsWhich {
+                crate::lobby::friends_ui::stage_namesakes_demo(&mut ui.online);
+            }
+        }
+        UiShot::OptionsProfile => {
+            lobby.open = true;
+            crate::lobby::own_tag::stage_own_tag_demo(lobby);
+            ui.options.open = true;
+            ui.options.tab = OptionsTab::Profile;
+        }
+        UiShot::LobbyNamesakes => {
+            lobby.open = true;
+            crate::lobby::own_tag::stage_own_tag_demo(lobby);
+            crate::lobby::stage_lobby_demo(lobby);
+            crate::lobby::own_tag::stage_namesakes_in_lobby(lobby);
         }
         UiShot::FriendsMessages | UiShot::FriendsDrawer => {
             lobby.open = true;
@@ -518,6 +755,59 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
                 ui.online.social.drawer_tab = crate::lobby::friends_ui::DrawerTab::Friends;
             }
         }
+        UiShot::Party | UiShot::PartyNone | UiShot::PartyMember | UiShot::Ladder | UiShot::WatchLive => {
+            use crate::party_and_ladder::{Sheet, stage_party_demo, stage_sheet_demo};
+            lobby.open = true;
+            crate::lobby::online::stage_war_room_demo(&mut ui.online);
+            let sheet = match shot {
+                UiShot::Ladder => Sheet::Ladder,
+                UiShot::WatchLive => Sheet::Watch,
+                _ => Sheet::Party,
+            };
+            stage_sheet_demo(&mut ui.online, sheet);
+            if matches!(shot, UiShot::Party | UiShot::PartyMember) {
+                stage_party_demo(&mut ui.online, usize::from(shot == UiShot::PartyMember));
+            }
+        }
+        UiShot::AiGeneral => {
+            lobby.open = true;
+            crate::lobby::stage_lobby_demo(lobby);
+            crate::lobby::general_picker::stage_picker_demo(lobby);
+        }
+        UiShot::MatchRules => {
+            lobby.open = true;
+            crate::lobby::stage_lobby_demo(lobby);
+            crate::lobby::match_rules_sheet::stage_rules_demo(lobby);
+        }
+        UiShot::HotkeysEdited => {
+            lobby.open = true;
+            crate::keybinds::stage_hotkeys_demo(&mut ui.keybinds);
+        }
+    }
+}
+
+/// The unit, or the two, that a dossier shot is about.
+fn stage_dossier(shot: UiShot, ui: &mut UiStates) {
+    let penals = |book: &mut crate::encyclopedia::Encyclopedia, shelf: &_, changes: &[LoadChange], listed| {
+        book.stage_squad(shelf, Faction::Soviet, "penal_battalion_mp", changes, listed);
+    };
+    let (book, shelf) = (&mut *ui.book, &*ui.shelf);
+    match shot {
+        UiShot::EncyclopediaPickups => penals(book, shelf, &[LoadChange::Vet(1), LoadChange::Pickup(0)], true),
+        UiShot::EncyclopediaLastManFull => penals(book, shelf, &[LoadChange::Vet(1)], false),
+        UiShot::EncyclopediaLastManTwo => {
+            let lost = [LoadChange::FewerModels; 4];
+            penals(book, shelf, &[&[LoadChange::Vet(1)][..], &lost].concat(), false);
+        }
+        UiShot::EncyclopediaCompare | UiShot::EncyclopediaCompareParchment | UiShot::EncyclopediaComparePickups => {
+            // The parchment pages compare squads, which have more to set than tanks.
+            let role = if shot == UiShot::EncyclopediaCompare { SquadRole::LightTank } else { SquadRole::LineInfantry };
+            book.stage(shelf, (Faction::Wehrmacht, role, 2), Some((Faction::Soviet, role)));
+            if shot == UiShot::EncyclopediaComparePickups {
+                book.list_pickups(shelf);
+            }
+        }
+        _ => book.stage(shelf, (Faction::Wehrmacht, SquadRole::LineInfantry, 2), None), // data-driven-ok: which page is photographed
     }
 }
 
@@ -623,7 +913,8 @@ pub fn run_ui_capture(
     if capture.frames == 0 {
         let own = *capture.theme.get_or_insert(ui.settings.ui_theme);
         ui.settings.ui_theme = shot.theme().unwrap_or(own);
-        stage_shot(shot, &mut ui, &mut capture.squad);
+        let own_keys = capture.keys.get_or_insert_with(|| ui.keybinds.clone()).clone();
+        stage_shot(shot, &mut ui, &mut capture.squad, &own_keys);
     }
     // These two advance by themselves.
     ui.sim.paused = true;
@@ -640,9 +931,7 @@ pub fn run_ui_capture(
 
     // Its entries are read once it is open.
     if shot.is_dossier() && capture.saving.is_none() && capture.frames == SETTLE_FRAMES / 2 {
-        let tank = (Faction::Soviet, SquadRole::LightTank);
-        let against = (shot == UiShot::EncyclopediaCompare).then_some(tank);
-        ui.book.stage(&ui.shelf, (Faction::Wehrmacht, against.map_or(SquadRole::LineInfantry, |(_, role)| role), 2), against);
+        stage_dossier(shot, &mut ui);
     }
 
     if let Some(state) = capture.saving.clone() {
@@ -661,6 +950,8 @@ pub fn run_ui_capture(
         return;
     }
     let settle = if capture.shot == 0 { FIRST_SETTLE_FRAMES } else { SETTLE_FRAMES };
+    // A room is not there at once.
+    let settle = if ui.online.changes_host_mode() { SAVE_TIMEOUT_FRAMES } else { settle };
     if capture.frames < settle || (shaders.count() > 0 && capture.frames < settle + crate::CAPTURE_SHADER_FRAMES) {
         return;
     }
@@ -746,9 +1037,12 @@ mod tests {
         for theme in UiThemeId::ALL {
             assert!(war_room.iter().any(|shot| shot.theme() == Some(theme)), "{theme:?}");
         }
+        assert_eq!(shots(Some("02_,16_")), [UiShot::MatchHud, UiShot::Tooltip]);
         assert!(shots(Some("no such screen")).is_empty());
         // Which is said before the game loads, with the names there are.
         assert_eq!(UiCapture::unknown("war_room"), None);
+        assert_eq!(UiCapture::unknown("war_room,02_"), None);
+        assert!(UiCapture::unknown("war_room,warroom").is_some());
         assert!(UiCapture::unknown("warroom").is_some_and(|names| names.contains("29_war_room_smoked")));
     }
 }

@@ -5,7 +5,7 @@ use poz2_sim::penetration_ratio;
 use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats, WeaponStats};
 
 use super::catalog::army_units;
-use super::loadout::{Fielded, executes_below, health_line, weapon_name};
+use super::loadout::{Cover, Fielded, executes_below, health_line, weapon_name};
 use super::{ARMIES, ArmorClass, number, one_line};
 
 pub(super) const BANDS: [&str; 3] = ["Near", "Mid", "Far"];
@@ -23,6 +23,9 @@ pub(crate) struct Targets {
     pub(super) armor: Vec<(ArmorClass, f32)>,
     /// `(size, front armor)` of a medium tank.
     pub(super) tank: Option<(f32, f32)>,
+    /// What light and heavy cover leave of the hits and of their damage: the `cover_table` of the
+    /// weapons that squads on foot carry.
+    cover: Option<[(f32, f32); 2]>,
 }
 
 impl Targets {
@@ -33,7 +36,22 @@ impl Targets {
         };
         let armor = ArmorClass::ALL.into_iter().filter_map(|c| Some((c, of(c, |u| u.armor_front)?))).collect();
         let tank = of(ArmorClass::Medium, |u| u.target_size).zip(of(ArmorClass::Medium, |u| u.armor_front));
-        Self { armor, tank }
+        let rifles = || units.iter().filter(|u| !u.role.is_vehicle() && !u.role.is_team_weapon()).map(|u| &u.weapon);
+        let behind = |cover: Cover| {
+            let mods = || rifles().map(|w| w.received_cover_mods(false, cover.level()));
+            Some((median(mods().map(|m| m.0).collect())?, median(mods().map(|m| m.1).collect())?))
+        };
+        let cover = behind(Cover::Light).zip(behind(Cover::Heavy)).map(|(light, heavy)| [light, heavy]);
+        Self { armor, tank, cover }
+    }
+
+    /// The share of the hits, and of their damage, that reaches a man behind `cover`.
+    pub(super) fn shelter(&self, cover: Cover) -> (f32, f32) {
+        match (cover, self.cover) {
+            (Cover::Light, Some([light, _])) => light,
+            (Cover::Heavy, Some([_, heavy])) => heavy,
+            _ => (1.0, 1.0),
+        }
     }
 }
 

@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 
+use crate::battlefield_jump::BattleTime;
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::mesh::{Indices, VertexAttributeValues};
@@ -296,7 +297,7 @@ pub(crate) fn path_dir(at: impl Fn(f32) -> Vec3, fuse_left: f32, fuse_total: f32
 /// smoke behind it.
 pub(crate) fn sync_shell_trails(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     mut trails: Query<(Entity, &mut ShellTrailVisual, &mut Transform, &mut Visibility, Option<&Children>)>,

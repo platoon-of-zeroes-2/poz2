@@ -117,6 +117,30 @@ struct VersionOnly {
     version: u32,
 }
 
+/// A replay with the note of what its stats hash to in front. Readers that do not know the
+/// note skip it.
+#[derive(Serialize)]
+struct Stamped<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    stats_hash: &'a str,
+    #[serde(flatten)]
+    replay: &'a Oc2Replay,
+}
+
+/// How far into a file the note is looked for: it is the first thing in one.
+const STAMP_BYTES: u64 = 4096;
+
+/// What the stats a match was recorded with hash to ([`Oc2Replay::write_stamped`]); empty when
+/// the file at `path` does not say.
+pub fn read_stats_hash(path: &Path) -> String {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(STAMP_BYTES).read_to_end(&mut head));
+    if read.is_err() {
+        return String::new();
+    }
+    Scan::run(&head).field(&head, "stats_hash").unwrap_or_default()
+}
+
 impl Oc2Replay {
     /// Match length in whole seconds of game time.
     pub fn duration_secs(&self) -> u64 {
@@ -126,9 +150,16 @@ impl Oc2Replay {
     /// The file's bytes. Fails, instead of writing a file nobody can open, when the replay is
     /// invalid or a command does not survive JSON (a NaN coordinate becomes `null`).
     pub fn to_bytes(&self) -> Result<Vec<u8>, Oc2RecError> {
+        self.to_bytes_stamped("")
+    }
+
+    /// [`Self::to_bytes`] with a note of what the stats of the match hash to, for
+    /// [`read_stats_hash`]. The same commands play differently with other stats.
+    pub fn to_bytes_stamped(&self, stats_hash: &str) -> Result<Vec<u8>, Oc2RecError> {
         self.validate()?;
         let encode = |e: serde_json::Error| Oc2RecError::Encode(e.to_string());
-        let bytes = serde_json::to_vec_pretty(self).map_err(encode)?;
+        let stamped = Stamped { stats_hash, replay: self };
+        let bytes = serde_json::to_vec_pretty(&stamped).map_err(encode)?;
         let back: Self = serde_json::from_slice(&bytes).map_err(encode)?;
         if back != *self {
             return Err(Oc2RecError::Encode(
@@ -205,7 +236,12 @@ impl Oc2Replay {
 
     /// Save so that a crash leaves the old file or the new one, never half of one.
     pub fn write(&self, path: &Path) -> Result<(), Oc2RecError> {
-        let bytes = self.to_bytes()?;
+        self.write_stamped(path, "")
+    }
+
+    /// [`Self::write`] with the note of [`Self::to_bytes_stamped`].
+    pub fn write_stamped(&self, path: &Path, stats_hash: &str) -> Result<(), Oc2RecError> {
+        let bytes = self.to_bytes_stamped(stats_hash)?;
         let mut tmp_name = path
             .file_name()
             .ok_or_else(|| Oc2RecError::Encode("no file name".into()))?

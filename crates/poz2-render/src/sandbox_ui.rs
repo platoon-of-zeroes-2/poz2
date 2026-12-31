@@ -33,8 +33,8 @@ const FEWEST_ROWS: usize = 3;
 const ROW_H: f32 = 22.0;
 /// Height of the panel around its list: whole, and on a short canvas, where its two parts take
 /// turns.
-const PANEL_REST_H: f32 = 364.0;
-const SHORT_REST_H: f32 = 202.0;
+const PANEL_REST_H: f32 = 368.0;
+const SHORT_REST_H: f32 = 206.0;
 const PANEL_W: f32 = 372.0;
 /// Right of the PLAYERS chip and of the TEAM pill below it.
 const PANEL_LEFT: f32 = 120.0;
@@ -741,7 +741,7 @@ fn button(parent: &mut ChildSpawnerCommands<'_>, tool: Tool, grow: f32, plate: O
     if let Some(plate) = plate {
         spawned.insert(Chrome::Plate(plate));
     }
-    spawned.with_children(|b| spawn_line(b, ToolText(tool), if left { 11.5 } else { 11.0 }, TEXT, None));
+    spawned.with_children(|b| spawn_line(b, ToolText(tool), 13.0, TEXT, None));
 }
 
 fn row(parent: &mut ChildSpawnerCommands<'_>, tools: impl IntoIterator<Item = Tool>) {
@@ -756,7 +756,7 @@ fn row(parent: &mut ChildSpawnerCommands<'_>, tools: impl IntoIterator<Item = To
 fn heading(parent: &mut ChildSpawnerCommands<'_>, text: &str) {
     parent.spawn((
         Text::new(text),
-        TextFont { font_size: FontSize::Px(11.0), ..default() },
+        TextFont { font_size: FontSize::Px(13.0), ..default() },
         TextColor(GOLD),
         TextLayout::no_wrap(),
         FocusPolicy::Pass,
@@ -805,7 +805,7 @@ fn spawn_unit_part(part: &mut ChildSpawnerCommands<'_>) {
         }
     });
     row(part, [Tool::Page(false), Tool::AtCamera, Tool::Page(true)]);
-    spawn_line(part, SandboxNote, 11.0, DIM, None);
+    spawn_line(part, SandboxNote, 13.0, DIM, None);
 }
 
 fn spawn_tool_part(part: &mut ChildSpawnerCommands<'_>) {
@@ -871,13 +871,13 @@ fn spawn_sandbox(mut commands: Commands) {
             panel.spawn((node, FocusPolicy::Pass)).with_children(|row| {
                 row.spawn((
                     Text::new(label),
-                    TextFont { font_size: FontSize::Px(11.0), ..default() },
+                    TextFont { font_size: FontSize::Px(13.0), ..default() },
                     TextColor(DIM),
                     TextLayout::no_wrap(),
                     Node { width: Val::Px(88.0), flex_shrink: 0.0, ..default() },
                     FocusPolicy::Pass,
                 ));
-                spawn_line(row, line, 12.0, TEXT, None);
+                spawn_line(row, line, 13.0, TEXT, None);
             });
         }
     });

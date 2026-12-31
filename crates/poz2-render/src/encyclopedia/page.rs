@@ -31,6 +31,8 @@ pub(super) struct Page<'a> {
     pub(super) entry: Option<EntryId>,
     /// Where the pictures of the curves go.
     pub(super) images: Option<RefCell<&'a mut Assets<Image>>>,
+    /// Where the list of pickups begins, px under the top of the sheet.
+    pub(super) pickup_top: f32,
 }
 
 /// Width of the roster: in the whole window, and in the floating one.
@@ -119,9 +121,24 @@ impl Page<'_> {
             r.spawn(side).with_children(|side| {
                 self.ways(side);
                 let paper = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_height: Val::Px(0.0), ..column(0.0) };
-                sheet(side, Skin::Dossier, paper, (), |paper| self.dossier(paper, offset));
+                sheet(side, Skin::Dossier, paper, (), |paper| {
+                    self.dossier(paper, offset);
+                    self.menu_over(paper);
+                });
             });
         });
+    }
+
+    /// The weapon pickups of the unit whose button was pressed, on its own side of a comparison.
+    fn menu_over(&self, paper: &mut ChildSpawnerCommands) {
+        let Some(side) = self.book.pickups else { return };
+        let (id, load) = match (side, self.book.pinned) {
+            (Side::Pinned, Some((id, load))) => (id, load),
+            _ => (self.entry.unwrap_or(EntryId::Unit(u16::MAX)), self.book.view.load),
+        };
+        if let Some(unit) = self.catalog.unit(id) {
+            self.pickup_menu(paper, &self.pane(side, id, unit, load), side == Side::Shown && self.book.pinned.is_some());
+        }
     }
 
     fn dossier(&self, paper: &mut ChildSpawnerCommands, offset: f32) {
@@ -158,7 +175,14 @@ impl Page<'_> {
             if !self.book.history.is_empty() {
                 link(r, BookButton::Back, "BACK", height, size - 2.0);
             }
-            link(r, BookButton::Close, "CLOSE", height, size - 2.0);
+            match self.book.alone {
+                Some(mods) => {
+                    let caption = if mods == 0 { "MODS".into() } else { format!("MODS ({mods})") };
+                    link(r, BookButton::Mods, &caption, height, size - 2.0);
+                    link(r, BookButton::Close, "QUIT", height, size - 2.0);
+                }
+                None => link(r, BookButton::Close, "CLOSE", height, size - 2.0),
+            }
         });
     }
 

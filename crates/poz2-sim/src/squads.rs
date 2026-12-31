@@ -1,6 +1,9 @@
 //! The rosters and rules of particular squads.
 
 pub(crate) mod ambush_camouflage;
+pub mod conditional_passives;
+#[cfg(test)]
+mod conditional_passives_tests;
 pub mod crew_repair;
 pub mod dismounted_crews;
 pub mod infantry_sections;

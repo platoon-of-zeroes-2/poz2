@@ -138,10 +138,14 @@ pub enum BeaconCardButton {
     CancelScuttle,
 }
 
+/// The words of a [`BeaconCardButton`], which name its live key.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct BeaconButtonText(BeaconCardButton);
+
 /// Label of the scuttle button.
-pub const SCUTTLE_BEACON_LABEL: &str = "Scuttle Beacon (5 s) [Del]";
+pub const SCUTTLE_BEACON_LABEL: &str = "Scuttle Beacon (5 s)";
 /// Label of the cancel button.
-pub const CANCEL_SCUTTLE_LABEL: &str = "Cancel Scuttle [Del]";
+pub const CANCEL_SCUTTLE_LABEL: &str = "Cancel Scuttle";
 
 /// What `button` reads now; `None` hides it.
 pub fn beacon_card_button_label(view: &BeaconCardView, button: BeaconCardButton) -> Option<&'static str> {
@@ -289,7 +293,7 @@ fn spawn_beacon_card(commands: &mut Commands) {
             crate::MapScopedEntity,
         ))
         .with_children(|card| {
-            for (tag, size) in [(BeaconCardText::Title, 15.0), (BeaconCardText::Status, 12.0)] {
+            for (tag, size) in [(BeaconCardText::Title, 17.0), (BeaconCardText::Status, 14.0)] {
                 card.spawn((
                     Text::new(""),
                     TextFont { font_size: FontSize::Px(size), ..default() },
@@ -339,9 +343,10 @@ fn spawn_beacon_card(commands: &mut Commands) {
                             BeaconCardButton::Scuttle => SCUTTLE_BEACON_LABEL,
                             BeaconCardButton::CancelScuttle => CANCEL_SCUTTLE_LABEL,
                         }),
-                        TextFont { font_size: FontSize::Px(13.0), ..default() },
+                        TextFont { font_size: FontSize::Px(14.0), ..default() },
                         TextColor(CARD_GOLD),
                         Pickable::IGNORE,
+                        BeaconButtonText(button),
                     ));
                 });
             }
@@ -358,7 +363,8 @@ pub fn handle_beacon_card(
     mut last_refusal: Local<Option<u64>>,
     mut roots: Query<&mut Node, (With<BeaconCardRoot>, Without<BeaconCardButton>, Without<BeaconScuttleBarFrame>, Without<BeaconScuttleBarFill>)>,
     mut buttons: Query<(Ref<Interaction>, &BeaconCardButton, &mut Node), (Without<BeaconCardRoot>, Without<BeaconScuttleBarFrame>, Without<BeaconScuttleBarFill>)>,
-    mut texts: Query<(&BeaconCardText, &mut Text)>,
+    mut texts: Query<(&BeaconCardText, &mut Text), Without<BeaconButtonText>>,
+    (mut labels, keybinds): (Query<(&BeaconButtonText, &mut Text), Without<BeaconCardText>>, Option<Res<crate::keybinds::KeybindConfig>>),
     mut bars: (
         Query<&mut Node, (With<BeaconScuttleBarFrame>, Without<BeaconCardRoot>, Without<BeaconCardButton>, Without<BeaconScuttleBarFill>)>,
         Query<&mut Node, (With<BeaconScuttleBarFill>, Without<BeaconCardRoot>, Without<BeaconCardButton>, Without<BeaconScuttleBarFrame>)>,
@@ -387,6 +393,13 @@ pub fn handle_beacon_card(
             BeaconCardText::Title => beacon_card_title(&view),
             BeaconCardText::Status => beacon_card_status(&view),
         };
+        if text.0 != want {
+            text.0 = want;
+        }
+    }
+    for (tag, mut text) in &mut labels {
+        let Some(words) = beacon_card_button_label(&view, tag.0) else { continue };
+        let want = crate::keybinds::KeybindConfig::with_key(words, crate::keybinds::KeyAction::CancelProduction, keybinds.as_deref());
         if text.0 != want {
             text.0 = want;
         }

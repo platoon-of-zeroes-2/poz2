@@ -35,6 +35,7 @@ use super::*;
 use crate::SessionPeerBridge;
 use crate::main_menu::MainMenu;
 use crate::ui_button::Interaction;
+use crate::player_names::{clip_name, name_in};
 use crate::postgame::clip_chars;
 
 /// How long the reason for a refused switch stands.
@@ -162,6 +163,10 @@ pub struct HostSwitch {
 }
 
 impl HostSwitch {
+    pub(super) fn under_way(&self) -> bool {
+        self.stage.is_some()
+    }
+
     fn say(&mut self, about: HostMode, line: String, bad: bool) {
         self.note = Some(Note { line, bad, about, until: None });
     }
@@ -207,7 +212,7 @@ pub(crate) fn current(online: &OnlineState, lobby: &LobbyState) -> Option<HostMo
 fn others(lobby: &LobbyState) -> Vec<String> {
     if let Some(view) = &lobby.session_view {
         let seated = view.session.occupied().filter(|seat| seat.ai_difficulty.is_none() && Some(seat.player_id) != view.me);
-        return seated.map(|seat| seat.name.clone()).chain(view.session.spectators.iter().cloned()).collect();
+        return seated.filter_map(|seat| name_in(&view.session, seat.player_id)).chain(view.session.spectators.iter().cloned()).collect();
     }
     if matches!(lobby.net, NetMode::Offline) {
         return Vec::new();
@@ -285,8 +290,8 @@ fn locked(online: &OnlineState, lobby: &LobbyState, to: HostMode) -> Option<Stri
     let others = others(lobby);
     let first = others.first()?;
     let who = match others.len() {
-        1 => format!("{} is", clip_chars(first, 24)),
-        n => format!("{} and {} more are", clip_chars(first, 24), n - 1),
+        1 => format!("{} is", clip_name(first, 24)),
+        n => format!("{} and {} more are", clip_name(first, 24), n - 1),
     };
     Some(match to {
         HostMode::VsAi => format!("{who} in the room. A match vs AI is for you alone."),
@@ -355,6 +360,24 @@ pub(super) fn switch_to(online: &mut OnlineState, lobby: &mut LobbyState, to: Ho
     }
     close_to_others(online, lobby);
     open_as(online, lobby, to);
+}
+
+/// The lobby as `to` for the tour, with its rooms and its server on this machine alone.
+pub(crate) fn stage_host_mode_demo(online: &mut OnlineState, lobby: &mut LobbyState, to: HostMode) {
+    online.p2p_network = P2pNetwork::Loopback;
+    lobby.host_bind_addr = "127.0.0.1:0".into();
+    if to == HostMode::Public {
+        let cfg = poz2_net::SessionConfig { team_size: setup_of(lobby).size, ..default() };
+        let room = poz2_net::GameServer::bind("127.0.0.1:0", cfg, poz2_net::PrivateEloStore::in_memory());
+        let list = poz2_net::MatchmakerServer::bind("127.0.0.1:0", default());
+        if let (Ok(room), Ok(list)) = (room, list) {
+            list.set_custom_sessions(vec![room.watch()]);
+            lobby.ranked.server_addr = format!("127.0.0.1:{}", list.local_addr().port() - 1);
+            // Up until the tour ends.
+            std::mem::forget((room, list));
+        }
+    }
+    switch_to(online, lobby, to);
 }
 
 /// From a lobby nobody else can come into.

@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
+use crate::battlefield_jump::BattleTime;
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -977,7 +978,7 @@ pub(crate) enum Banner {
 /// painted the side's plain cloth flies, for a frame or two.
 #[allow(clippy::type_complexity)]
 pub(crate) fn sync_retail_flags(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<crate::SimResource>,
     shared: Res<crate::SharedAssets>,
     mut images: ResMut<Assets<Image>>,
@@ -991,7 +992,7 @@ pub(crate) fn sync_retail_flags(
     )>,
 ) {
     let Some(art) = &shared.point_art else { return };
-    let (now, dt) = (time.elapsed_secs(), time.delta_secs().clamp(0.0, 0.1));
+    let (now, dt) = (time.elapsed_secs(), time.frame_secs(0.1));
     let local_team = sim.world.players.get(sim.local_player_id as usize).map_or(0, |p| p.team);
     for (mut flag, mut mesh, mut material, mut at) in &mut flags {
         let Some(pt) = sim.world.points.iter().find(|p| p.id == flag.point_id) else { continue };

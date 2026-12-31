@@ -34,7 +34,7 @@ use crate::gui::UiIconBank;
 use crate::ui_chrome::{Arrow, Side};
 use super::veto_modal::MiniVeto;
 use crate::ui_button::{Button, Interaction};
-use crate::ui_theme::{DarkGround, Face, Skin, ThemeRoot, ThemedButton, Veil};
+use crate::ui_theme::{DarkGround, DisplayFit, Face, Skin, ThemeRoot, ThemedButton, Veil};
 
 /// Over the main menu, with the other windows of the lobby.
 pub(super) const WAR_ROOM_Z: i32 = 209;
@@ -52,10 +52,13 @@ const ROOMY_H: f32 = 1036.0;
 const TIGHT_H: f32 = 800.0;
 /// Between the parts of a rail, in a small window and in any other.
 const RAIL_GAP: [f32; 2] = [5.0, 14.0];
-const LEFT_W: f32 = 440.0;
+/// The left rail in a small window and in one with room for a large one.
+const LEFT_W: [f32; 2] = [440.0, 560.0];
+/// A window as high as [`ROOMY_H`] has the large left rail from this width on (px).
+const ROOMY_W: f32 = 1700.0;
 const RIGHT_W: f32 = 480.0;
 /// How far the dark reaches in from the side of a rail, and from the top.
-const LEFT_VEIL: f32 = 770.0;
+const LEFT_VEIL: [f32; 2] = [770.0, 960.0];
 const RIGHT_VEIL: f32 = 830.0;
 const TOP_VEIL: f32 = 330.0;
 const BAR_H: f32 = 56.0;
@@ -63,7 +66,9 @@ const BAR_H: f32 = 56.0;
 const CTA_H: f32 = 62.0;
 /// Room between a rail and the window's edge.
 const EDGE: f32 = 16.0;
-const CREST: f32 = 52.0;
+const CREST: [f32; 2] = [70.0, 100.0];
+/// An army's card: four stand beside each other in the rail.
+const ARMY_W: [f32; 2] = [96.0, 126.0];
 /// Struck maps shown beside the way to all of them.
 pub(super) const MINI_VETOES: u8 = 3;
 /// A commander's portrait, in a small window and in one with room.
@@ -99,6 +104,16 @@ pub(crate) struct LadderPeek;
 pub(crate) enum Rail {
     Search,
     Launch,
+}
+
+/// What a part of the left rail measures in a small window and in one with room for a large rail,
+/// px. It is spawned in the first.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ByRoom {
+    Width([f32; 2]),
+    Height([f32; 2]),
+    Size([f32; 2], [f32; 2]),
+    Letters([f32; 2]),
 }
 
 fn column(gap: f32) -> Node {
@@ -144,7 +159,10 @@ pub(super) fn spawn_war_room(root: &mut ChildSpawnerCommands<'_>) {
         let wall = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
         screen.spawn((LobbyBackdrop, wall, whole(), FocusPolicy::Pass, Pickable::IGNORE));
         screen.spawn((Skin::Scrim, whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, Pickable::IGNORE));
-        Veil::Left.spawn(screen, Val::Px(LEFT_VEIL));
+        let shade = Node { position_type: PositionType::Absolute, width: Val::Px(LEFT_VEIL[0]), height: Val::Percent(100.0), ..default() };
+        screen
+            .spawn((shade, ByRoom::Width(LEFT_VEIL), FocusPolicy::Pass, Pickable::IGNORE))
+            .with_children(|shade| Veil::Left.spawn(shade, Val::Percent(100.0)));
         Veil::Right.spawn(screen, Val::Px(RIGHT_VEIL));
         Veil::Top.spawn(screen, Val::Px(TOP_VEIL));
         spawn_header(screen);
@@ -161,17 +179,16 @@ pub(super) fn spawn_war_room(root: &mut ChildSpawnerCommands<'_>) {
             })
             .with_children(|rails| {
                 rail(rails, Rail::Search, LEFT_W, spawn_search);
-                rail(rails, Rail::Launch, RIGHT_W, spawn_launch);
+                rail(rails, Rail::Launch, [RIGHT_W; 2], spawn_launch);
             });
     });
 }
 
-/// A column under the bar. The one with the way in reaches down to the dock, the other ends with
-/// what is in it.
-fn rail(rails: &mut ChildSpawnerCommands<'_>, which: Rail, width: f32, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
-    let align_self = if which == Rail::Launch { AlignSelf::Stretch } else { AlignSelf::FlexStart };
-    let node = Node { width: Val::Px(width), align_self, max_height: Val::Percent(100.0), padding: UiRect::axes(Val::Px(18.0), Val::Px(14.0)), ..column(RAIL_GAP[1]) };
-    rails.spawn((Skin::Rail, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), which)).with_children(body);
+/// A column from the bar down to the dock. What a player does last stands at its foot.
+fn rail(rails: &mut ChildSpawnerCommands<'_>, which: Rail, width: [f32; 2], body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
+    let node = Node { width: Val::Px(width[0]), max_height: Val::Percent(100.0), padding: UiRect::axes(Val::Px(18.0), Val::Px(14.0)), ..column(RAIL_GAP[1]) };
+    let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE));
+    rails.spawn((Skin::Rail, node, flat, which, ByRoom::Width(width))).with_children(body);
 }
 
 /// The heading of a part of a rail.
@@ -181,6 +198,11 @@ fn heading(parent: &mut ChildSpawnerCommands<'_>, title: &str) {
 
 /// One of several choices beside each other; they share the width.
 pub(crate) fn segment(r: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str, width: Val, height: f32, size: f32) {
+    segment_as(r, kind, label, (), width, height, size);
+}
+
+/// [`segment`] with a caption that carries `role`.
+pub(crate) fn segment_as(r: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str, role: impl Bundle, width: Val, height: f32, size: f32) {
     let node = Node {
         width,
         flex_grow: if width == Val::Auto { 1.0 } else { 0.0 },
@@ -195,7 +217,7 @@ pub(crate) fn segment(r: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label
         ..default()
     };
     let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
-    r.spawn((Button, kind, ThemedButton::Segment, node, flat)).with_children(|b| caption(b, label, size, ()));
+    r.spawn((Button, kind, ThemedButton::Segment, node, flat)).with_children(|b| caption(b, label, size, role));
 }
 
 /// The letters of a button, shrunk to fit it.
@@ -271,62 +293,93 @@ fn divider(bar: &mut ChildSpawnerCommands<'_>) {
 // Left: what is searched for
 // ---------------------------------------------------------------------------------------
 
+/// A [`segment`] of the left rail. Without a `width` those beside each other share it.
+fn tab(r: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str, width: Option<[f32; 2]>, height: [f32; 2], size: [f32; 2]) {
+    let (measure, wide) = match width {
+        Some(width) => (ByRoom::Size(width, height), Val::Px(width[0])),
+        None => (ByRoom::Height(height), Val::Auto),
+    };
+    segment_as(r, (kind, measure), label, ByRoom::Letters(size), wide, height[0], size[0]);
+}
+
+/// Air between two groups of the left rail, the first to go where there is little.
+fn air(rail: &mut ChildSpawnerCommands<'_>, height: [f32; 2]) {
+    rail.spawn((Node { height: Val::Px(height[0]), flex_shrink: 1.0, min_height: Val::Px(0.0), ..default() }, ByRoom::Height(height)));
+}
+
 fn spawn_search(rail: &mut ChildSpawnerCommands<'_>) {
     rail.spawn(row(4.0)).with_children(|r| {
         for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
-            segment(r, (M78Button::AmMode(i as u8), Hint::line(SIZES_HINT)), mode.label(), Val::Auto, 48.0, 30.0);
+            tab(r, (M78Button::AmMode(i as u8), Hint::line(SIZES_HINT)), mode.label(), None, [52.0, 72.0], [32.0, 44.0]);
         }
     });
     rail.spawn(row(4.0)).with_children(|r| {
-        for (vs_ai, label, width) in [(false, "PLAYERS", 100.0), (true, "VS AI", 80.0)] {
-            segment(r, M78Button::AmOpponents(vs_ai), label, Val::Px(width), 36.0, 20.0);
+        for (vs_ai, label, width) in [(false, "PLAYERS", [100.0, 136.0]), (true, "VS AI", [80.0, 108.0])] {
+            tab(r, M78Button::AmOpponents(vs_ai), label, Some(width), [36.0, 48.0], [20.0, 27.0]);
         }
         grow(r);
-        r.spawn((AiLevelRow, Node { display: Display::None, ..default() }))
-            .with_children(|level| text(level, "", 15.0, MUTED, None, (M78Text::AmAiLevel, Face::Strong)));
-    });
-    rail.spawn((AiLevelRow, Node { display: Display::None, ..row(2.0) })).with_children(|r| {
-        for (i, (label, _)) in AI_PRESETS.into_iter().enumerate() {
-            segment(r, M78Button::AmAiPreset(i as u8), label, Val::Auto, 28.0, 15.0);
-        }
-        segment(r, M78Button::AmAiLower, "-", Val::Px(28.0), 28.0, 18.0);
-        segment(r, M78Button::AmAiHigher, "+", Val::Px(28.0), 28.0, 18.0);
-    });
-    for (side, label, width) in [(Side::Allies, "ALLIES", 84.0), (Side::Axis, "AXIS", 64.0)] {
-        rail.spawn(Node { padding: UiRect::top(Val::Px(4.0)), ..row(10.0) }).with_children(|r| {
-            segment(r, (M78Button::AmSide(side), Hint::line(SIDES_HINT)), label, Val::Px(width), 34.0, 20.0);
-            grow(r);
-            text(r, "", 15.0, GO_EDGE, None, (M78Text::AmSelected(side), Face::Strong));
+        let level = [15.0, 19.0];
+        r.spawn((AiLevelRow, Node { display: Display::None, ..default() })).with_children(|line| {
+            text(line, "", level[0], MUTED, None, (M78Text::AmAiLevel, Face::Strong, ByRoom::Letters(level)));
         });
-        // As many armies as the ladder knows: a side with more of them wraps.
-        rail.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..row(6.0) }).with_children(|strip| {
+    });
+    // Its place is kept while no AI is asked for, so nothing under it moves.
+    let presets = [28.0, 38.0];
+    rail.spawn((Node { height: Val::Px(presets[0]), ..row(0.0) }, ByRoom::Height(presets))).with_children(|place| {
+        place.spawn((AiLevelRow, Node { display: Display::None, ..row(2.0) })).with_children(|r| {
+            for (i, (label, _)) in AI_PRESETS.into_iter().enumerate() {
+                tab(r, M78Button::AmAiPreset(i as u8), label, None, presets, [15.0, 20.0]);
+            }
+            for (step, sign) in [(M78Button::AmAiLower, "-"), (M78Button::AmAiHigher, "+")] {
+                tab(r, step, sign, Some(presets), presets, [18.0, 24.0]);
+            }
+        });
+    });
+    for (side, label, width) in [(Side::Allies, "ALLIES", [84.0, 116.0]), (Side::Axis, "AXIS", [64.0, 88.0])] {
+        air(rail, [0.0, 12.0]);
+        rail.spawn(row(10.0)).with_children(|r| {
+            tab(r, (M78Button::AmSide(side), Hint::line(SIDES_HINT)), label, Some(width), [34.0, 46.0], [20.0, 28.0]);
+            grow(r);
+            let picked = [15.0, 20.0];
+            text(r, "", picked[0], GO_EDGE, None, (M78Text::AmSelected(side), Face::Strong, ByRoom::Letters(picked)));
+        });
+        // As many armies as the ladder knows: a side with more of them wraps, into the room over
+        // the squad.
+        rail.spawn((ArmyStrip(side), Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..row(6.0) })).with_children(|strip| {
             for (i, code) in LADDER_FACTIONS.into_iter().enumerate().filter(|(_, code)| Side::of(code) == side) {
                 spawn_army(strip, i as u8, code);
             }
         });
     }
+    // The squad stands at the foot of the rail, whatever is above.
+    grow(rail);
     super::friends_ui::spawn_squad_strip(rail);
 }
 
+/// The crests of a side.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArmyStrip(pub Side);
+
 fn spawn_army(strip: &mut ChildSpawnerCommands<'_>, i: u8, code: &str) {
     let node = Node {
-        min_width: Val::Px(104.0),
+        width: Val::Px(ARMY_W[0]),
         flex_shrink: 0.0,
         align_items: AlignItems::Center,
-        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+        padding: UiRect::axes(Val::Px(4.0), Val::Px(6.0)),
         border: UiRect::bottom(Val::Px(3.0)),
-        ..column(2.0)
+        ..column(3.0)
     };
     let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
-    strip.spawn((Button, M78Button::AmFaction(i), ThemedButton::Crest, node, flat)).with_children(|army| {
+    let name = [15.0, 20.0];
+    strip.spawn((Button, M78Button::AmFaction(i), ThemedButton::Crest, ByRoom::Width(ARMY_W), node, flat)).with_children(|army| {
         spawn_crest(army, ArmyCrest::Card(i), CREST);
-        text(army, faction_label(code), 15.0, PAPER, None, (M78Text::AmFactionName(i), Face::Strong));
+        text(army, faction_label(code), name[0], PAPER, None, (M78Text::AmFactionName(i), Face::Strong, ByRoom::Letters(name)));
     });
 }
 
-fn spawn_crest(parent: &mut ChildSpawnerCommands<'_>, crest: ArmyCrest, size: f32) {
-    let node = Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, display: Display::None, ..default() };
-    parent.spawn((crest, ImageNode::default(), node, FocusPolicy::Pass, Pickable::IGNORE));
+fn spawn_crest(parent: &mut ChildSpawnerCommands<'_>, crest: ArmyCrest, size: [f32; 2]) {
+    let node = Node { width: Val::Px(size[0]), height: Val::Px(size[0]), flex_shrink: 0.0, display: Display::None, ..default() };
+    parent.spawn((crest, ByRoom::Size(size, size), ImageNode::default(), node, FocusPolicy::Pass, Pickable::IGNORE));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -335,7 +388,7 @@ fn spawn_crest(parent: &mut ChildSpawnerCommands<'_>, crest: ArmyCrest, size: f3
 
 fn spawn_launch(rail: &mut ChildSpawnerCommands<'_>) {
     rail.spawn(row(8.0)).with_children(|r| {
-        spawn_crest(r, ArmyCrest::Title, 30.0);
+        spawn_crest(r, ArmyCrest::Title, [30.0; 2]);
         text(r, "", 20.0, BRASS, None, M78Text::AmArmyTitle);
         grow(r);
         for (side, label) in [(Side::Allies, "ALLIES"), (Side::Axis, "AXIS")] {
@@ -492,6 +545,51 @@ fn bulletin_hint(row: &RetailBulletin) -> Hint {
     Hint::new(roster_text(row.name), format!("{}\n\n{about}\nEdit Loadout changes it.", roster_text(row.effect)))
 }
 
+/// The window in the pixels of the interface.
+fn canvas(windows: &Query<&Window, With<bevy::window::PrimaryWindow>>, scale: Option<Res<UiScale>>) -> Vec2 {
+    let scale = scale.map_or(1.0, |s| s.0).max(0.01);
+    windows.iter().next().map_or(Vec2::new(ROOMY_W, ROOMY_H), |w| Vec2::new(w.width(), w.height()) / scale)
+}
+
+/// The left rail is as large as the window has room for.
+#[allow(clippy::type_complexity)]
+pub(crate) fn size_left_rail(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    scale: Option<Res<UiScale>>,
+    mut boxes: Query<(&ByRoom, &mut Node)>,
+    mut letters: Query<(&ByRoom, &mut TextFont, Option<&mut LobbyLabelFit>, Option<&mut DisplayFit>)>,
+) {
+    let window = canvas(&windows, scale);
+    let which = usize::from(window.y >= ROOMY_H && window.x >= ROOMY_W);
+    for (measure, mut node) in &mut boxes {
+        let (width, height) = match *measure {
+            ByRoom::Width(width) => (Val::Px(width[which]), node.height),
+            ByRoom::Height(height) => (node.width, Val::Px(height[which])),
+            ByRoom::Size(width, height) => (Val::Px(width[which]), Val::Px(height[which])),
+            ByRoom::Letters(_) => continue,
+        };
+        if (node.width, node.height) != (width, height) {
+            (node.width, node.height) = (width, height);
+        }
+    }
+    for (measure, mut font, fit, worn) in &mut letters {
+        let ByRoom::Letters(size) = *measure else { continue };
+        let size = size[which];
+        // A caption that shrinks to its button is told the size it may have there.
+        if let Some(mut worn) = worn {
+            if worn.0 != size {
+                worn.0 = size;
+            }
+        } else if let Some(mut fit) = fit {
+            if fit.base != size {
+                fit.base = size;
+            }
+        } else if font.font_size != FontSize::Px(size) {
+            font.font_size = FontSize::Px(size);
+        }
+    }
+}
+
 /// The loadout's cards show the army looked at, the armies wear their crests, dimmed where they are
 /// not picked, a linked player their badge, and a small window only what it has room for.
 #[allow(clippy::type_complexity)]
@@ -546,7 +644,7 @@ pub(crate) fn dress_war_room(
             apply_icon_symbol(&mut image, &icons, commander.or_else(|| bulletin(picture.0).map(|row| row.icon)));
         }
     }
-    let height = windows.iter().next().map_or(ROOMY_H, |w| w.height() / scale.map_or(1.0, |s| s.0).max(0.01));
+    let height = canvas(&windows, scale).y;
     let roomy = height >= ROOMY_H;
     let gap = Val::Px(RAIL_GAP[usize::from(height >= TIGHT_H)]);
     for mut node in &mut rails {

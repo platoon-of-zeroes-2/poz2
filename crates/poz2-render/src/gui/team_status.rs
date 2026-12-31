@@ -9,15 +9,17 @@ use bevy::prelude::*;
 use poz2_sim::RetailCommander;
 
 use super::{
-    CommanderPreviewAbility, HUD_GOLD, HUD_GOLD_BRIGHT, M41HudText, MINIMAP_BOX_PX, TEAM_OVERLAY_ROWS, TeamStatusRow, UiIconBank,
+    CommanderPreviewAbility, HUD_GOLD, M41HudText, MINIMAP_BOX_PX, TEAM_OVERLAY_ROWS, TeamStatusRow, UiIconBank,
     commander_preview_of, team_status_rows,
 };
 use crate::SimResource;
 use crate::hud_scale::{MinimapPlace, hud_canvas};
 use crate::input::PlayerControlState;
+use crate::lobby::{GOLD, PAPER};
 use crate::player_names::NameSource;
 use crate::ui_button::Interaction;
 use crate::ui_chrome::NoChrome;
+use crate::ui_theme::{Face, Skin};
 
 /// Side of the portrait.
 const PORTRAIT: f32 = 44.0;
@@ -151,13 +153,14 @@ pub(super) fn spawn_ability_strip(row_box: &mut ChildSpawnerCommands, row: u8, c
             TextFont { font_size: FontSize::Px(size), ..default() },
             TextColor(color),
             TextLayout::no_wrap(),
+            Face::Strong,
             Pickable::IGNORE,
         )
     };
     row_box
         .spawn((
             AbilityStrip(row),
-            NoChrome,
+            Skin::Tip,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(100.0),
@@ -165,17 +168,17 @@ pub(super) fn spawn_ability_strip(row_box: &mut ChildSpawnerCommands, row: u8, c
                 margin: UiRect::left(Val::Px(clear)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),
-                padding: UiRect::all(Val::Px(6.0)),
+                padding: UiRect::all(Val::Px(10.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.05, 0.065, 0.97)),
-            BorderColor::all(WELL_EDGE),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             Pickable::IGNORE,
         ))
         .with_children(|strip| {
-            strip.spawn(line(StripText::Commander(row), 11.0, HUD_GOLD_BRIGHT));
+            strip.spawn(line(StripText::Commander(row), 15.0, GOLD));
             strip.spawn(Node { column_gap: Val::Px(5.0), ..default() }).with_children(|icons| {
                 for slot in 0..ABILITIES {
                     icons
@@ -192,7 +195,7 @@ pub(super) fn spawn_ability_strip(row_box: &mut ChildSpawnerCommands, row: u8, c
                                 Node { width: Val::Px(ABILITY_ICON), height: Val::Px(ABILITY_ICON), ..default() },
                                 Pickable::IGNORE,
                             ));
-                            tile.spawn(line(StripText::Cost { row, slot }, 11.0, HUD_GOLD));
+                            tile.spawn(line(StripText::Cost { row, slot }, 13.0, PAPER));
                         });
                 }
             });

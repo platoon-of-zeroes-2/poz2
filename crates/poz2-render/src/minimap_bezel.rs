@@ -159,7 +159,7 @@ pub(crate) fn spawn_map_buttons(root: &mut ChildSpawnerCommands<'_>) {
         let mut spawned = root.spawn((Button, button_node(button, HudLayout::Classic, 1.0), Chrome::Auto, button));
         spawned.with_child((
             Text::new(label),
-            TextFont { font_size: FontSize::Px(10.0), ..default() },
+            TextFont { font_size: FontSize::Px(13.0), ..default() },
             TextLayout::no_wrap(),
             TextColor(INK),
             Pickable::IGNORE,
@@ -175,8 +175,8 @@ pub(crate) fn spawn_map_buttons(root: &mut ChildSpawnerCommands<'_>) {
 const INK: Color = Color::srgb(0.06, 0.055, 0.05);
 const INK_LIT: Color = Color::srgb(1.0, 0.93, 0.80);
 /// A label's font size over its pad's diameter, and the least that can still be read.
-const LABEL_SIZE: f32 = 0.33;
-const LEAST_LABEL_PX: f32 = 7.0;
+const LABEL_SIZE: f32 = 0.44;
+const LEAST_LABEL_PX: f32 = 12.0;
 
 /// The node of `button` in the minimap's box, `k` times its size. The art inside fills what the
 /// padding leaves: on a pad that puts the middle of the drawn figure, which is not always the
@@ -281,7 +281,7 @@ pub(crate) fn place_bezel_buttons(
             let size = (button.pad().place(k).width() * LABEL_SIZE).max(LEAST_LABEL_PX);
             (if lit { INK_LIT } else { INK }, size)
         } else {
-            (text, 10.0)
+            (text, 13.0)
         };
         for &child in children {
             let Ok((mut ink, mut font)) = labels.get_mut(child) else { continue };

@@ -254,3 +254,48 @@ fn the_strip_stays_on_the_unit_card_at_every_hud_scale() {
         }
     }
 }
+
+/// Issue #172: with Shift a click on a portrait leaves its squad out, and the focus goes to one
+/// that is still selected.
+#[test]
+fn shift_click_on_a_portrait_leaves_its_squad_out() {
+    let (mut w, a, b) = two_of_a_kind();
+    let c = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+    let mut app = group_app(w, &[a, b, c], false);
+    app.update();
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    press(&mut app, a);
+    assert_eq!(crate::input::sorted_selection(&ctrl(&app).selected), [b, c]);
+    assert_eq!(ctrl(&app).focused_squad(), Some(b));
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    app.update();
+    assert_eq!(strip(&mut app), [(b, true), (c, false)]);
+}
+
+/// Shift and a click on a squad's card at the edge of the screen: in, out, and no double click.
+#[test]
+fn shift_click_on_a_squad_card_adds_it_or_takes_it_out() {
+    let (w, a, b) = two_of_a_kind();
+    let mut app = group_app(w, &[], false);
+    let hq = app.world().resource::<SimResource>().world.buildings.iter().find(|b| b.owner == 0).unwrap().id;
+    let card = |id| (Button, Node { width: Val::Px(44.0), height: Val::Px(60.0), ..default() }, GuiAction::SelectSquad(id));
+    let cards = [a, b].map(|id| app.world_mut().spawn(card(id)).id());
+    app.world_mut().resource_mut::<PlayerControlState>().selected_building = Some(hq);
+    app.update();
+    let click = |app: &mut App, on: Entity| {
+        for state in [Interaction::Pressed, Interaction::None] {
+            app.world_mut().get_mut::<Interaction>(on).unwrap().set_if_neq(state);
+            app.world_mut().run_schedule(Update);
+        }
+        crate::input::sorted_selection(&ctrl(app).selected)
+    };
+    key(&mut app, KeyCode::ShiftRight, ButtonState::Pressed);
+    assert_eq!(click(&mut app, cards[0]), [a]);
+    assert_eq!(ctrl(&app).selected_building, None, "squads and a building are not selected together");
+    assert_eq!(click(&mut app, cards[1]), [a, b]);
+    assert_eq!(click(&mut app, cards[1]), [a], "the second click takes it out again");
+    assert_eq!(click(&mut app, cards[1]), [a, b]);
+    assert_eq!(click(&mut app, cards[0]), [b]);
+    key(&mut app, KeyCode::ShiftRight, ButtonState::Released);
+    assert_eq!(click(&mut app, cards[0]), [a], "without Shift it is the selection");
+}

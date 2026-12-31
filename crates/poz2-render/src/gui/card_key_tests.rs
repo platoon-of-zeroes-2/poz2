@@ -533,3 +533,108 @@ fn no_card_tooltip_brings_a_key_of_its_own() {
     }
     assert!(named.is_empty(), "{named:#?}");
 }
+
+/// A tap of `key` with Shift held.
+fn shift_tap(app: &mut App, key: KeyCode) {
+    let window = app.world_mut().query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(app.world()).unwrap();
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        for key_code in [KeyCode::ShiftLeft, key] {
+            app.world_mut().write_message(KeyboardInput {
+                text: None,
+                key_code,
+                logical_key: Key::Dead(None),
+                state,
+                repeat: false,
+                window,
+            });
+        }
+        app.update();
+    }
+}
+
+/// Issue #172: Repair, Hold Fire and Salvage have their letter in Classic, the key of their place
+/// in the grid layouts, and there too the key the player gives them, which the tile then shows.
+#[test]
+fn repair_hold_fire_and_salvage_have_keys() {
+    // An order of the card itself or an ability of the squad's kit.
+    let tile_of = |app: &mut App, order: KeyAction| {
+        let world = &app.world().resource::<SimResource>().world;
+        let card = KitCard::of(world, 0, app.world().resource::<PlayerControlState>());
+        let tiles = printed(app);
+        let found = tiles.iter().find(|(action, _)| tile_keys::tile_order(*action, &card) == Some(order));
+        found.unwrap_or_else(|| panic!("{order} is on the card: {tiles:?}")).0
+    };
+    for (order, role, letter) in [
+        (KeyAction::Repair, SquadRole::Pioneer, "E"),
+        (KeyAction::HoldFire, SquadRole::LightTank, "H"),
+        (KeyAction::Salvage, SquadRole::Pioneer, "O"),
+    ] {
+        let mut w = world(if order == KeyAction::Salvage { Faction::Okw } else { Faction::Wehrmacht });
+        let squad = w.spawn_squad(0, role).unwrap();
+        w.step();
+        let mut app = key_app(w, selected(squad), HotkeyPreset::Classic);
+        host(&mut app);
+        for preset in HotkeyPreset::ALL {
+            app.insert_resource(layout(preset));
+            app.update();
+            let tile = tile_of(&mut app, order);
+            let (chord, text) = drawn(&mut app, tile);
+            if preset == HotkeyPreset::Classic {
+                assert_eq!(text, letter, "{order}");
+            }
+            no_key_twice(&printed(&mut app));
+            let done = tap_and_see(&mut app, &chord.key);
+            assert_ne!(done, (vec![], PlacementMode::Normal), "{preset:?}: {text} does {order}");
+            app.world_mut().resource_mut::<PlayerControlState>().mode = PlacementMode::Normal;
+
+            let i = crate::keybinds::KeyChord { key: "KeyI".into(), ctrl: false, shift: false, alt: false };
+            app.world_mut().resource_mut::<KeybindConfig>().rebind(order, i);
+            app.update();
+            assert_eq!(drawn(&mut app, tile).1, "I", "{preset:?}: {order}");
+            assert_eq!(tap_and_see(&mut app, "KeyI"), done, "{preset:?}: {order}");
+            app.world_mut().resource_mut::<PlayerControlState>().mode = PlacementMode::Normal;
+        }
+    }
+}
+
+/// Shift and `F1` to `F5` press the five tiles of the commander's bar.
+#[test]
+fn the_commanders_bar_has_keys() {
+    let mut w = world(Faction::Wehrmacht);
+    commander(&mut w, "trench");
+    w.players[0].command_points = 40;
+    w.step();
+    let mut app = key_app(w, PlayerControlState::default(), HotkeyPreset::GridDefault);
+    host(&mut app);
+    let world = app.world_mut();
+    world.query_filtered::<&mut Node, With<CommanderAbilitiesRow>>().single_mut(world).unwrap().display = Display::Flex;
+    app.update();
+    let see = |app: &mut App| {
+        let orders = std::mem::take(&mut app.world_mut().resource_mut::<SimResource>().pending_net_cmds);
+        let mode = std::mem::replace(&mut app.world_mut().resource_mut::<PlayerControlState>().mode, PlacementMode::Normal);
+        app.world_mut().resource_mut::<PlayerControlState>().selected_building = None;
+        (orders, mode)
+    };
+    // Behind the pause menu, where an online match goes on, no key gives an order.
+    app.insert_resource(PauseMenuState { open: true, ..Default::default() });
+    for key in [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4, KeyCode::F5] {
+        shift_tap(&mut app, key);
+        assert_eq!(see(&mut app), (vec![], PlacementMode::Normal), "{key:?} behind the menu");
+    }
+    app.world_mut().resource_mut::<PauseMenuState>().open = false;
+    let mut worked = 0;
+    for (slot, key) in [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4, KeyCode::F5].into_iter().enumerate() {
+        shift_tap(&mut app, key);
+        let by_key = see(&mut app);
+        let world = app.world_mut();
+        let mut tiles = world.query::<(Entity, &GuiAction)>();
+        let tile = tiles.iter(world).find(|(_, action)| **action == GuiAction::CommanderSlot(slot)).unwrap().0;
+        for state in [crate::ui_button::Interaction::Pressed, crate::ui_button::Interaction::None] {
+            world.get_mut::<crate::ui_button::Interaction>(tile).unwrap().set_if_neq(state);
+            world.run_schedule(Update);
+        }
+        assert_eq!(by_key, see(&mut app), "the key is the click, slot {slot}");
+        worked += usize::from(by_key != (vec![], PlacementMode::Normal));
+    }
+    assert!(worked > 0, "this commander has something to give");
+}

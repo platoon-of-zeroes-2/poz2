@@ -15,7 +15,9 @@
 //! * [`search`]: how a typed name finds an entry. * [`unlocks`]: what an army can ever own.
 //! * [`builds`]: what a squad can put up in the field.
 //! * [`loadout`]: what a unit is worth with the veterancy, upgrades, picked-up weapons, losses,
-//!   crew and merged Conscripts the reader sets.
+//!   cover, crew and merged Conscripts the reader sets, and with the passives these switch on
+//!   ([`conditional_passives`](poz2_sim::squads::conditional_passives)). One that no match plays
+//!   yet says so.
 //! * [`reinforce`]: what a soldier for a depleted squad costs.
 //! * [`unit_card`]: the numbers and words of a unit card. * [`compare`]: two units side by side.
 //! * [`page`]: how the window is drawn. * [`dossier`]: the sheet of a unit, and of two.
@@ -24,6 +26,7 @@
 //! Opened from the Automatch War Room or during a search it is a smaller window that leaves the
 //! screen behind it lit and in use ([`Encyclopedia::floats`]). Over a match lobby it stands at the
 //! right, beside the teams, so that a player who reads sees who joins and when it starts.
+//! `poz2-client --encyclopedia` is this window alone ([`crate::standalone_book`]).
 
 mod builds;
 mod catalog;
@@ -46,7 +49,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
-use poz2_sim::stats::UnitBlueprintStats;
+use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats};
 use poz2_sim::{Faction, SquadRole};
 
 use crate::SimResource;
@@ -60,7 +63,8 @@ use crate::ui_button::Interaction;
 use crate::ui_theme::{DarkGround, Skin, ThemeRoot, Veil};
 
 use catalog::{Catalog, EntryId};
-use loadout::{LoadChange, Loadout};
+use loadout::Loadout;
+pub(crate) use loadout::LoadChange;
 
 const ARMIES: [(Faction, &str); 5] = [
     (Faction::Soviet, "SOVIET"),
@@ -385,6 +389,12 @@ pub(crate) struct Encyclopedia {
     room: Option<usize>,
     /// The size of the header's letters in a window too narrow for them, in percent.
     squeeze: Option<u8>,
+    /// The unit whose weapon pickups are listed over the sheet.
+    pickups: Option<Side>,
+    /// The program is nothing but this window ([`crate::standalone_book`]), with so many mods on.
+    alone: Option<u16>,
+    /// How often the entries were read anew while it was open.
+    edition: u32,
 }
 
 impl Encyclopedia {
@@ -410,6 +420,7 @@ impl Encyclopedia {
             Some(EntryId::Unit(at as u16))
         };
         self.typing = false;
+        self.pickups = None;
         self.pinned = against.and_then(|(army, role)| find(army, role)).map(|id| (id, Loadout::default()));
         self.view = View { nations: Nations::only(army), ..View::default() };
         let Some(id) = find(army, role) else { return };
@@ -417,17 +428,76 @@ impl Encyclopedia {
         self.press(BookButton::Load(Side::Shown, LoadChange::Vet(stars)), catalog);
     }
 
-    /// Escape: out of the search field, and out of the window once no field has the caret.
+    /// The same with the squad of file `stem`, after `changes` on its calculator, and with its
+    /// weapon pickups listed or not.
+    pub(crate) fn stage_squad(&mut self, shelf: &Shelf, army: Faction, stem: &str, changes: &[LoadChange], listed: bool) {
+        let Some(catalog) = &shelf.0 else { return };
+        let at = catalog.units.iter().position(|entry| entry.army == army && poz2_sim::doctrine::sbps_stem(&entry.unit.retail_squad) == stem);
+        let Some(id) = at.map(|at| EntryId::Unit(at as u16)) else { return };
+        (self.typing, self.pinned) = (false, None);
+        self.view = View { nations: Nations::only(army), ..View::default() };
+        self.press(BookButton::Entry(id), catalog);
+        for change in changes {
+            self.press(BookButton::Load(Side::Shown, *change), catalog);
+        }
+        self.pickups = listed.then_some(Side::Shown);
+    }
+
+    /// The tour opens the list of pickups of the page it staged, with one of them taken.
+    pub(crate) fn list_pickups(&mut self, shelf: &Shelf) {
+        let Some(catalog) = &shelf.0 else { return };
+        self.press(BookButton::Load(Side::Shown, LoadChange::Pickup(0)), catalog);
+        self.pickups = Some(Side::Shown);
+    }
+
+    /// Escape: out of the search field, then out of the list of pickups, and out of the window
+    /// once there is neither.
     pub(crate) fn step_back(&mut self) {
-        if !std::mem::take(&mut self.typing) {
+        if !std::mem::take(&mut self.typing) && self.pickups.take().is_none() {
             self.open = false;
         }
+    }
+
+    /// The program is this window alone, with `mods` of them on.
+    pub(crate) fn stand_alone(&mut self, mods: usize) {
+        self.alone = Some(mods as u16);
+    }
+
+    pub(crate) fn stands_alone_with(&self, mods: usize) -> bool {
+        self.alone == Some(mods as u16)
+    }
+
+    /// `old` gave way to `new`, whose entries can stand elsewhere: the units on the page are found
+    /// again by name, and start afresh where a mod changed what they can be fitted with.
+    pub(crate) fn turn_over(&mut self, old: &Catalog, new: &Catalog) {
+        let found = |id: EntryId| {
+            let same = |to: &EntryId| new.name(*to) == old.name(id) && new.army(*to) == old.army(id);
+            new.all(id.category()).find(same)
+        };
+        let kept = |id: EntryId, to: EntryId, load: Loadout| {
+            let fits = |catalog: &Catalog, id| catalog.unit(id).map(|u| u.options.iter().map(|o| o.stem.clone()).collect::<Vec<_>>());
+            // Its crew is known by its place in the old one.
+            let Some(unit) = new.unit(to).filter(|_| fits(old, id) == fits(new, to) && load.crew.is_none()) else {
+                return Loadout::default();
+            };
+            // The squad can be smaller now, or have fewer slots or ranks.
+            let mut load = load;
+            load.settle(unit, new);
+            load
+        };
+        self.pinned = self.pinned.and_then(|(id, load)| found(id).map(|to| (to, kept(id, to, load))));
+        let entry = self.view.entry.and_then(|id| found(id).map(|to| (to, kept(id, to, self.view.load))));
+        (self.view.entry, self.view.load) = entry.map_or((None, Loadout::default()), |(id, load)| (Some(id), load));
+        self.history.clear();
+        self.pickups = None;
+        self.edition += 1;
     }
 
     /// Whether `other` shows the same page.
     fn same_page(&self, other: &Self) -> bool {
         (self.open, self.floats, self.aside, self.pinned, self.room, self.squeeze)
             == (other.open, other.floats, other.aside, other.pinned, other.room, other.squeeze)
+            && (self.pickups, self.alone, self.edition) == (other.pickups, other.alone, other.edition)
             && self.view == other.view
             && self.history == other.history
     }
@@ -471,9 +541,14 @@ impl Encyclopedia {
     fn press(&mut self, button: BookButton, catalog: &Catalog) {
         // Any other click is one beside the field.
         self.typing = matches!(button, BookButton::Search | BookButton::ClearSearch);
+        // The list of pickups is for the unit it was opened on.
+        if !matches!(button, BookButton::Load(..)) {
+            self.pickups = None;
+        }
         let view = &mut self.view;
         match button {
-            BookButton::Search => {}
+            BookButton::Search | BookButton::Mods => {}
+            BookButton::Pickups(side) => self.pickups = side,
             // The menu's line shows beside the floating window: a second click closes it.
             BookButton::Open | BookButton::Close => self.open = false,
             BookButton::Category(category) => {
@@ -611,12 +686,16 @@ pub(crate) enum BookButton {
     Unpin,
     Swap,
     Load(Side, LoadChange),
+    /// List the weapon pickups of a unit over the sheet, or put the list away.
+    Pickups(Option<Side>),
+    /// Of the program that is nothing but this window: its mods.
+    Mods,
 }
 
 /// A button on the card, which scrolls: unlike the others it can lie below the window's edge,
 /// clipped away and out of the pointer's reach.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-struct CardButton(BookButton);
+pub(crate) struct CardButton(BookButton);
 
 /// A button's own fill and edge, under the look of the pointer over it.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -625,6 +704,13 @@ struct Look(Color, Color);
 /// The entries of the open window. Read anew when it opens: a mod may have changed the numbers.
 #[derive(Resource, Default)]
 pub(crate) struct Shelf(Option<Catalog>);
+
+#[cfg(test)]
+impl Shelf {
+    pub(crate) fn holds_a_soldier_of(&self, health: f32) -> bool {
+        self.0.iter().flat_map(|catalog| &catalog.units).any(|entry| entry.unit.hp_per_model == health)
+    }
+}
 
 /// The box of the search field.
 #[derive(Component)]
@@ -641,7 +727,7 @@ const TYPING_BG: Color = Color::srgb(0.17, 0.13, 0.055);
 const FIELD_REST: (Color, Color) = (Color::srgba(0.93, 0.90, 0.82, 0.07), Color::srgba(0.93, 0.90, 0.82, 0.30));
 
 #[derive(Component)]
-struct BookScreen;
+pub(crate) struct BookScreen;
 
 /// The wallpaper behind the whole window. The floating one lies over a screen instead.
 #[derive(Component)]
@@ -658,7 +744,57 @@ struct BookSlate;
 
 /// The sheet on the right: one unit, or one commander.
 #[derive(Component)]
-struct DetailCard;
+pub(crate) struct DetailCard;
+
+/// The weapon pickups listed over the sheet.
+#[derive(Component)]
+struct PickupMenu;
+
+/// The rule under the controls of a sheet, from which the list of pickups hangs.
+#[derive(Component)]
+struct PickupLedge;
+
+/// How far below the top of the sheet the list of pickups begins, px: right under that rule,
+/// wherever the words above it end. Kept while the page is spawned anew after a click.
+#[derive(Resource)]
+struct PickupTop(f32);
+
+impl Default for PickupTop {
+    fn default() -> Self {
+        Self(312.0)
+    }
+}
+
+/// Room between the rule and the list, and the least between the list and the ends of the sheet, px.
+const PICKUP_GAP: f32 = 6.0;
+
+/// Measured whenever a sheet is laid out, so that the list opens at its place at once.
+fn hang_pickups(
+    mut top: ResMut<PickupTop>,
+    ledges: Query<(&ComputedNode, &UiGlobalTransform), With<PickupLedge>>,
+    cards: Query<(&ComputedNode, &UiGlobalTransform), With<DetailCard>>,
+    mut menus: Query<(&ComputedNode, &mut Node), With<PickupMenu>>,
+) {
+    let (Some((ledge, ledge_at)), Some((card, card_at))) = (ledges.iter().next(), cards.iter().next()) else { return };
+    if ledge.is_empty() || card.is_empty() {
+        return;
+    }
+    let k = ledge.inverse_scale_factor();
+    let card_top = card_at.translation.y - card.size().y / 2.0;
+    let mut under = (ledge_at.translation.y + ledge.size().y / 2.0 - card_top) * k + PICKUP_GAP;
+    if let Some((menu, _)) = menus.iter().next().filter(|(menu, _)| !menu.is_empty()) {
+        under = under.min((card.size().y - menu.size().y) * k - PICKUP_GAP);
+    }
+    let under = under.max(PICKUP_GAP);
+    if (under - top.0).abs() > 0.5 {
+        top.0 = under;
+    }
+    for (_, mut node) in &mut menus {
+        if node.top != Val::Px(top.0) {
+            node.top = Val::Px(top.0);
+        }
+    }
+}
 
 /// A bar of the damage chart.
 #[derive(Component)]
@@ -670,7 +806,9 @@ impl Plugin for EncyclopediaPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Encyclopedia>()
             .init_resource::<Shelf>()
+            .init_resource::<PickupTop>()
             .add_systems(Startup, spawn_book)
+            .add_systems(PostUpdate, hang_pickups.after(bevy::ui::UiSystems::Layout))
             .add_systems(
                 Update,
                 (press_book_buttons, type_search, stock_shelf, show_book, paint_search)
@@ -738,6 +876,17 @@ fn spawn_book(mut commands: Commands) {
         });
 }
 
+/// Make the window the whole program: under the sheets that open over it elsewhere, on plain dark
+/// ground, since nothing hands it a wallpaper.
+pub(crate) fn clear_the_room(
+    mut commands: Commands,
+    mut screens: Query<&mut GlobalZIndex, With<BookScreen>>,
+    walls: Query<Entity, With<LobbyBackdrop>>,
+) {
+    screens.iter_mut().for_each(|mut z| z.0 = 1);
+    walls.iter().for_each(|wall| commands.entity(wall).despawn());
+}
+
 /// Whether the pointer is on the part of a node that is on screen, whatever lies on top of it:
 /// only the topmost button knows of the pointer by its `Interaction`. All in physical pixels, as
 /// the layout has them, so that neither the scale of the interface nor of the screen counts.
@@ -747,7 +896,7 @@ fn pointer_on(pointer: Vec2, node: &ComputedNode, at: &UiGlobalTransform, clip: 
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn press_book_buttons(
+pub(crate) fn press_book_buttons(
     pressed: Query<(&Interaction, AnyOf<(&BookButton, &CardButton)>), Changed<Interaction>>,
     mut wheel: MessageReader<MouseWheel>,
     lobby: Option<Res<LobbyState>>,
@@ -782,7 +931,8 @@ fn press_book_buttons(
     } else if book.typing && mouse.is_some_and(|mouse| mouse.just_pressed(MouseButton::Left)) {
         book.typing = false;
     }
-    if turned == 0.0 {
+    // What lies over the page has the wheel.
+    if turned == 0.0 || book.pickups.is_some() || book.alone.is_some() && sheet {
         return;
     }
     let pointer = windows.single().ok().and_then(Window::physical_cursor_position);
@@ -876,13 +1026,27 @@ fn paint_search(
     }
 }
 
+/// The numbers the entries are read from where there is no match to have them.
+#[derive(Resource)]
+pub(crate) struct BookStats(pub(crate) ArmyStatsDb);
+
 /// Read the entries when the window opens and let go of them when it closes.
-fn stock_shelf(book: Res<Encyclopedia>, sim: Option<Res<SimResource>>, mut shelf: ResMut<Shelf>) {
-    if !book.open && shelf.0.is_some() {
-        shelf.0 = None;
-    } else if book.open && shelf.0.is_none() {
-        shelf.0 = sim.map(|sim| Catalog::of(&sim.world.stats));
+fn stock_shelf(mut book: ResMut<Encyclopedia>, sim: Option<Res<SimResource>>, stats: Option<Res<BookStats>>, mut shelf: ResMut<Shelf>) {
+    if !book.open {
+        if shelf.0.is_some() {
+            shelf.0 = None;
+        }
+        return;
     }
+    let anew = stats.as_ref().is_some_and(|stats| stats.is_changed());
+    if shelf.0.is_some() && !anew {
+        return;
+    }
+    let read = stats.map(|stats| Catalog::of(&stats.0)).or_else(|| sim.map(|sim| Catalog::of(&sim.world.stats)));
+    if let (Some(old), Some(new)) = (&shelf.0, &read) {
+        book.turn_over(old, new);
+    }
+    shelf.0 = read;
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -894,7 +1058,7 @@ fn show_book(
     mut images: Option<ResMut<Assets<Image>>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     scale: Option<Res<UiScale>>,
-    (menu, online): (Option<Res<MainMenu>>, Option<Res<OnlineState>>),
+    (menu, online, pickup_top): (Option<Res<MainMenu>>, Option<Res<OnlineState>>, Res<PickupTop>),
     mut screens: Query<(&mut Node, &mut FocusPolicy), With<BookScreen>>,
     mut rooms: Query<&mut Node, (With<BookRoom>, Without<BookScreen>)>,
     mut bodies: Query<(&mut Node, &mut Skin), (With<BookBody>, Without<BookScreen>, Without<BookRoom>)>,
@@ -984,7 +1148,7 @@ fn show_book(
     });
     let offset = cards.iter().next().map_or(0.0, |s| s.y);
     let images = images.as_deref_mut().map(std::cell::RefCell::new);
-    let page = page::Page { book, catalog, icons: icons.as_deref(), list: &list, entry, images };
+    let page = page::Page { book, catalog, icons: icons.as_deref(), list: &list, entry, images, pickup_top: pickup_top.0 };
     commands
         .entity(slate)
         .despawn_children()

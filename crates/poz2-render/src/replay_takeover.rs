@@ -16,15 +16,17 @@ use poz2_net::{faction_is_allied, faction_label};
 use poz2_replay::scrub::{ResumePoint, Scrubber};
 use poz2_sim::{AiLevel, PlayerId, SIM_TICK_HZ, SimCommand, SimWorld, TeamId};
 
+use crate::lobby::war_room::segment;
 use crate::lobby::widgets::{button, row, set_color, set_text, text};
 use crate::lobby::{
-    BRASS, FIELD_BG, GO_EDGE, LOADING_SECS, LobbyButton, LobbyState, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE,
-    SavedReplayEntry, ai_level_tier, button_hover_style, scenario_minimap, selected_replay, set_display, unix_now,
+    BRASS, FIELD_BG, GO, GO_EDGE, LOADING_SECS, LobbyButton, LobbyState, MILITARY_BRASS, MUTED, PAPER, ROW_BG, ROW_ON, STEEL_EDGE,
+    SavedReplayEntry, ai_level_tier, button_hover_style, scenario_minimap, selected_replay, unix_now,
 };
 use crate::party_and_ladder::{ago, clock};
 use crate::postgame::clip_chars;
 use crate::ui_button::Interaction;
 use crate::ui_chrome::{Chrome, NoChrome, Plate};
+use crate::ui_theme::{Ink, Skin, SteelBox, ThemedButton};
 
 const PANE_W: f32 = 430.0;
 const THUMB: f32 = 128.0;
@@ -35,7 +37,6 @@ const FRAME_BUDGET: Duration = Duration::from_millis(40);
 
 const GOOD: Color = Color::srgb(0.42, 0.82, 0.46);
 const WARN: Color = Color::srgb(1.0, 0.72, 0.22);
-const LIT_BG: Color = Color::srgb(0.27, 0.22, 0.11);
 
 /// Where and as whom a live match goes on from a replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +110,7 @@ fn side_name(entry: &SavedReplayEntry, team: TeamId) -> String {
 fn seat_name(entry: &SavedReplayEntry, seat: usize) -> String {
     match entry.player_names.get(seat).map(|name| name.trim()).filter(|name| !name.is_empty()) {
         Some("CPU") => "Computer".into(),
-        Some(name) => clip_chars(name, 17),
+        Some(name) => crate::player_names::clip_name(name, 17),
         None if entry.computer_players.contains(&(seat as PlayerId)) => "Computer".into(),
         None => format!("Player {}", seat + 1),
     }
@@ -182,7 +183,7 @@ pub(crate) fn spawn_replay_details(parent: &mut ChildSpawnerCommands) {
                 overflow: Overflow::clip(),
                 ..column(0.0)
             },
-            Chrome::Plate(Plate::SteelPanel),
+            SteelBox::plated(Chrome::Plate(Plate::SteelPanel)),
             BackgroundColor(FIELD_BG),
             BorderColor::all(STEEL_EDGE),
         ))
@@ -201,11 +202,12 @@ fn spawn_head(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry, thumb: 
             Node {
                 width: Val::Px(THUMB + 6.0),
                 height: Val::Px(THUMB + 6.0),
-                padding: UiRect::all(Val::Px(3.0)),
+                padding: UiRect::all(Val::Px(2.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 flex_shrink: 0.0,
                 ..default()
             },
-            Chrome::Plate(Plate::MapFrame),
+            Skin::Map,
             BackgroundColor(FIELD_BG),
         ))
         .with_children(|frame| {
@@ -259,7 +261,7 @@ fn spawn_teams(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry, pick: 
                     if pick && may_take(entry, seat as PlayerId) {
                         let label = format!("{name}  \u{b7}  {army}");
                         let kind = TakeoverButton::Seat(seat as PlayerId);
-                        button(side, kind, &label, (), Val::Percent(100.0), 28.0, 13.0, ROW_BG, STEEL_EDGE);
+                        segment(side, kind, &label, Val::Percent(100.0), 30.0, 16.0);
                         continue;
                     }
                     side.spawn(row(6.0)).with_children(|line| {
@@ -284,8 +286,8 @@ fn spawn_card(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry) {
     text(body, hint, 12.0, MUTED, None, ());
     body.spawn(row(8.0)).with_children(|actions| {
         let half = Val::Percent(48.5);
-        button(actions, LobbyButton::ReplayWatch, "Watch Replay", (), half, 40.0, 15.0, ROW_BG, BRASS);
-        button(actions, TakeoverButton::Open, "Resume / Take Over\u{2026}", (), half, 40.0, 15.0, ROW_BG, BRASS);
+        button(actions, (LobbyButton::ReplayWatch, ThemedButton::Cta), "WATCH REPLAY", (), half, 44.0, 20.0, GO, GO_EDGE);
+        button(actions, TakeoverButton::Open, "RESUME / TAKE OVER\u{2026}", (), half, 44.0, 17.0, ROW_BG, BRASS);
     });
 }
 
@@ -303,37 +305,36 @@ fn spawn_takeover(body: &mut ChildSpawnerCommands, entry: &SavedReplayEntry) {
             padding: UiRect::all(Val::Px(2.0)),
             ..default()
         },
-        Chrome::Plate(Plate::Well),
+        Skin::Track,
         BackgroundColor(FIELD_BG),
-        BorderColor::all(STEEL_EDGE),
         FocusPolicy::Block,
     ))
     .with_children(|track| {
         track.spawn((
             TakeoverFill,
             Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() },
+            Skin::Bar(Ink::Accent),
             BackgroundColor(MILITARY_BRASS),
-            NoChrome,
             FocusPolicy::Pass,
         ));
     });
     body.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..row(6.0) }).with_children(|steps| {
         for (secs, label) in [(-60, "-1m"), (-30, "-30s"), (30, "+30s"), (60, "+1m")] {
-            button(steps, TakeoverButton::Step(secs), label, (), Val::Percent(23.5), 28.0, 13.0, ROW_BG, STEEL_EDGE);
+            button(steps, (TakeoverButton::Step(secs), ThemedButton::Tool), label, (), Val::Percent(23.5), 28.0, 16.0, ROW_BG, STEEL_EDGE);
         }
     });
     text(body, "YOUR SEAT", 13.0, BRASS, None, ());
     spawn_teams(body, entry, true);
     body.spawn(row(8.0)).with_children(|line| {
         text(line, "Everybody else", 13.0, BRASS, Some(104.0), ());
-        button(line, TakeoverButton::AiDown, "-", (), Val::Px(30.0), 28.0, 16.0, ROW_BG, STEEL_EDGE);
+        button(line, (TakeoverButton::AiDown, ThemedButton::Tool), "-", (), Val::Px(30.0), 28.0, 16.0, ROW_BG, STEEL_EDGE);
         text(line, "", 13.0, PAPER, Some(176.0), TakeoverText::AiLevel);
-        button(line, TakeoverButton::AiUp, "+", (), Val::Px(30.0), 28.0, 16.0, ROW_BG, STEEL_EDGE);
+        button(line, (TakeoverButton::AiUp, ThemedButton::Tool), "+", (), Val::Px(30.0), 28.0, 16.0, ROW_BG, STEEL_EDGE);
     });
     body.spawn(Node { flex_grow: 1.0, ..default() });
     body.spawn(row(8.0)).with_children(|actions| {
-        button(actions, TakeoverButton::Start, "Start Playing", (), Val::Percent(66.0), 40.0, 16.0, ROW_BG, GO_EDGE);
-        button(actions, TakeoverButton::Back, "Back", (), Val::Percent(31.0), 40.0, 14.0, ROW_BG, STEEL_EDGE);
+        button(actions, (TakeoverButton::Start, ThemedButton::Cta), "START PLAYING", (), Val::Percent(66.0), 44.0, 20.0, GO, GO_EDGE);
+        button(actions, (TakeoverButton::Back, ThemedButton::Tool), "BACK", (), Val::Percent(31.0), 44.0, 17.0, ROW_BG, STEEL_EDGE);
     });
 }
 
@@ -379,9 +380,10 @@ pub(crate) fn press_takeover_buttons(
 
 /// What the card was built from.
 #[derive(PartialEq)]
-pub(crate) struct Shown {
-    entry: SavedReplayEntry,
-    choosing: bool,
+pub(crate) enum Shown {
+    /// No replay is chosen; what it says instead.
+    Nothing(&'static str),
+    Replay { entry: Box<SavedReplayEntry>, choosing: bool },
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -390,27 +392,30 @@ pub(crate) fn show_replay_details(
     lobby: Res<LobbyState>,
     vfs: Option<Res<crate::VfsResource>>,
     mut images: ResMut<Assets<Image>>,
-    mut panes: Query<&mut Node, (With<ReplayDetails>, Without<TakeoverFill>)>,
     bodies: Query<Entity, With<DetailsBody>>,
     mut buttons: Query<(&TakeoverButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
     mut texts: Query<(&TakeoverText, &mut Text, &mut TextColor)>,
-    mut fills: Query<&mut Node, (With<TakeoverFill>, Without<ReplayDetails>)>,
+    mut fills: Query<&mut Node, With<TakeoverFill>>,
     mut thumb: Local<(String, Handle<Image>)>,
     mut shown: Local<Option<Shown>>,
 ) {
     if !lobby.open || !lobby.replays_modal_open {
         return;
     }
-    let entry = selected_replay(&lobby);
-    for mut pane in &mut panes {
-        set_display(&mut pane, entry.is_some());
-    }
-    let Some(entry) = entry else {
-        *shown = None;
+    let Some(entry) = selected_replay(&lobby) else {
+        // The pane keeps its place beside the list, which would get wider and narrower otherwise.
+        let line = if lobby.replay_entries.is_empty() { "" } else { "Pick a replay to see who played, and to watch it." };
+        if shown.as_ref() != Some(&Shown::Nothing(line)) {
+            for body in &bodies {
+                commands.entity(body).despawn_children().with_children(|body| text(body, line, 14.0, MUTED, None, ()));
+            }
+            *shown = Some(Shown::Nothing(line));
+        }
         return;
     };
     let choosing = lobby.takeover.is_some();
-    if shown.as_ref().is_none_or(|s| s.entry != *entry || s.choosing != choosing) {
+    let same = matches!(&*shown, Some(Shown::Replay { entry: old, choosing: was }) if **old == *entry && *was == choosing);
+    if !same {
         if thumb.0 != entry.map_path {
             let picture = vfs.as_deref().and_then(|vfs| scenario_minimap(&lobby, vfs, &mut images, &entry.map_path));
             *thumb = (entry.map_path.clone(), picture.unwrap_or_default());
@@ -421,14 +426,15 @@ pub(crate) fn show_replay_details(
                 if choosing { spawn_takeover(body, entry) } else { spawn_card(body, entry) }
             });
         }
-        *shown = Some(Shown { entry: entry.clone(), choosing });
+        *shown = Some(Shown::Replay { entry: Box::new(entry.clone()), choosing });
         return;
     }
     let plan = lobby.takeover.unwrap_or_else(|| Takeover::of(entry));
     for (kind, interaction, mut bg, mut edge) in &mut buttons {
         let (fill, border) = match kind {
-            TakeoverButton::Seat(seat) if *seat == plan.seat => (LIT_BG, GO_EDGE),
-            TakeoverButton::Open | TakeoverButton::Start => (ROW_BG, BRASS),
+            TakeoverButton::Seat(seat) if *seat == plan.seat => (ROW_ON, GO_EDGE),
+            TakeoverButton::Open => (ROW_BG, BRASS),
+            TakeoverButton::Start => (GO, GO_EDGE),
             _ => (ROW_BG, STEEL_EDGE),
         };
         let (fill, border) = button_hover_style(fill, border, *interaction);

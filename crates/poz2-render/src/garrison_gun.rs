@@ -129,7 +129,7 @@ pub(crate) fn shot_muzzle(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_garrison_guns(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
     house_mesh: Option<Res<props::PropMeshBounds>>,
@@ -140,7 +140,7 @@ pub(crate) fn sync_garrison_guns(
     mut tubes: Query<&mut Transform, Without<GarrisonGun>>,
 ) {
     let world = &sim.world;
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let viewer = pov_team(sim.fog_pov);
     let house_of = |bid: u32| world.world_buildings.iter().find(|b| b.id == bid && !b.destroyed);
     let mut have: HashSet<SquadId> = HashSet::new();

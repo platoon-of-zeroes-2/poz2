@@ -1,7 +1,8 @@
 //! The strip of portraits on the unit card while several squads are selected (#131): one per
 //! squad in the order Tab goes through them, the squad with the focus
 //! ([`PlayerControlState::focused_squad`]) framed in gold. A click on a portrait gives its squad
-//! the focus and keeps the group; a click on the one that has it selects it alone.
+//! the focus and keeps the group; a click on the one that has it selects it alone, and with
+//! Shift held a click leaves its squad out.
 
 use crate::ui_button::{Button, Interaction};
 use super::*;
@@ -178,6 +179,7 @@ pub fn sync_selection_strip(
 pub fn handle_selection_strip_clicks(
     mut ctrl: ResMut<PlayerControlState>,
     mut sfx: MessageWriter<GameSfx>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
     cells: Query<(&Interaction, &SelectionStripCell, &Node)>,
     pressed: Query<(&Interaction, &SelectionStripCell), Changed<Interaction>>,
 ) {
@@ -188,7 +190,9 @@ pub fn handle_selection_strip_clicks(
     let Some(id) = press.filter(|id| ctrl.selected.contains(id)) else {
         return;
     };
-    if ctrl.focused_squad() == Some(id) {
+    if keys.is_some_and(|keys| crate::input::shift_held(&keys)) {
+        crate::input::toggle_squad(&mut ctrl, id);
+    } else if ctrl.focused_squad() == Some(id) {
         crate::input::select_only_squad(&mut ctrl, id);
     } else {
         ctrl.focus_on(id);

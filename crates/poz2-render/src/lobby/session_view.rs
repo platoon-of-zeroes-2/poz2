@@ -23,6 +23,7 @@ use crate::SessionPeerBridge;
 use crate::chat_ping::ChatState;
 use crate::main_menu::MainMenu;
 use crate::player_cards::{PlayerCardView, spawn_odds_bar};
+use crate::player_names::names_apart;
 
 /// Ids for the places of a team that has fewer seats than the other; no session seat has them.
 const NO_SEAT_ID: u8 = 0xE0;
@@ -145,8 +146,9 @@ pub(crate) fn playable_map(session: &SessionLobby, catalog: &[MapCatalogEntry]) 
     }
 }
 
-fn slot_of(seat: &SessionSeat, team: u8) -> LobbySlot {
-    let person = |connected| SlotController::Human { name: seat.name.clone(), connected };
+/// `seat` as `name` ([`names_apart`]) sits in it.
+fn slot_of(seat: &SessionSeat, name: &str, team: u8) -> LobbySlot {
+    let person = |connected| SlotController::Human { name: name.to_string(), connected };
     let controller = match (seat.ai_difficulty, seat.status) {
         (Some(_), _) => SlotController::TacticalAi,
         // An automatch keeps the seat for this player.
@@ -170,7 +172,8 @@ fn slot_of(seat: &SessionSeat, team: u8) -> LobbySlot {
 
 /// Every seat at its place in the lobby: even places are Team 1's, odd ones Team 2's.
 fn slots_of(session: &SessionLobby) -> Vec<LobbySlot> {
-    let team = |team: u8| session.seats.iter().filter(move |s| s.team.min(1) == team);
+    let names = names_apart(&session.seats);
+    let team = |team: u8| session.seats.iter().zip(&names).filter(move |(s, _)| s.team.min(1) == team);
     let rows = team(0).count().max(team(1).count()).min(MAX_SLOTS / 2);
     let mut slots = Vec::with_capacity(rows * 2);
     for row in 0..rows {
@@ -187,7 +190,7 @@ fn slots_of(session: &SessionLobby) -> Vec<LobbySlot> {
                 commanders: Vec::new(),
                 bulletins: Vec::new(),
             };
-            let slot = team(side).nth(row).map_or_else(empty, |seat| slot_of(seat, side));
+            let slot = team(side).nth(row).map_or_else(empty, |(seat, name)| slot_of(seat, name, side));
             slots.push(slot);
         }
     }
@@ -690,15 +693,15 @@ pub(super) fn open_seat(state: &LobbyState, idx: usize) -> bool {
     seat_at(state, idx).is_some_and(|seat| seat.status == SeatStatus::Open)
 }
 
-/// Host and own seat, after the name.
-pub(super) fn name_suffix(state: &LobbyState, idx: usize) -> &'static str {
+/// Host and own seat, at the end of the line under the name.
+pub(super) fn seat_owner(state: &LobbyState, idx: usize) -> &'static str {
     let (Some(view), Some(seat)) = (&state.session_view, seat_at(state, idx)) else { return "" };
     // Nobody hosts an automatch.
     let host = view.session.lobby_host == Some(seat.player_id) && !view.session.is_automatch;
     match (host, view.me == Some(seat.player_id)) {
-        (true, true) => "  [Host] (you)",
-        (true, false) => "  [Host]",
-        (false, true) => "  (you)",
+        (true, true) => "[Host] (you)",
+        (true, false) => "[Host]",
+        (false, true) => "(you)",
         (false, false) => "",
     }
 }
@@ -738,8 +741,6 @@ pub(crate) enum SessionLine {
 
 pub(super) const CHAT_HINT: &str = "Enter: chat with your team  |  Shift+Enter: everybody";
 const CHAT_H: f32 = 66.0;
-/// The chat with its hint, and the line it is set apart by.
-pub(super) const CHAT_BLOCK_H: f32 = CHAT_H + 26.0;
 
 fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), flex_shrink: 0.0, ..default() }
@@ -764,7 +765,12 @@ pub(super) fn spawn_session_banner(frame: &mut ChildSpawnerCommands<'_>) {
             BorderColor::all(GO_EDGE),
         ))
         .with_children(|bar| text(bar, "", 20.0, PAPER, None, SessionLine::Countdown));
-    frame
+}
+
+/// Who is favoured, among what there is to tell under the map: over the teams it would push them
+/// down in a server's room alone.
+pub(super) fn spawn_session_odds(col: &mut ChildSpawnerCommands<'_>) {
+    col
         .spawn((SessionPart::Odds, Node { width: Val::Percent(100.0), display: Display::None, ..column(0.0) }))
         .with_children(|odds| spawn_odds_bar(odds, Val::Percent(100.0)));
 }

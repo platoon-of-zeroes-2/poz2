@@ -391,6 +391,7 @@ fn spawn_slot(parent: &mut ChildSpawnerCommands, at: BuffSlot, node: Node, back:
             row.spawn((
                 Text::new(""),
                 TextFont { font_size: FontSize::Px(font_size), ..default() },
+                crate::ui_theme::Face::Strong,
                 TextColor(BUFF_COLOR),
                 TextLayout::no_wrap(),
                 Pickable::IGNORE,
@@ -404,12 +405,12 @@ pub(crate) fn spawn_card_buffs(parent: &mut ChildSpawnerCommands) {
     for slot in 0..CARD_SLOTS {
         let node = Node {
             width: Val::Percent(100.0),
-            height: Val::Px(15.0),
+            height: Val::Px(17.0),
             padding: UiRect::horizontal(Val::Px(3.0)),
             overflow: Overflow::clip(),
             ..default()
         };
-        spawn_slot(parent, BuffSlot { squad: None, slot }, node, Color::srgba(0.07, 0.08, 0.10, 0.9), 13.0, 10.5);
+        spawn_slot(parent, BuffSlot { squad: None, slot }, node, Color::srgba(0.07, 0.08, 0.10, 0.9), 14.0, 13.0);
     }
 }
 

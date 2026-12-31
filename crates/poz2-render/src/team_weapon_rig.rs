@@ -15,6 +15,7 @@ use bevy::asset::RenderAssetUsages;
 use poz2_art::{RgmModel, RgmSubmesh};
 use poz2_sim::{Squad, SquadId};
 
+use crate::battlefield_jump::BattleTime;
 use crate::anim::{SoldierClipId, SoldierSkeletonRoot};
 use crate::at_gun::AT_GUN_TRAIL_LIFT_RAD;
 use crate::team_weapon_phase::{TeamWeaponPhase as Phase, pack_progress, team_weapon_phase};
@@ -400,7 +401,7 @@ const PICK_UP_SECS: f32 = 0.35;
 /// posed: it hangs on them.
 #[allow(clippy::type_complexity)]
 pub(crate) fn sync_carried_guns(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     lib: Option<Res<UnitRenderLibrary>>,
     mut guns: Query<(&HmgGunVisual, &Transform, &mut Visibility), Without<CarriedGun>>,
@@ -411,7 +412,7 @@ pub(crate) fn sync_carried_guns(
     men: Query<(&SquadMemberVisual, &Transform, Option<&SoldierSkeletonRoot>), Without<HmgGunVisual>>,
     joints: Query<&Transform, With<SkeletonJoint>>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     // On the ground the gun lies the way he faces; in his arms it leans with him.
     let upright = |man: &Transform| {
         let yaw = man.rotation.to_euler(EulerRot::YXZ).0;

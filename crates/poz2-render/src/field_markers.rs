@@ -189,7 +189,8 @@ fn spawn_sign(commands: &mut Commands, slot: usize) {
             sign.spawn((
                 MarkCaption(slot),
                 Text::new(""),
-                TextFont { font_size: FontSize::Px(9.0), ..default() },
+                TextFont { font_size: FontSize::Px(12.0), ..default() },
+                crate::ui_theme::Face::Strong,
                 TextColor(Color::WHITE),
                 Pickable::IGNORE,
             ));

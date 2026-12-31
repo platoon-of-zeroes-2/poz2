@@ -34,6 +34,30 @@ fn place_across(state: &LobbyState, idx: usize) -> Option<usize> {
     if alone { find(true).or_else(|| find(false)) } else { find(false).or_else(|| find(true)) }
 }
 
+/// *Add Computer Player* stands right under the seats that are taken. The open ones of a server's
+/// room come after it, so there it is where it was in the player's own lobby.
+pub(crate) fn place_add_cpu(
+    mut commands: Commands,
+    lobby: Res<LobbyState>,
+    columns: Query<(Entity, &Children), With<LobbyRosterColumn>>,
+    rows: Query<&LobbySlotRow>,
+    buttons: Query<&LobbyButton>,
+) {
+    if !lobby.open {
+        return;
+    }
+    for (column, parts) in &columns {
+        let Some(from) = parts.iter().position(|part| matches!(buttons.get(part), Ok(LobbyButton::AddCpu(_)))) else { continue };
+        let others: Vec<Entity> = parts.iter().filter(|part| *part != parts[from]).collect();
+        let taken = |part: &Entity| rows.get(*part).is_ok_and(|row| slot_active(&lobby, usize::from(row.0)));
+        let first_seat = others.iter().position(|part| rows.contains(*part)).unwrap_or(from);
+        let to = others.iter().rposition(taken).map_or(first_seat, |last| last + 1);
+        if to != from {
+            commands.entity(column).insert_children(to, &[parts[from]]);
+        }
+    }
+}
+
 /// Whether the player at this machine may move seat `idx` to the other team: their own seat,
 /// and any player's when hosting.
 pub(super) fn may_switch_team(state: &LobbyState, idx: usize) -> bool {

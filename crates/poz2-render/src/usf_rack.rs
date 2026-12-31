@@ -281,11 +281,11 @@ pub(crate) fn spawn_rack_sign(badge: &mut ChildSpawnerCommands, icons: Option<&U
         Some(icon) => badge.spawn((ImageNode::new(icon), picture(48.0, 16.0), quiet())),
         None => {
             let tag = crate::weapon_silhouettes::silhouette_short_tag(silhouette);
-            badge.spawn((text(tag, 11.0, Color::WHITE), quiet()))
+            badge.spawn((text(tag, 13.0, Color::WHITE), crate::ui_theme::Face::Strong, quiet()))
         }
     };
     let right = Node { margin: UiRect::left(Val::Auto), ..default() };
-    badge.spawn((RackPrice(munitions), text(format!("{munitions:.0}"), 13.0, MUNITIONS_GOLD), right, quiet()));
+    badge.spawn((RackPrice(munitions), text(format!("{munitions:.0}"), 14.0, MUNITIONS_GOLD), crate::ui_theme::Face::Strong, right, quiet()));
     if let Some(icon) = icons.and_then(|bank| bank.get(MUNITIONS_ICON)) {
         badge.spawn((ImageNode::new(icon), picture(18.0, 18.0), quiet()));
     }

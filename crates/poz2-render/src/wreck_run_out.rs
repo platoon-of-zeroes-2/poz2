@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use poz2_sim::{SquadId, TankWreck};
 
+use crate::battlefield_jump::BattleTime;
 use crate::battle_fx::hull_settle_lift;
 use crate::{SimResource, SquadVisual, TankTurretVisual};
 
@@ -51,13 +52,13 @@ impl LastHulls {
 
 /// Notes, at the end of a frame, where every hull was drawn in it.
 pub(crate) fn remember_hulls(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     mut last: ResMut<LastHulls>,
     hulls: Query<(&SquadVisual, &GlobalTransform)>,
     turrets: Query<(&TankTurretVisual, &Transform, &GlobalTransform)>,
 ) {
-    let dt = time.delta_secs();
+    let dt = time.frame_secs(0.25);
     for h in last.0.values_mut() {
         h.gone_secs += dt;
     }
@@ -121,9 +122,9 @@ fn eased(from: &Transform, to: &Transform, u: f32) -> Transform {
     }
 }
 
-pub(crate) fn sag_wrecks(time: Res<Time>, mut commands: Commands, mut parts: Query<(Entity, &mut Sag, &mut Transform)>) {
+pub(crate) fn sag_wrecks(time: BattleTime, mut commands: Commands, mut parts: Query<(Entity, &mut Sag, &mut Transform)>) {
     for (part, mut sag, mut at) in &mut parts {
-        sag.age += time.delta_secs();
+        sag.age += time.frame_secs(0.25);
         *at = eased(&sag.from, &sag.rest, sag.age / SAG_SECS);
         if sag.age >= SAG_SECS {
             commands.entity(part).remove::<Sag>();

@@ -24,27 +24,16 @@ use bevy::ui::FocusPolicy;
 use serde::{Deserialize, Serialize};
 
 use crate::input::PlayerControlState;
-use crate::ui_chrome::{Chrome, Plate};
+use crate::lobby::online::BAD;
+use crate::lobby::war_room::segment;
+use crate::lobby::widgets::{button, set_color, text};
+use crate::lobby::{BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, GOLD, MUTED, PAPER, ROW_BG, ROW_ON, STEEL_EDGE};
 use crate::ui_button::{Button, Interaction};
+use crate::ui_theme::{Face, Skin, ThemeRoot, ThemedButton, hairline, sheet};
 use crate::unsaved_prompt::{UnsavedChoice, UnsavedIn, UnsavedPrompt, UnsavedPromptRoot, spawn_unsaved_prompt};
 
 /// Second tap within this window counts as a double-tap.
 pub const DOUBLE_TAP_SECS: f64 = 0.4;
-
-const STEEL_BG: Color = Color::srgba(0.035, 0.04, 0.045, 0.97);
-const PANEL_BG: Color = Color::srgba(0.09, 0.098, 0.11, 0.97);
-const ROW_BG: Color = Color::srgba(0.13, 0.14, 0.155, 0.96);
-const FIELD_BG: Color = Color::srgba(0.05, 0.055, 0.06, 0.98);
-const STEEL_EDGE: Color = Color::srgba(0.52, 0.55, 0.58, 0.88);
-const BRASS: Color = Color::srgb(0.86, 0.74, 0.46);
-const BRASS_DIM: Color = Color::srgb(0.42, 0.32, 0.14);
-const PAPER: Color = Color::srgb(0.91, 0.92, 0.88);
-const MUTED: Color = Color::srgb(0.68, 0.71, 0.74);
-const SCRIM: Color = Color::srgba(0.01, 0.012, 0.014, 0.72);
-const AMBER: Color = Color::srgb(0.95, 0.74, 0.28);
-const AMBER_BG: Color = Color::srgba(0.46, 0.32, 0.08, 0.98);
-const AMBER_INK: Color = Color::srgb(0.16, 0.1, 0.02);
-pub(crate) const WARN: Color = Color::srgb(0.86, 0.42, 0.36);
 
 /// One mappable order. Declaration order is the JSON object order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -134,7 +123,32 @@ pub enum KeyAction {
     CameraSpot2,
     CameraSpot3,
     CameraSpot4,
+    /// Orders that stand on the card only for squads that can do them ([`KeyAction::on_its_tile`]).
+    Repair,
+    HoldFire,
+    Salvage,
+    /// The next attack stance of the selected squads, as a click on the chip beside their name.
+    CycleStance,
+    /// The last unit in the queue of the selected building, or the structure itself while it is
+    /// going up; a selected wall or beacon is taken down.
+    CancelProduction,
+    /// The camera goes to what the announcer spoke of last.
+    JumpToEvent,
+    CommanderAbility1,
+    CommanderAbility2,
+    CommanderAbility3,
+    CommanderAbility4,
+    CommanderAbility5,
 }
+
+/// The five tiles of the commander's bar, in order.
+pub const COMMANDER_ABILITIES: [KeyAction; 5] = [
+    KeyAction::CommanderAbility1,
+    KeyAction::CommanderAbility2,
+    KeyAction::CommanderAbility3,
+    KeyAction::CommanderAbility4,
+    KeyAction::CommanderAbility5,
+];
 
 /// The saved camera spots, in slot order.
 pub const CAMERA_SPOTS: [KeyAction; 4] =
@@ -169,6 +183,11 @@ pub const UNIT_ORDERS: &[KeyAction] = &[
     KeyAction::ThrowAtGrenade,
     KeyAction::Oorah,
     KeyAction::UnloadTransport,
+    KeyAction::Repair,
+    KeyAction::HoldFire,
+    KeyAction::Salvage,
+    KeyAction::CycleStance,
+    KeyAction::CancelProduction,
 ];
 
 /// The twelve command-card positions, row-major.
@@ -203,9 +222,12 @@ const SELECTION_AND_VIEWS: &[KeyAction] = &[
     KeyAction::AllInfantry,
     KeyAction::CycleSubSelection,
     KeyAction::ClearSelection,
+    KeyAction::JumpToEvent,
     KeyAction::ToggleTacticalMap,
     KeyAction::ToggleTacticalMapAlt,
-    KeyAction::ControlGroup0,
+];
+
+const CONTROL_GROUPS: &[KeyAction] = &[
     KeyAction::ControlGroup1,
     KeyAction::ControlGroup2,
     KeyAction::ControlGroup3,
@@ -215,6 +237,7 @@ const SELECTION_AND_VIEWS: &[KeyAction] = &[
     KeyAction::ControlGroup7,
     KeyAction::ControlGroup8,
     KeyAction::ControlGroup9,
+    KeyAction::ControlGroup0,
 ];
 
 const PINGS_CHAT_AND_SYSTEM: &[KeyAction] = &[
@@ -234,11 +257,34 @@ pub const UI_SECTIONS: &[(&str, &[KeyAction])] = &[
     ("UNIT ORDERS", UNIT_ORDERS),
     ("COMMAND GRID", COMMAND_GRID),
     ("SELECTION & VIEWS", SELECTION_AND_VIEWS),
+    ("CONTROL GROUPS", CONTROL_GROUPS),
+    ("COMMANDER ABILITIES", &COMMANDER_ABILITIES),
     ("PINGS, CHAT & SYSTEM", PINGS_CHAT_AND_SYSTEM),
 ];
 
+/// What the mouse and the held keys do, under the section it belongs to: they go with whatever
+/// key the player binds, so there is nothing to click on these lines.
+const SECTION_NOTES: &[(&str, &[(&str, &str)])] = &[
+    ("UNIT ORDERS", &[("Garrison, vault, capture, tow", "Right click")]),
+    ("SELECTION & VIEWS", &[
+        ("Cycle backwards", "Shift or Ctrl + the key"),
+        ("Add or leave out a squad", "Shift + its card"), // data-driven-ok: POZ2's own words
+        ("Every squad of a kind", "Double click"), // data-driven-ok: POZ2's own words
+    ]),
+    ("CONTROL GROUPS", &[
+        ("Make it the selection", "Ctrl + number"),
+        ("Add the selection", "Shift + number"),
+        ("Move the selection here", "Alt + number"),
+        ("Centre the camera on it", "Number twice"),
+    ]),
+];
+
+fn notes_of(section: &str) -> &'static [(&'static str, &'static str)] {
+    SECTION_NOTES.iter().find(|(title, _)| *title == section).map_or(&[], |(_, notes)| notes)
+}
+
 impl KeyAction {
-    pub const ALL: [KeyAction; 67] = [
+    pub const ALL: [KeyAction; 78] = [
         KeyAction::AttackMove,
         KeyAction::AttackGround,
         KeyAction::Stop,
@@ -306,6 +352,17 @@ impl KeyAction {
         KeyAction::CameraSpot2,
         KeyAction::CameraSpot3,
         KeyAction::CameraSpot4,
+        KeyAction::Repair,
+        KeyAction::HoldFire,
+        KeyAction::Salvage,
+        KeyAction::CycleStance,
+        KeyAction::CancelProduction,
+        KeyAction::JumpToEvent,
+        KeyAction::CommanderAbility1,
+        KeyAction::CommanderAbility2,
+        KeyAction::CommanderAbility3,
+        KeyAction::CommanderAbility4,
+        KeyAction::CommanderAbility5,
     ];
 
     /// Control group `0` through `9`. Any other index is `None`.
@@ -395,6 +452,17 @@ impl KeyAction {
             KeyAction::CameraSpot2 => "Camera Spot 2 (Ctrl saves)",
             KeyAction::CameraSpot3 => "Camera Spot 3 (Ctrl saves)",
             KeyAction::CameraSpot4 => "Camera Spot 4 (Ctrl saves)",
+            KeyAction::Repair => "Repair",
+            KeyAction::HoldFire => "Hold Fire",
+            KeyAction::Salvage => "Salvage",
+            KeyAction::CycleStance => "Next Attack Stance",
+            KeyAction::CancelProduction => "Cancel Build / Scuttle",
+            KeyAction::JumpToEvent => "Jump to Last Event",
+            KeyAction::CommanderAbility1 => "Commander Ability 1",
+            KeyAction::CommanderAbility2 => "Commander Ability 2",
+            KeyAction::CommanderAbility3 => "Commander Ability 3",
+            KeyAction::CommanderAbility4 => "Commander Ability 4",
+            KeyAction::CommanderAbility5 => "Commander Ability 5",
         }
     }
 
@@ -470,6 +538,20 @@ impl KeyAction {
             KeyAction::CameraSpot2 => ("Numpad2", false, false, false),
             KeyAction::CameraSpot3 => ("Numpad3", false, false, false),
             KeyAction::CameraSpot4 => ("Numpad4", false, false, false),
+            // Retail's letters (`repair` of `keydefaults.lua`, the vehicles' `hold_fire` abilities,
+            // the Sturmpioneers' salvage: the others' `C` is Oorah's).
+            KeyAction::Repair => ("KeyE", false, false, false),
+            KeyAction::HoldFire => ("KeyH", false, false, false),
+            KeyAction::Salvage => ("KeyO", false, false, false),
+            KeyAction::CycleStance => ("KeyK", false, false, false),
+            KeyAction::CancelProduction => ("Delete", false, false, false),
+            KeyAction::JumpToEvent => ("Space", false, false, false),
+            // Retail has none for them. Beside the keys of the buildings, five to five.
+            KeyAction::CommanderAbility1 => ("F1", false, true, false),
+            KeyAction::CommanderAbility2 => ("F2", false, true, false),
+            KeyAction::CommanderAbility3 => ("F3", false, true, false),
+            KeyAction::CommanderAbility4 => ("F4", false, true, false),
+            KeyAction::CommanderAbility5 => ("F5", false, true, false),
         };
         KeyChord {
             key: key.to_string(),
@@ -503,6 +585,13 @@ impl KeyAction {
         self == KeyAction::ReverseDrive
     }
 
+    /// Given by its tile and nothing else, wherever on the card that is: the squad decides whether
+    /// there is one. It has a letter in Classic; the grid's keys press it in the other layouts,
+    /// until the player gives it a key, which its tile then shows.
+    pub fn on_its_tile(self) -> bool {
+        matches!(self, KeyAction::Repair | KeyAction::HoldFire | KeyAction::Salvage)
+    }
+
     fn is_camera_rotate(self) -> bool {
         matches!(self, KeyAction::CameraRotateLeft | KeyAction::CameraRotateRight)
     }
@@ -531,7 +620,7 @@ impl KeyAction {
 /// so it may have a key that presses other tiles on other cards: the open card decides
 /// (`tile_keys::sync_tile_keys`).
 pub fn actions_conflict(a: KeyAction, b: KeyAction) -> bool {
-    let on_a_tile = |k: KeyAction| k.is_grid_slot() || k.keeps_own_key();
+    let on_a_tile = |k: KeyAction| k.is_grid_slot() || k.keeps_own_key() || k.on_its_tile();
     let tap_or_hold = (on_a_tile(a) && b.is_camera_rotate()) || (on_a_tile(b) && a.is_camera_rotate());
     let card_decides = (a.is_grid_slot() && b.keeps_own_key()) || (b.is_grid_slot() && a.keeps_own_key());
     a != b && !tap_or_hold && !card_decides
@@ -701,6 +790,11 @@ fn letter_layout(preset: HotkeyPreset) -> BTreeMap<KeyAction, KeyChord> {
         .into_iter()
         .map(|action| (action, action.default_chord()))
         .collect();
+    if preset != HotkeyPreset::Classic {
+        for order in UNIT_ORDERS.iter().filter(|order| order.on_its_tile()) {
+            map.insert(*order, KeyChord::unbound());
+        }
+    }
     match preset {
         HotkeyPreset::GridDefault => {}
         HotkeyPreset::Classic => {
@@ -927,6 +1021,8 @@ pub struct KeybindConfig {
     pub(crate) before: Option<(HotkeyPreset, BTreeMap<KeyAction, KeyChord>)>,
     /// The window asks what to do with unsaved changes ([`crate::unsaved_prompt`]).
     pub(crate) asking: bool,
+    /// The actions whose key the last one bound took: their lines are marked in the window.
+    pub(crate) displaced: Vec<KeyAction>,
 }
 
 /// The name the Milestone 21 brief uses for the hotkey resource.
@@ -946,6 +1042,7 @@ impl Default for KeybindConfig {
             save_path: None,
             before: None,
             asking: false,
+            displaced: Vec::new(),
         }
     }
 }
@@ -1031,6 +1128,7 @@ impl KeybindConfig {
         self.preset = preset;
         self.bindings = preset_bindings(preset);
         self.listening_for = None;
+        self.displaced.clear();
     }
 
     /// Switch to `preset`. The window writes the file when the player saves.
@@ -1086,6 +1184,7 @@ impl KeybindConfig {
     }
 
     /// `true` while every chord still matches [`Self::preset`].
+    #[cfg(test)]
     pub fn matches_preset(&self) -> bool {
         self.bindings == preset_bindings(self.preset)
     }
@@ -1132,12 +1231,20 @@ impl KeybindConfig {
 
     /// `true` when a bare press of `code` belongs to a camera-pan action, so code
     /// that reads raw keys (`Space`, `P`) can step aside.
+    #[cfg(test)]
     pub fn key_is_camera_pan(&self, code: KeyCode) -> bool {
         CAMERA_PAN.iter().any(|pan| {
             self.bindings
                 .get(pan)
                 .is_some_and(|c| key_to_code(&c.key) == Some(code) && !c.ctrl && !c.alt)
         })
+    }
+
+    /// `true` when the player's layout gives a bare press of `code` to some action, so code that
+    /// reads the raw key (`P`, `N`) leaves it alone.
+    pub fn key_is_taken(&self, code: KeyCode) -> bool {
+        let bare = |c: &KeyChord| !c.ctrl && !c.shift && !c.alt;
+        self.bindings.values().any(|c| bare(c) && key_to_code(&c.key) == Some(code))
     }
 
     /// `true` while any camera-pan key of `action` is held (`CameraPan*` only).
@@ -1201,14 +1308,27 @@ impl KeybindConfig {
         })
     }
 
-    /// The Cycle Sub-Selection key was pressed with Shift, which steps through the group the
-    /// other way round. Not when the player gave that chord to something else.
+    /// The Cycle Sub-Selection key was pressed with Shift, or with Ctrl as in retail
+    /// (`subselect_previous`), which steps through the group the other way round. Not when the
+    /// player gave that chord to something else.
     pub fn cycles_focus_back(&self, keys: &ButtonInput<KeyCode>) -> bool {
-        let Some(chord) = self.live_chord(KeyAction::CycleSubSelection).filter(|chord| !chord.shift) else {
-            return false;
+        self.pressed_with(KeyAction::CycleSubSelection, Held::Shift, keys)
+            || self.pressed_with(KeyAction::CycleSubSelection, Held::Ctrl, keys)
+    }
+
+    /// The key of `action` was just pressed with one more modifier than it is bound with. Not when
+    /// the player gave that chord to something else.
+    fn pressed_with(&self, action: KeyAction, held: Held, keys: &ButtonInput<KeyCode>) -> bool {
+        let Some(chord) = self.live_chord(action) else { return false };
+        let mut more = chord.clone();
+        let modifier = match held {
+            Held::Ctrl => &mut more.ctrl,
+            Held::Shift => &mut more.shift,
+            Held::Alt => &mut more.alt,
         };
-        let back = KeyChord { shift: true, ..chord.clone() };
-        back.just_pressed(keys) && !self.bindings.values().any(|taken| taken.is_bound() && taken.same_chord(&back))
+        !std::mem::replace(modifier, true)
+            && more.just_pressed(keys)
+            && !self.bindings.values().any(|taken| taken.is_bound() && taken.same_chord(&more))
     }
 
     /// `true` while the key bound to `action` is held down.
@@ -1237,6 +1357,14 @@ impl KeybindConfig {
             .unwrap_or_else(|| "Unbound".to_string())
     }
 
+    /// `words` with the live key of `action` behind them, or alone when it has none.
+    pub fn with_key(words: &str, action: KeyAction, keybinds: Option<&Self>) -> String {
+        match keybinds.map_or(Some(action.default_chord()), |kb| kb.live_chord(action).cloned()) {
+            Some(chord) => format!("{words} [{}]", chord.label().replace("Delete", "Del")),
+            None => words.to_string(),
+        }
+    }
+
     /// `(group, ctrl_held)` when a control-group key was just pressed.
     ///
     /// The stored chord is the select binding (bare `1` through `0` by default).
@@ -1254,12 +1382,16 @@ impl KeybindConfig {
     /// The group whose key was just pressed with Shift, which adds the selection to it. Not when
     /// the player gave that chord to something else.
     pub fn control_group_added_to(&self, keys: &ButtonInput<KeyCode>) -> Option<u8> {
-        (0..10u8).find(|group| {
-            let chord = KeyAction::control_group(*group).and_then(|action| self.live_chord(action));
-            let Some(chord) = chord.filter(|chord| !chord.shift) else { return false };
-            let adds = KeyChord { shift: true, ..chord.clone() };
-            adds.just_pressed(keys) && !self.bindings.values().any(|taken| taken.is_bound() && taken.same_chord(&adds))
-        })
+        self.control_group_pressed_with(Held::Shift, keys)
+    }
+
+    /// The same with Alt, which moves the selection to the group, out of every other.
+    pub fn control_group_moved_to(&self, keys: &ButtonInput<KeyCode>) -> Option<u8> {
+        self.control_group_pressed_with(Held::Alt, keys)
+    }
+
+    fn control_group_pressed_with(&self, held: Held, keys: &ButtonInput<KeyCode>) -> Option<u8> {
+        (0..10u8).find(|group| KeyAction::control_group(*group).is_some_and(|action| self.pressed_with(action, held, keys)))
     }
 
     /// `(slot, save)` when a camera spot key ([`CAMERA_SPOTS`]) was just pressed: bare jumps
@@ -1314,6 +1446,12 @@ impl KeybindConfig {
         double
     }
 
+    /// The next press of a number is a first tap, as after a pause.
+    #[cfg(test)]
+    pub fn forget_taps(&mut self) {
+        self.last_group_press = None;
+    }
+
     /// Shift, Ctrl, Alt, Super, and Meta. These never become the bound key.
     pub fn is_modifier_only(code: KeyCode) -> bool {
         matches!(
@@ -1329,6 +1467,14 @@ impl KeybindConfig {
                 | KeyCode::Meta
         )
     }
+}
+
+/// A key held down beside the one that is bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Ctrl,
+    Shift,
+    Alt,
 }
 
 fn ctrl_held(keys: &ButtonInput<KeyCode>) -> bool {
@@ -1408,9 +1554,13 @@ pub struct KeybindModalRoot;
 #[derive(Component, Debug, Clone, Copy)]
 pub struct KeybindOpenButton;
 
-/// One clickable `[Action Name]  [Current Key]` row of the hotkey list.
+/// One line of the hotkey list, clickable all along: what it does, and its key.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct KeybindRowButton(pub KeyAction);
+
+/// The cap at the end of a line that the key is written on: lit while it waits for one.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct KeybindKeyCap(pub KeyAction);
 
 /// Text that shows the current chord, or `Press a key...` while capturing.
 #[derive(Component, Debug, Clone, Copy)]
@@ -1428,9 +1578,17 @@ pub struct KeybindPresetBtn(pub HotkeyPreset);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct KeybindListScroll;
 
+/// How much of the list is in view, and where: a thin line beside it, when there is more.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct KeybindScrollThumb;
+
 /// The line under the list.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct KeybindStatusText;
+
+/// Words of the list about the mouse and the held keys.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct KeybindNote;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeybindFooterAction {
@@ -1441,7 +1599,16 @@ pub enum KeybindFooterAction {
 }
 
 /// Height of one hotkey-list row in logical pixels.
-pub const KEYBIND_ROW_HEIGHT: f32 = 26.0;
+pub const KEYBIND_ROW_HEIGHT: f32 = 28.0;
+/// Height of a section's heading with the air over it.
+const SECTION_HEIGHT: f32 = 36.0;
+/// The sections of [`UI_SECTIONS`] in each column, so that the columns end near each other and a
+/// 1080p window shows every key without scrolling.
+const SECTION_COLUMNS: [&[usize]; 4] = [&[0, 4], &[1, 5], &[3], &[2, 6]];
+/// Least room at each side of the window: at the left is the button that opened it.
+const HOTKEYS_BESIDE: f32 = 100.0;
+/// Height of a line of [`SECTION_NOTES`].
+const NOTE_HEIGHT: f32 = 23.0;
 /// Pixels one mouse-wheel line scrolls the hotkey list.
 pub const KEYBIND_WHEEL_LINE_PX: f32 = 3.0 * KEYBIND_ROW_HEIGHT;
 
@@ -1471,6 +1638,7 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
     commands
         .spawn((
             KeybindModalRoot,
+            ThemeRoot,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
@@ -1480,313 +1648,195 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
                 display,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
+                // Clear of HOTKEYS in the menu's rail, which also closes it.
+                padding: UiRect::horizontal(Val::Px(HOTKEYS_BESIDE)),
                 ..default()
             },
-            BackgroundColor(SCRIM),
+            BackgroundColor(Color::srgba(0.02, 0.022, 0.025, 0.70)),
             FocusPolicy::Block,
             ZIndex(220),
             GlobalZIndex(220),
         ))
         .with_children(|scrim| {
-            scrim
-                .spawn((
-                    Node {
-                        width: Val::Px(760.0),
-                        max_width: Val::Percent(96.0),
-                        height: Val::Percent(86.0),
-                        flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(Val::Px(22.0)),
-                        border: UiRect::all(Val::Px(1.5)),
-                        row_gap: Val::Px(8.0),
-                        ..default()
-                    },
-                    BackgroundColor(STEEL_BG),
-                    BorderColor::all(STEEL_EDGE),
-                ))
-                .with_children(|panel| {
-                    spawn_text(panel, "HOTKEYS", 22.0, BRASS);
-                    spawn_text(
-                        panel,
-                        "Pick a preset, or click any row and press a key. Save & Close keeps the changes.",
-                        12.0,
-                        MUTED,
-                    );
-                    // Preset selector bar: [Grid Default] [WASD Camera] [Classic] [Reset Defaults]
-                    panel
-                        .spawn(Node {
-                            width: Val::Percent(100.0),
-                            flex_direction: FlexDirection::Row,
-                            flex_wrap: FlexWrap::Wrap,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(8.0),
-                            row_gap: Val::Px(6.0),
-                            ..default()
-                        })
-                        .with_children(|bar| {
-                            for preset in HotkeyPreset::ALL {
-                                spawn_preset_button(bar, preset, cfg.preset == preset);
-                            }
-                            spawn_footer_button(
-                                bar,
-                                KeybindFooterAction::ResetDefaults,
-                                "Reset Defaults",
-                                ROW_BG,
-                                STEEL_EDGE,
-                                PAPER,
-                            );
-                        });
-                    panel
-                        .spawn((
-                            KeybindListScroll,
-                            Node {
-                                flex_grow: 1.0,
-                                flex_basis: Val::Px(0.0),
-                                min_height: Val::Px(0.0),
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(2.0),
-                                padding: UiRect::all(Val::Px(8.0)),
-                                overflow: Overflow::scroll_y(),
-                                ..default()
-                            },
-                            Chrome::Plate(Plate::Well),
-                            ScrollPosition::default(),
-                            BackgroundColor(PANEL_BG),
-                        ))
-                        .with_children(|list| {
-                            for (title, actions) in UI_SECTIONS {
-                                spawn_section_header(list, title);
-                                for action in *actions {
-                                    spawn_binding_row(list, *action, cfg);
-                                }
-                            }
-                        });
-                    panel.spawn((
-                        KeybindStatusText,
-                        Text::new(cfg.status_msg.clone()),
-                        TextFont {
-                            font_size: FontSize::Px(13.0),
-                            ..default()
-                        },
-                        TextColor(MUTED),
-                        Pickable::IGNORE,
-                    ));
-                    panel
-                        .spawn(Node {
-                            width: Val::Percent(100.0),
-                            flex_direction: FlexDirection::Row,
-                            justify_content: JustifyContent::FlexEnd,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(8.0),
-                            ..default()
-                        })
-                        .with_children(|footer| {
-                            spawn_footer_button(
-                                footer,
-                                KeybindFooterAction::Cancel,
-                                "Cancel",
-                                ROW_BG,
-                                STEEL_EDGE,
-                                PAPER,
-                            );
-                            spawn_footer_button(
-                                footer,
-                                KeybindFooterAction::SaveAndClose,
-                                "Save & Close",
-                                BRASS_DIM,
-                                BRASS,
-                                BRASS,
-                            );
-                        });
-                });
+            let node = Node {
+                width: Val::Px(1560.0),
+                min_width: Val::Px(0.0),
+                height: Val::Percent(88.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(Val::Px(28.0), Val::Px(18.0)),
+                row_gap: Val::Px(10.0),
+                ..default()
+            };
+            sheet(scrim, Skin::Window, node, (), |window| {
+                spawn_head(window);
+                hairline(window);
+                spawn_list(window, cfg);
+                hairline(window);
+                spawn_foot(window, cfg);
+            });
             spawn_unsaved_prompt(scrim, UnsavedIn::Hotkeys);
         });
 }
 
-fn spawn_text(parent: &mut ChildSpawnerCommands<'_>, text: &str, size: f32, color: Color) {
-    parent.spawn((
-        Text::new(text),
-        TextFont {
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        TextColor(color),
-        Pickable::IGNORE,
-    ));
+fn line(gap: f32) -> Node {
+    Node { width: Val::Percent(100.0), align_items: AlignItems::Center, column_gap: Val::Px(gap), flex_shrink: 0.0, ..default() }
 }
 
-fn spawn_section_header(parent: &mut ChildSpawnerCommands<'_>, title: &str) {
-    parent.spawn((
-        Node {
-            flex_shrink: 0.0,
-            margin: UiRect {
-                top: Val::Px(8.0),
-                bottom: Val::Px(2.0),
-                ..default()
-            },
-            ..default()
-        },
-        Text::new(title),
-        TextFont {
-            font_size: FontSize::Px(16.0),
-            ..default()
-        },
-        TextColor(BRASS),
-        Pickable::IGNORE,
-    ));
+/// The title, the presets beside each other, and how to read the list.
+fn spawn_head(window: &mut ChildSpawnerCommands<'_>) {
+    window.spawn(line(4.0)).with_children(|head| {
+        text(head, "HOTKEYS", 30.0, PAPER, None, ());
+        head.spawn(Node { width: Val::Px(18.0), ..default() });
+        for preset in HotkeyPreset::ALL {
+            segment(head, KeybindPresetBtn(preset), &preset.title().to_uppercase(), Val::Px(148.0), 42.0, 21.0);
+        }
+        head.spawn(Node { flex_grow: 1.0, ..default() });
+        let notes = Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, ..default() };
+        head.spawn(notes).with_children(|notes| {
+            text(notes, "Click a line, then press its new key.", 13.0, MUTED, None, ());
+            notes.spawn(Node { column_gap: Val::Px(4.0), ..default() }).with_children(|legend| {
+                text(legend, "In brass:", 13.0, GOLD, None, Face::Strong);
+                text(legend, "not the preset's key.", 13.0, MUTED, None, ());
+                text(legend, "In red:", 13.0, BAD, None, Face::Strong);
+                text(legend, "left without one.", 13.0, MUTED, None, ());
+            });
+        });
+    });
 }
 
-fn preset_colors(active: bool) -> (Color, Color, Color) {
-    if active {
-        (AMBER_BG, AMBER, PAPER)
-    } else {
-        (ROW_BG, STEEL_EDGE, MUTED)
+fn spawn_list(window: &mut ChildSpawnerCommands<'_>, cfg: &KeybindConfig) {
+    let area = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_height: Val::Px(0.0), ..default() };
+    window.spawn(area).with_children(|area| {
+        let node = Node {
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            align_items: AlignItems::FlexStart,
+            column_gap: Val::Px(26.0),
+            overflow: Overflow::scroll_y(),
+            ..default()
+        };
+        area.spawn((KeybindListScroll, node, ScrollPosition::default())).with_children(|list| {
+            for sections in SECTION_COLUMNS {
+                let column = Node {
+                    flex_grow: 1.0,
+                    flex_basis: Val::Px(0.0),
+                    min_width: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    flex_shrink: 0.0,
+                    ..default()
+                };
+                list.spawn(column).with_children(|column| {
+                    for (title, actions) in sections.iter().map(|section| UI_SECTIONS[*section]) {
+                        spawn_section_header(column, title);
+                        for action in actions {
+                            spawn_binding_row(column, *action, cfg);
+                        }
+                        for (what, how) in notes_of(title) {
+                            spawn_note(column, what, how);
+                        }
+                    }
+                });
+            }
+        });
+        let node = Node { position_type: PositionType::Absolute, right: Val::Px(-14.0), width: Val::Px(3.0), display: Display::None, ..default() };
+        area.spawn((KeybindScrollThumb, Skin::Hairline, node, BackgroundColor(Color::NONE), Pickable::IGNORE));
+    });
+}
+
+/// What undoes everything, what the last key did, and the two ways out.
+fn spawn_foot(window: &mut ChildSpawnerCommands<'_>, cfg: &KeybindConfig) {
+    window.spawn(Node { height: Val::Px(44.0), ..line(12.0) }).with_children(|foot| {
+        let quiet = |action| (KeybindFooterBtn(action), ThemedButton::Tool);
+        button(foot, quiet(KeybindFooterAction::ResetDefaults), "RESET DEFAULTS", (), Val::Px(146.0), 36.0, 17.0, ROW_BG, STEEL_EDGE);
+        let room = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() };
+        foot.spawn(room).with_children(|room| text(room, &cfg.status_msg, 14.0, MUTED, None, KeybindStatusText));
+        button(foot, quiet(KeybindFooterAction::Cancel), "CANCEL", (), Val::Px(100.0), 36.0, 17.0, ROW_BG, STEEL_EDGE);
+        let save = (KeybindFooterBtn(KeybindFooterAction::SaveAndClose), ThemedButton::Cta);
+        button(foot, save, "SAVE & CLOSE", (), Val::Px(200.0), 44.0, 22.0, GO, GO_EDGE);
+    });
+}
+
+fn spawn_section_header(column: &mut ChildSpawnerCommands<'_>, title: &str) {
+    let node = Node {
+        height: Val::Px(SECTION_HEIGHT),
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::FlexEnd,
+        padding: UiRect::bottom(Val::Px(4.0)),
+        row_gap: Val::Px(3.0),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    column.spawn(node).with_children(|heading| {
+        text(heading, title, 15.0, BRASS, None, Face::Display);
+        hairline(heading);
+    });
+}
+
+/// A line of [`SECTION_NOTES`]: quieter than a key that can be changed, and without its cap.
+fn spawn_note(column: &mut ChildSpawnerCommands<'_>, what: &str, how: &str) {
+    column.spawn(Node { height: Val::Px(NOTE_HEIGHT), justify_content: JustifyContent::SpaceBetween, ..line(8.0) }).with_children(|row| {
+        for (words, face) in [(what, Face::Body), (how, Face::Strong)] {
+            text(row, words, 13.0, MUTED, None, (KeybindNote, face));
+        }
+    });
+}
+
+const PRESS_A_KEY: &str = "Press a key...";
+
+/// What the key of `action` is written in: brass where it is not the one of the preset, red where
+/// that leaves the action without one.
+fn key_ink(cfg: &KeybindConfig, preset: &BTreeMap<KeyAction, KeyChord>, action: KeyAction) -> Color {
+    let bound = cfg.bindings.get(&action).is_some_and(KeyChord::is_bound);
+    match (cfg.listening_for == Some(action), cfg.bindings.get(&action) == preset.get(&action)) {
+        (true, _) => PAPER,
+        (false, false) => if bound { GOLD } else { BAD },
+        (false, true) => if bound { PAPER } else { MUTED },
     }
 }
 
-fn spawn_preset_button(parent: &mut ChildSpawnerCommands<'_>, preset: HotkeyPreset, active: bool) {
-    let (bg, edge, ink) = preset_colors(active);
-    parent
-        .spawn((
-            Button,
-            KeybindPresetBtn(preset),
-            Node {
-                height: Val::Px(30.0),
-                min_width: Val::Px(132.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                padding: UiRect::horizontal(Val::Px(12.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            BackgroundColor(bg),
-            BorderColor::all(edge),
-            FocusPolicy::Block,
-        ))
-        .with_children(|button| {
-            button.spawn((
-                Text::new(preset.title()),
-                TextFont {
-                    font_size: FontSize::Px(13.0),
-                    ..default()
-                },
-                TextColor(ink),
-                FocusPolicy::Pass,
-                Pickable::IGNORE,
-            ));
-        });
+fn key_text(cfg: &KeybindConfig, action: KeyAction) -> String {
+    if cfg.listening_for == Some(action) { PRESS_A_KEY.into() } else { cfg.row_label(action) }
 }
 
-fn spawn_binding_row(parent: &mut ChildSpawnerCommands<'_>, action: KeyAction, cfg: &KeybindConfig) {
-    let listening = cfg.listening_for == Some(action);
-    let (row_bg, row_edge, label, label_color) = if listening {
-        (AMBER_BG, AMBER, "Press a key... (Esc cancels)".to_string(), AMBER_INK)
-    } else {
-        (ROW_BG, Color::NONE, cfg.row_label(action), PAPER)
-    };
-    parent
-        .spawn((
-            Button,
-            KeybindRowButton(action),
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(KEYBIND_ROW_HEIGHT - 2.0),
-                flex_shrink: 0.0,
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                column_gap: Val::Px(6.0),
-                padding: UiRect::horizontal(Val::Px(8.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(row_bg),
-            BorderColor::all(row_edge),
-            FocusPolicy::Block,
-        ))
-        .with_children(|row| {
-            row.spawn((
-                Node {
-                    flex_grow: 1.0,
-                    ..default()
-                },
-                Text::new(action.title()),
-                TextFont {
-                    font_size: FontSize::Px(13.0),
-                    ..default()
-                },
+fn spawn_binding_row(column: &mut ChildSpawnerCommands<'_>, action: KeyAction, cfg: &KeybindConfig) {
+    let node = Node { height: Val::Px(KEYBIND_ROW_HEIGHT), ..line(5.0) };
+    let look = (ThemedButton::Link, BackgroundColor(ROW_BG), BorderColor::all(Color::NONE), FocusPolicy::Block);
+    column.spawn((Button, KeybindRowButton(action), node, look)).with_children(|row| {
+        row.spawn((
+            Text::new(action.title()),
+            TextFont { font_size: FontSize::Px(15.0), ..default() },
+            TextLayout::linebreak(bevy::text::LineBreak::NoWrap),
+            TextColor(PAPER),
+            Face::Body,
+            FocusPolicy::Pass,
+            Pickable::IGNORE,
+        ));
+        row.spawn((Node { flex_grow: 1.0, ..default() }, FocusPolicy::Pass, Pickable::IGNORE));
+        let cap = Node {
+            min_width: Val::Px(104.0),
+            height: Val::Px(KEYBIND_ROW_HEIGHT - 5.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(Val::Px(8.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        // Painted as a small field, but the whole line is what the pointer finds.
+        let look = (ThemedButton::Chip, Interaction::None, BackgroundColor(FIELD_BG), BorderColor::all(STEEL_EDGE));
+        row.spawn((KeybindKeyCap(action), cap, look, FocusPolicy::Pass, Pickable::IGNORE)).with_children(|cap| {
+            cap.spawn((
+                KeybindRowLabel(action),
+                Text::new(key_text(cfg, action)),
+                TextFont { font_size: FontSize::Px(14.0), ..default() },
+                TextLayout::linebreak(bevy::text::LineBreak::NoWrap),
                 TextColor(PAPER),
-                FocusPolicy::Pass,
-                Pickable::IGNORE,
-            ));
-            row.spawn((
-                Node {
-                    min_width: Val::Px(120.0),
-                    height: Val::Px(20.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::horizontal(Val::Px(8.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                BackgroundColor(FIELD_BG),
-                BorderColor::all(STEEL_EDGE),
-                FocusPolicy::Pass,
-                Pickable::IGNORE,
-            ))
-            .with_children(|field| {
-                field.spawn((
-                    KeybindRowLabel(action),
-                    Text::new(label),
-                    TextFont {
-                        font_size: FontSize::Px(12.0),
-                        ..default()
-                    },
-                    TextColor(label_color),
-                    FocusPolicy::Pass,
-                    Pickable::IGNORE,
-                ));
-            });
-        });
-}
-
-fn spawn_footer_button(
-    parent: &mut ChildSpawnerCommands<'_>,
-    action: KeybindFooterAction,
-    label: &str,
-    background: Color,
-    border: Color,
-    text: Color,
-) {
-    parent
-        .spawn((
-            Button,
-            KeybindFooterBtn(action),
-            Node {
-                height: Val::Px(30.0),
-                min_width: Val::Px(132.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                padding: UiRect::horizontal(Val::Px(12.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            BackgroundColor(background),
-            BorderColor::all(border),
-            FocusPolicy::Block,
-        ))
-        .with_children(|button| {
-            button.spawn((
-                Text::new(label),
-                TextFont {
-                    font_size: FontSize::Px(13.0),
-                    ..default()
-                },
-                TextColor(text),
+                Face::Strong,
                 FocusPolicy::Pass,
                 Pickable::IGNORE,
             ));
         });
+    });
 }
 
 /// Apply one captured key to `cfg`: Escape cancels, anything else binds `action`
@@ -1817,6 +1867,7 @@ pub fn apply_captured_key(
         },
     );
     cfg.listening_for = None;
+    cfg.displaced = moved.iter().map(|(other, _)| *other).collect();
     let shown = cfg.label(action);
     cfg.status_msg = format!("Bound {action} -> {shown}");
     if !moved.is_empty() {
@@ -1824,6 +1875,19 @@ pub fn apply_captured_key(
         cfg.status_msg.push_str(&format!(" ({})", moved.join(", ")));
     }
     true
+}
+
+/// For the capture of the window: a few keys that are not the preset's, one action left without
+/// a key, and one that waits for its new one.
+pub(crate) fn stage_hotkeys_demo(cfg: &mut KeybindConfig) {
+    cfg.set_preset(HotkeyPreset::GridDefault);
+    cfg.rebind(KeyAction::PauseGame, bare("KeyJ"));
+    cfg.rebind(KeyAction::TeamChat, KeyChord::unbound());
+    let taken = cfg.bindings[&KeyAction::SelectTier2].clone();
+    cfg.displaced = cfg.rebind(KeyAction::SelectTier1, taken).into_iter().map(|(other, _)| other).collect();
+    cfg.listening_for = Some(KeyAction::NextIdleVehicle);
+    cfg.status_msg = capture_prompt(KeyAction::NextIdleVehicle);
+    cfg.modal_open = true;
 }
 
 /// Queries the hotkey modal writes each frame, bundled to stay under Bevy's
@@ -1853,35 +1917,20 @@ pub struct KeybindModalUi<'w, 's> {
     row_style_q: Query<
         'w,
         's,
-        (
-            &'static KeybindRowButton,
-            &'static Interaction,
-            &'static mut BackgroundColor,
-            &'static mut BorderColor,
-        ),
-        (Without<KeybindPresetBtn>, Without<UnsavedIn>),
+        (&'static KeybindRowButton, &'static Interaction, &'static mut BackgroundColor),
+        (Without<KeybindPresetBtn>, Without<UnsavedIn>, Without<KeybindKeyCap>),
+    >,
+    cap_style_q: Query<
+        'w,
+        's,
+        (&'static KeybindKeyCap, &'static ChildOf, &'static mut BackgroundColor, &'static mut BorderColor),
+        (Without<KeybindPresetBtn>, Without<UnsavedIn>, Without<KeybindRowButton>),
     >,
     preset_style_q: Query<
         'w,
         's,
-        (
-            &'static KeybindPresetBtn,
-            &'static mut BackgroundColor,
-            &'static mut BorderColor,
-            Option<&'static Children>,
-        ),
-        (Without<KeybindRowButton>, Without<UnsavedIn>),
-    >,
-    preset_text_q: Query<
-        'w,
-        's,
-        &'static mut TextColor,
-        (
-            Without<KeybindRowLabel>,
-            Without<KeybindStatusText>,
-            With<Text>,
-            Without<KeybindRowButton>,
-        ),
+        (&'static KeybindPresetBtn, &'static mut BackgroundColor, &'static mut BorderColor),
+        (Without<KeybindRowButton>, Without<UnsavedIn>, Without<KeybindKeyCap>),
     >,
     status_q: Query<
         'w,
@@ -1892,17 +1941,13 @@ pub struct KeybindModalUi<'w, 's> {
             Without<KeybindRowLabel>,
         ),
     >,
-    scroll_q: Query<
+    scroll_q: Query<'w, 's, (&'static mut ScrollPosition, &'static ComputedNode), With<KeybindListScroll>>,
+    thumb_q: Query<
         'w,
         's,
-        (
-            &'static mut ScrollPosition,
-            &'static ComputedNode,
-            Option<&'static Children>,
-        ),
-        With<KeybindListScroll>,
+        &'static mut Node,
+        (With<KeybindScrollThumb>, Without<KeybindModalRoot>, Without<UnsavedPromptRoot>),
     >,
-    node_size_q: Query<'w, 's, &'static ComputedNode, Without<KeybindListScroll>>,
     wheel: MessageReader<'w, 's, bevy::input::mouse::MouseWheel>,
     prompt: UnsavedPrompt<'w, 's>,
     lobby: Option<Res<'w, crate::lobby::LobbyState>>,
@@ -1960,6 +2005,7 @@ pub fn handle_keybind_modal(
         for (button, interaction) in &ui.row_click_q {
             if *interaction == Interaction::Pressed {
                 cfg.listening_for = Some(button.0);
+                cfg.displaced.clear();
                 cfg.status_msg = capture_prompt(button.0);
             }
         }
@@ -1995,7 +2041,7 @@ pub fn handle_keybind_modal(
             );
         }
 
-        // Mouse wheel scrolls the list. Content height is the sum of the rows.
+        // Mouse wheel scrolls the list.
         let mut lines = 0.0;
         for ev in ui.wheel.read() {
             lines += match ev.unit {
@@ -2003,20 +2049,20 @@ pub fn handle_keybind_modal(
                 bevy::input::mouse::MouseScrollUnit::Pixel => ev.y / KEYBIND_WHEEL_LINE_PX,
             };
         }
-        if lines != 0.0 {
-            for (mut scroll, node, children) in &mut ui.scroll_q {
-                let scale = node.inverse_scale_factor();
-                let viewport = node.size().y * scale;
-                let content: f32 = children
-                    .map(|kids| {
-                        kids.iter()
-                            .filter_map(|kid| ui.node_size_q.get(kid).ok())
-                            .map(|kid| kid.size().y * scale + 2.0)
-                            .sum()
-                    })
-                    .unwrap_or(0.0)
-                    + 12.0;
+        for (mut scroll, node) in &mut ui.scroll_q {
+            let scale = node.inverse_scale_factor();
+            let (viewport, content) = (node.size().y * scale, node.content_size().y * scale);
+            if lines != 0.0 {
                 scroll.y = keybind_list_scroll(scroll.y, lines, content, viewport);
+            }
+            for mut thumb in &mut ui.thumb_q {
+                let more = viewport > 0.0 && content > viewport + 1.0;
+                crate::lobby::set_display(&mut thumb, more);
+                let part = |px: f32| Val::Percent(px / content.max(1.0) * 100.0);
+                let (top, height) = (part(scroll.y), part(viewport));
+                if more && (thumb.top, thumb.height) != (top, height) {
+                    (thumb.top, thumb.height) = (top, height);
+                }
             }
         }
     } else {
@@ -2040,52 +2086,39 @@ pub fn handle_keybind_modal(
         };
     }
 
+    if !cfg.modal_open {
+        return;
+    }
+    ctrl.ui_pointer_busy = true;
+    let preset = preset_bindings(cfg.preset);
     for (label, mut text, mut color) in &mut ui.bind_text_q {
-        let listening = cfg.listening_for == Some(label.0);
-        let value = if listening {
-            "Press a key... (Esc cancels)".to_string()
-        } else {
-            cfg.row_label(label.0)
-        };
+        let value = key_text(&cfg, label.0);
         if text.0 != value {
             text.0 = value;
         }
-        *color = TextColor(if listening { AMBER_INK } else { PAPER });
+        set_color(&mut color, key_ink(&cfg, &preset, label.0));
     }
-    for (button, interaction, mut background, mut border) in &mut ui.row_style_q {
-        if cfg.listening_for == Some(button.0) {
-            *background = BackgroundColor(AMBER_BG);
-            *border = BorderColor::all(AMBER);
-        } else if *interaction == Interaction::Hovered {
-            *background = BackgroundColor(FIELD_BG);
-            *border = BorderColor::all(BRASS_DIM);
-        } else {
-            *background = BackgroundColor(ROW_BG);
-            *border = BorderColor::all(Color::NONE);
-        }
+    for (button, _, mut background) in &mut ui.row_style_q {
+        background.0 = if cfg.listening_for == Some(button.0) { ROW_ON } else { ROW_BG };
     }
-    let exact = cfg.matches_preset();
-    for (button, mut background, mut border, children) in &mut ui.preset_style_q {
-        let active = cfg.preset == button.0;
-        let (bg, edge, ink) = preset_colors(active);
-        *background = BackgroundColor(if active && !exact { BRASS_DIM } else { bg });
+    for (KeybindKeyCap(action), row, mut background, mut border) in &mut ui.cap_style_q {
+        let over = ui.row_style_q.get(row.parent()).is_ok_and(|(_, pointer, _)| *pointer != Interaction::None);
+        let marked = over || cfg.displaced.contains(action);
+        background.0 = if cfg.listening_for == Some(*action) { BRASS_DIM } else { FIELD_BG };
+        *border = BorderColor::all(if marked { BRASS } else { STEEL_EDGE });
+    }
+    for (button, mut background, mut border) in &mut ui.preset_style_q {
+        let (bg, edge) = if cfg.preset == button.0 { (ROW_ON, BRASS) } else { (ROW_BG, STEEL_EDGE) };
+        background.0 = bg;
         *border = BorderColor::all(edge);
-        for kid in children.into_iter().flat_map(|kids| kids.iter()) {
-            if let Ok(mut color) = ui.preset_text_q.get_mut(kid) {
-                *color = TextColor(ink);
-            }
-        }
     }
-    let status_failed = cfg.status_msg.contains("failed") || cfg.status_msg.contains("Could not");
+    let failed = cfg.status_msg.contains("failed") || cfg.status_msg.contains("Could not");
     for (mut text, mut color) in &mut ui.status_q {
         if text.0 != cfg.status_msg {
             text.0 = cfg.status_msg.clone();
         }
-        *color = TextColor(if status_failed { WARN } else { MUTED });
-    }
-
-    if cfg.modal_open {
-        ctrl.ui_pointer_busy = true;
+        let ink = if failed { BAD } else if cfg.displaced.is_empty() { MUTED } else { GOLD };
+        set_color(&mut color, ink);
     }
 }
 
@@ -2232,6 +2265,17 @@ mod tests {
             (KeyAction::GridSlot10, "KeyX", false, false, false),
             (KeyAction::GridSlot11, "KeyC", false, false, false),
             (KeyAction::GridSlot12, "KeyV", false, false, false),
+            (KeyAction::Repair, "None", false, false, false),
+            (KeyAction::HoldFire, "None", false, false, false),
+            (KeyAction::Salvage, "None", false, false, false),
+            (KeyAction::CycleStance, "KeyK", false, false, false),
+            (KeyAction::CancelProduction, "Delete", false, false, false),
+            (KeyAction::JumpToEvent, "Space", false, false, false),
+            (KeyAction::CommanderAbility1, "F1", false, true, false),
+            (KeyAction::CommanderAbility2, "F2", false, true, false),
+            (KeyAction::CommanderAbility3, "F3", false, true, false),
+            (KeyAction::CommanderAbility4, "F4", false, true, false),
+            (KeyAction::CommanderAbility5, "F5", false, true, false),
         ];
         assert_eq!(expected.len(), KeyAction::ALL.len());
         for (action, key, ctrl, shift, alt) in expected {
@@ -2729,7 +2773,7 @@ mod tests {
                     let (ca, cb) = (chord(&bindings, *a), chord(&bindings, *b));
                     if ca.is_bound() && ca.same_chord(cb) {
                         let camera = [a, b].iter().any(|x| x.is_camera_rotate());
-                        let tile = [a, b].iter().any(|x| x.is_grid_slot());
+                        let tile = [a, b].iter().any(|x| x.is_grid_slot() || x.on_its_tile());
                         // The open card gives that key to one tile (`card_key_tests`).
                         let own = [a, b].iter().any(|x| x.keeps_own_key());
                         assert!((camera || own) && tile, "{preset:?}: {} is both {a} and {b}", ca.label());
@@ -2777,8 +2821,21 @@ mod tests {
             (KeyAction::PrimaryBuildMenu, "buildadv"),
             (KeyAction::SecondaryBuildMenu, "build"),
             (KeyAction::UnloadTransport, "unload"),
+            (KeyAction::Repair, "repair"),
         ] {
             assert_eq!(chord(&classic, order).label(), key("hud_dynamic_classic", name), "{order}");
+        }
+        for (action, name) in [
+            (KeyAction::CycleSubSelection, "subselect_next"),
+            (KeyAction::JumpToEvent, "focus_event_cue"),
+        ] {
+            assert_eq!(chord(&classic, action).label(), key("hud_static", name), "{action}");
+        }
+        assert_eq!(key("hud_static", "subselect_previous"), "Control+Tab");
+        for number in 0..10u8 {
+            let label = chord(&classic, KeyAction::control_group(number).unwrap()).label();
+            assert_eq!(key("hud_static", &format!("hkgroup_select{number}")), label);
+            assert_eq!(key("hud_static", &format!("hkgroup_set{number}")), format!("Control+{label}"));
         }
         for (slot, letter) in GRID_RETAIL_LETTERS.iter().enumerate() {
             assert_eq!(*letter, key("hud_dynamic_modern", &format!("command_card_{slot:02}")), "position {slot}");
@@ -2987,6 +3044,105 @@ mod tests {
         assert_eq!(KEYBINDS_PATH_ENV, "POZ2_KEYBINDS_PATH");
     }
 
+    /// Issue #172: in every layout each order and view can be given by hand: with a key of its
+    /// own, or with the key of the tile it stands on.
+    #[test]
+    fn every_control_has_a_key_in_every_preset() {
+        for preset in HotkeyPreset::ALL {
+            let cfg = KeybindConfig { bindings: preset_bindings(preset), preset, ..Default::default() };
+            for action in KeyAction::ALL {
+                let grid = COMMAND_GRID.contains(&action);
+                let keyed = cfg.live_chord(action).is_some();
+                let on_tile = UNIT_ORDERS.contains(&action) && cfg.row_label(action) != "Unbound";
+                assert!(keyed || on_tile || (grid && preset == HotkeyPreset::Classic), "{preset:?}: {action}");
+            }
+        }
+    }
+
+    /// The orders that only some squads have: a letter in Classic, their tile elsewhere, and in
+    /// every layout the key the player gives them, also after a restart.
+    #[test]
+    fn repair_hold_fire_and_salvage_have_a_letter_in_classic() {
+        let classic = preset_bindings(HotkeyPreset::Classic);
+        for (order, letter) in [(KeyAction::Repair, "E"), (KeyAction::HoldFire, "H"), (KeyAction::Salvage, "O")] {
+            assert_eq!(chord(&classic, order).label(), letter);
+            for preset in [HotkeyPreset::GridDefault, HotkeyPreset::WasdCamera] {
+                let mut cfg = KeybindConfig { bindings: preset_bindings(preset), preset, ..Default::default() };
+                assert_eq!(cfg.row_label(order), "On its tile", "{preset:?}");
+                assert_eq!(cfg.rebind(order, bare_chord("KeyI")), Vec::new());
+                assert_eq!(cfg.row_label(order), "I");
+                let saved = serde_json::to_string(&KeybindFile { preset, bindings: cfg.bindings.clone() }).unwrap();
+                assert_eq!(bindings_from_json(&saved).unwrap(), cfg.bindings, "{preset:?}");
+            }
+        }
+        // A tap repairs, holding the key turns the camera: only the tile knows of the tap.
+        assert!(!actions_conflict(KeyAction::Repair, KeyAction::CameraRotateRight));
+        assert!(actions_conflict(KeyAction::Repair, KeyAction::Stop));
+    }
+
+    /// Shift, Alt and Ctrl with a group's key, and Shift or Ctrl with Tab; none of them is anything
+    /// else as well, and a chord the player used for something is that alone.
+    #[test]
+    fn held_keys_change_what_a_group_key_does() {
+        for preset in HotkeyPreset::ALL {
+            let mut cfg = KeybindConfig { bindings: preset_bindings(preset), preset, ..Default::default() };
+            for (number, code) in [(1, KeyCode::Digit1), (9, KeyCode::Digit9), (0, KeyCode::Digit0)] {
+                let shift = keys_down(&[KeyCode::ShiftLeft, code]);
+                let alt = keys_down(&[KeyCode::AltRight, code]);
+                let both = keys_down(&[KeyCode::AltLeft, KeyCode::ShiftLeft, code]);
+                assert_eq!((cfg.control_group_added_to(&shift), cfg.control_group_moved_to(&shift)), (Some(number), None));
+                assert_eq!((cfg.control_group_added_to(&alt), cfg.control_group_moved_to(&alt)), (None, Some(number)));
+                assert_eq!((cfg.control_group_added_to(&both), cfg.control_group_moved_to(&both)), (None, None));
+                for keys in [&shift, &alt] {
+                    assert_eq!(cfg.control_group_just_pressed(keys), None, "{preset:?}");
+                    assert!(!KeyAction::ALL.into_iter().any(|a| cfg.just_pressed(a, keys)), "{preset:?}");
+                }
+            }
+            assert!(cfg.cycles_focus_back(&keys_down(&[KeyCode::ShiftLeft, KeyCode::Tab])));
+            assert!(cfg.cycles_focus_back(&keys_down(&[KeyCode::ControlLeft, KeyCode::Tab])), "retail's");
+            assert!(!cfg.cycles_focus_back(&keys_down(&[KeyCode::Tab])));
+            cfg.rebind(KeyAction::PauseGame, KeyChord { alt: true, ..bare_chord("Digit1") });
+            assert_eq!(cfg.control_group_moved_to(&keys_down(&[KeyCode::AltLeft, KeyCode::Digit1])), None);
+        }
+    }
+
+    /// `P` and `N` are read as raw keys: not once the player has given them away.
+    #[test]
+    fn a_raw_key_gives_way_to_the_players_choice() {
+        let mut cfg = KeybindConfig::default();
+        assert!(!cfg.key_is_taken(KeyCode::KeyP) && cfg.key_is_taken(KeyCode::KeyK));
+        cfg.rebind(KeyAction::Repair, bare_chord("KeyP"));
+        assert!(cfg.key_is_taken(KeyCode::KeyP));
+        cfg.rebind(KeyAction::Repair, KeyChord { ctrl: true, ..bare_chord("KeyP") });
+        assert!(!cfg.key_is_taken(KeyCode::KeyP), "Ctrl+P is another chord");
+    }
+
+    /// The buttons that cancel and scuttle name the key that does it, whatever it is.
+    #[test]
+    fn a_button_names_the_live_key() {
+        let named = |cfg: Option<&KeybindConfig>| KeybindConfig::with_key("Scuttle", KeyAction::CancelProduction, cfg);
+        let mut cfg = KeybindConfig::default();
+        assert_eq!((named(None), named(Some(&cfg))), ("Scuttle [Del]".into(), "Scuttle [Del]".into()));
+        cfg.rebind(KeyAction::CancelProduction, KeyChord { ctrl: true, ..bare_chord("KeyX") });
+        assert_eq!(named(Some(&cfg)), "Scuttle [Ctrl+X]");
+        cfg.rebind(KeyAction::CancelProduction, KeyChord::unbound());
+        assert_eq!(named(Some(&cfg)), "Scuttle");
+    }
+
+    /// The lines without a key to change stand under a section there is, in the window's words.
+    #[test]
+    fn the_notes_belong_to_their_sections() {
+        for (section, notes) in SECTION_NOTES {
+            assert!(UI_SECTIONS.iter().any(|(title, _)| title == section), "{section}");
+            assert!(!notes.is_empty());
+        }
+        let groups: Vec<&str> = notes_of("CONTROL GROUPS").iter().map(|(_, how)| *how).collect();
+        assert_eq!(groups, ["Ctrl + number", "Shift + number", "Alt + number", "Number twice"]);
+        let mut shown: Vec<usize> = SECTION_COLUMNS.iter().copied().flatten().copied().collect();
+        shown.sort_unstable();
+        assert_eq!(shown, (0..UI_SECTIONS.len()).collect::<Vec<_>>(), "every section is in one column");
+    }
+
     #[test]
     fn hotkey_list_is_categorised_and_scrolls_within_bounds() {
         let cfg = KeybindConfig::default();
@@ -3001,6 +3157,8 @@ mod tests {
                 "UNIT ORDERS",
                 "COMMAND GRID",
                 "SELECTION & VIEWS",
+                "CONTROL GROUPS",
+                "COMMANDER ABILITIES",
                 "PINGS, CHAT & SYSTEM"
             ]
         );

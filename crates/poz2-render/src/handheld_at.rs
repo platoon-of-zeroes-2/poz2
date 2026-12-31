@@ -491,7 +491,7 @@ fn launch_fx(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn fly_at_rounds(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     mut vfx: ResMut<CombatVfxState>,
@@ -502,7 +502,7 @@ pub(crate) fn fly_at_rounds(
 ) {
     let world = &sim.world;
     let viewer = pov_team(sim.fog_pov);
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (ent, mut r, mut tf, mut vis) in &mut rounds {
         // It goes for the hull as it is drawn. One knocked out meanwhile is hit where it stood.
         if let Some(id) = r.target.filter(|id| world.squads.get(id).is_some_and(|s| s.models > 0)) {

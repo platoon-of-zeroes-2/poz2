@@ -136,7 +136,7 @@ fn a_new_match_begins_without_groups() {
     assert!(ctrl.selected_building.is_none() && !ctrl.show_tactical_map);
     prune(&w, 0, &mut ctrl);
     assert!(ctrl.control_groups.is_empty() && ctrl.structure_groups.is_empty());
-    assert!(recall(&w, 0, &mut ctrl, 1).is_none() && recall(&w, 0, &mut ctrl, 2).is_none());
+    assert!(recall(&w, 0, &mut ctrl, 1, false).is_none() && recall(&w, 0, &mut ctrl, 2, false).is_none());
 }
 
 /// The HUD is built anew in the very frame a card came to it: its badge is dropped with it.
@@ -161,4 +161,242 @@ fn numbers_stand_as_on_the_keyboard() {
     assert_eq!(squad_numbers(&ctrl, 1), [2, 9, 0]);
     assert!(squad_numbers(&ctrl, 7).is_empty());
     assert!(roster_place(&ctrl, 1) < roster_place(&ctrl, 0));
+}
+
+/// Issue #172: Shift adds a building as well, and nothing the group had is lost or in it twice.
+#[test]
+fn shift_adds_structures_beside_the_squads_without_doubles() {
+    let (w, [a, b, _], barracks, pillbox) = army();
+    let mut app = game(&[a, b], w);
+    app.update();
+    for _ in 0..2 {
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Digit1]);
+    }
+    select_building(&mut ctrl(&mut app), barracks);
+    for _ in 0..2 {
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Digit1]);
+    }
+    assert_eq!(ctrl(&mut app).selected_building, Some(barracks), "the selection is what it was");
+    (ctrl(&mut app).selected_building, ctrl(&mut app).selected_defense) = (None, Some(pillbox));
+    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Digit1]);
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&1)), [a, b]);
+    let structures = [GroupedStructure::Building(barracks), GroupedStructure::Defense(pillbox)];
+    assert_eq!(ctrl(&mut app).structure_groups[&1], structures);
+    // With nothing selected there is nothing to add, and nothing goes.
+    ctrl(&mut app).selected_defense = None;
+    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Digit1]);
+    assert_eq!(ctrl(&mut app).structure_groups[&1], structures);
+
+    // One dead of each kind leaves; the living stay.
+    let mut sim = app.world_mut().resource_mut::<SimResource>();
+    sim.world.squads.remove(&a);
+    sim.world.buildings.retain(|one| one.id != barracks);
+    app.update();
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&1)), [b]);
+    assert_eq!(ctrl(&mut app).structure_groups[&1], structures[1..]);
+}
+
+/// The number of a group with squads and structures goes from one part to the next.
+#[test]
+fn a_mixed_group_is_gone_through_press_by_press() {
+    let (w, [a, b, _], barracks, pillbox) = army();
+    let mut app = game(&[a, b], w);
+    app.update();
+    let structures = vec![GroupedStructure::Building(barracks), GroupedStructure::Defense(pillbox)];
+    ctrl(&mut app).control_groups.insert(1, [a, b].into());
+    ctrl(&mut app).structure_groups.insert(1, structures);
+    ctrl(&mut app).selected.clear();
+    // Told apart by their time, these are no double taps.
+    let press = |app: &mut App| {
+        app.world_mut().resource_mut::<KeybindConfig>().forget_taps();
+        tap(app, &[KeyCode::Digit1]);
+        let ctrl = ctrl(app);
+        (sorted(Some(&ctrl.selected)), ctrl.selected_building, ctrl.selected_defense)
+    };
+    for _ in 0..2 {
+        assert_eq!(press(&mut app), (vec![a, b], None, None));
+        assert_eq!(press(&mut app), (vec![], Some(barracks), None));
+        assert_eq!(press(&mut app), (vec![], None, Some(pillbox)));
+    }
+}
+
+/// Alt moves the selection to a group: no other group keeps any of it, and what the group had
+/// before is no part of it.
+#[test]
+fn alt_moves_the_selection_out_of_every_other_group() {
+    let (w, [a, b, c], barracks, _) = army();
+    let mut app = game(&[b], w);
+    app.update();
+    ctrl(&mut app).control_groups.extend([(1, [a, b].into()), (2, [b].into()), (3, [c].into())]);
+    ctrl(&mut app).structure_groups.insert(1, vec![GroupedStructure::Building(barracks)]);
+    tap(&mut app, &[KeyCode::AltLeft, KeyCode::Digit3]);
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&1)), [a]);
+    assert!(!ctrl(&mut app).control_groups.contains_key(&2), "an empty group is none");
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&3)), [b]);
+    assert_eq!(sorted(Some(&ctrl(&mut app).selected.clone())), [b]);
+    // Moving it to where it is changes nothing.
+    tap(&mut app, &[KeyCode::AltLeft, KeyCode::Digit3]);
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&3)), [b]);
+
+    select_building(&mut ctrl(&mut app), barracks);
+    tap(&mut app, &[KeyCode::AltLeft, KeyCode::Digit0]);
+    assert_eq!(ctrl(&mut app).structure_groups.clone(), [(0, vec![GroupedStructure::Building(barracks)])].into());
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&1)), [a], "the squads beside it stay");
+
+    // Retail's Alt: a group is let go of.
+    ctrl(&mut app).selected_building = None;
+    for digit in [KeyCode::Digit0, KeyCode::Digit1] {
+        tap(&mut app, &[KeyCode::AltLeft, digit]);
+    }
+    assert!(ctrl(&mut app).structure_groups.is_empty());
+    assert_eq!(ctrl(&mut app).control_groups.keys().copied().collect::<Vec<_>>(), [3]);
+}
+
+/// The second tap stays on what the first one selected and glides there; one tap leaves the
+/// camera alone.
+#[test]
+fn a_double_tap_glides_to_the_group() {
+    let (mut w, [a, b, _], barracks, _) = army();
+    for (id, x) in [(a, -30.0), (b, -10.0)] {
+        let squad = w.squads.get_mut(&id).unwrap();
+        (squad.x, squad.z) = (x, 12.0);
+    }
+    let mut app = game(&[], w);
+    app.update();
+    ctrl(&mut app).control_groups.insert(4, [a, b].into());
+    ctrl(&mut app).structure_groups.insert(4, vec![GroupedStructure::Building(barracks)]);
+    tap(&mut app, &[KeyCode::Digit4]);
+    assert_eq!(ctrl(&mut app).camera_glide, None);
+    tap(&mut app, &[KeyCode::Digit4]);
+    assert_eq!(sorted(Some(&ctrl(&mut app).selected.clone())), [a, b]);
+    let glide = ctrl(&mut app).camera_glide.expect("a glide to the middle of the squads");
+    assert!((glide.x + 20.0).abs() < 1.0 && (glide.z - 12.0).abs() < 1.0, "{glide:?}");
+}
+
+/// Tab goes round the buildings that train units, in the order of their tabs, and back with Shift.
+#[test]
+fn tab_steps_through_the_production_buildings() {
+    let (mut w, [a, ..], barracks, _) = army();
+    let hq = w.buildings.iter().find(|b| b.owner == 0 && b.kind == BuildingKind::Hq).unwrap().id;
+    let third = stand(&mut w, BuildingKind::SupportDepot);
+    let site = stand(&mut w, BuildingKind::TankDepot);
+    w.buildings.iter_mut().filter(|b| b.id == site).for_each(|b| b.build_progress = 0.4);
+    let foreign = w.buildings.iter().filter(|b| b.owner == 1).count();
+    assert!(foreign > 0, "the enemy has buildings, and they are not in the ring");
+    let mut app = game(&[], w);
+    app.update();
+    let now = |app: &mut App| ctrl(app).selected_building;
+    let tab = |app: &mut App, held: &[KeyCode]| tap(app, &[held, &[KeyCode::Tab]].concat());
+    tab(&mut app, &[]);
+    assert_eq!(now(&mut app), None, "nothing selected, nothing to step from");
+    select_building(&mut ctrl(&mut app), hq);
+    for want in [barracks, third, hq, barracks] {
+        tab(&mut app, &[]);
+        assert_eq!(now(&mut app), Some(want));
+    }
+    for (held, want) in [(KeyCode::ShiftLeft, hq), (KeyCode::ControlLeft, third), (KeyCode::ShiftRight, barracks)] {
+        tab(&mut app, &[held]);
+        assert_eq!(now(&mut app), Some(want), "{held:?}");
+    }
+    // Squads have their own round.
+    ctrl(&mut app).selected.insert(a);
+    tab(&mut app, &[]);
+    assert_eq!(sorted(Some(&ctrl(&mut app).selected.clone())), [a]);
+}
+
+/// Space, or the key the player gives it, takes the camera to what happened last.
+#[test]
+fn the_event_key_jumps_to_the_last_event() {
+    let (mut w, ..) = army();
+    let event = |id, team, x| poz2_sim::SimEvent {
+        id,
+        tick: 1,
+        team,
+        kind: poz2_sim::SimEventKind::PointCaptured,
+        label: String::new(),
+        x,
+        z: 9.0,
+    };
+    w.events = vec![event(1, 0, -40.0), event(2, 0, 25.0), event(3, 1, 70.0)];
+    let mut app = game(&[], w);
+    app.world_mut().spawn((Camera3d::default(), crate::camera::RtsCamera {
+        focus: Vec3::ZERO,
+        distance: 40.0,
+        yaw: 0.0,
+        pitch: 0.9,
+        bounds_half_x: 128.0,
+        bounds_half_z: 128.0,
+        base_elevation: 0.0,
+    }));
+    app.update();
+    let focus = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&crate::camera::RtsCamera>().single(world).unwrap().focus
+    };
+    tap(&mut app, &[KeyCode::Space]);
+    let at = focus(&mut app);
+    assert!((at.x - 25.0).abs() < 0.5 && (at.z - 9.0).abs() < 0.5, "the player's own last event: {at}");
+
+    let i = KeyChord { key: "KeyI".into(), ctrl: false, shift: false, alt: false };
+    app.world_mut().resource_mut::<KeybindConfig>().rebind(KeyAction::JumpToEvent, i);
+    let mut sim = app.world_mut().resource_mut::<SimResource>();
+    sim.world.events.push(event(4, 0, -15.0));
+    tap(&mut app, &[KeyCode::Space]);
+    assert_eq!(focus(&mut app), at);
+    tap(&mut app, &[KeyCode::KeyI]);
+    assert!((focus(&mut app).x + 15.0).abs() < 0.5);
+}
+
+/// Delete takes the unit queued last out of the queue, and does nothing to a building without one.
+#[test]
+fn delete_cancels_what_was_queued_last() {
+    let (mut w, _, _, _) = army();
+    let hq = w.buildings.iter().find(|b| b.owner == 0 && b.kind == BuildingKind::Hq).unwrap().id;
+    let train = poz2_sim::SimCommand::Produce { role: poz2_sim::SquadRole::Pioneer };
+    w.apply_commands(0, &[train.clone(), train]);
+    let queue = |w: &SimWorld| w.buildings.iter().find(|b| b.id == hq).unwrap().production_queue.len();
+    assert_eq!(queue(&w), 2);
+    let mut app = game(&[], w);
+    select_building(&mut ctrl(&mut app), hq);
+    for left in [1, 0, 0] {
+        tap(&mut app, &[KeyCode::Delete]);
+        let world = &app.world().resource::<SimResource>().world;
+        assert_eq!(queue(world), left);
+        assert_eq!(ctrl(&mut app).selected_building, Some(hq), "the building stays, and stays selected");
+    }
+}
+
+/// The stance key gives the selected squads the next stance, as the chip on the card does.
+#[test]
+fn the_stance_key_steps_the_attack_stance() {
+    let (w, [a, b, c], ..) = army();
+    let stance = |app: &App, id| app.world().resource::<SimResource>().world.effective_attack_stance(id);
+    let mut app = game(&[a, b], w);
+    app.update();
+    let first = stance(&app, a);
+    tap(&mut app, &[KeyCode::KeyK]);
+    let next = crate::attack_stance::next_attack_stance(first);
+    assert_ne!(first, next);
+    assert_eq!([a, b, c].map(|id| stance(&app, id)), [next, next, first]);
+}
+
+/// With Distinct Tactical Pings on, `Alt+1` to `Alt+4` choose the kind of ping and leave the
+/// groups alone; the numbers after them still move squads.
+#[test]
+fn alt_and_a_number_that_picks_a_ping_moves_nobody() {
+    let (w, [a, b, _], ..) = army();
+    let mut app = game(&[], w);
+    app.insert_resource(crate::GameOptions { distinct_tactical_pings: true, ..Default::default() });
+    app.update();
+    ctrl(&mut app).control_groups.insert(1, [a].into());
+    tap(&mut app, &[KeyCode::AltLeft, KeyCode::Digit1]);
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&1)), [a], "nothing selected, and still not emptied");
+    ctrl(&mut app).selected = [b].into();
+    tap(&mut app, &[KeyCode::AltLeft, KeyCode::Digit1]);
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&1)), [a]);
+    tap(&mut app, &[KeyCode::AltLeft, KeyCode::Digit5]);
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&5)), [b]);
+    app.world_mut().resource_mut::<crate::GameOptions>().distinct_tactical_pings = false;
+    tap(&mut app, &[KeyCode::AltLeft, KeyCode::Digit1]);
+    assert_eq!(sorted(ctrl(&mut app).control_groups.get(&1)), [b]);
 }

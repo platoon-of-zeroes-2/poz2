@@ -10,6 +10,7 @@
 
 #[macro_use]
 mod startup;
+mod standalone_book;
 
 // App: input, camera, settings, diagnostics
 mod ambient_occlusion;
@@ -68,6 +69,7 @@ mod callout_log;
 mod buff_indicators;
 mod chat_ping;
 mod command_tooltip;
+mod commander_portraits;
 mod crater_visuals;
 mod desync_recovery;
 mod pause_banner;
@@ -150,6 +152,7 @@ mod aircraft_flight;
 mod armor_strike_fx;
 mod audio;
 mod battle_fx;
+mod battlefield_jump;
 mod call_in_smoke;
 mod cannon_blast_fx;
 mod crush_debris;
@@ -218,6 +221,8 @@ mod base_layout_tests;
 #[cfg(test)]
 mod battlefield_damage_tests;
 #[cfg(test)]
+mod replay_determinism_tests;
+#[cfg(test)]
 mod british_emplacement_tests;
 #[cfg(test)]
 mod british_model_tests;
@@ -231,6 +236,8 @@ mod garrison_floor_tests;
 mod garrison_render_tests;
 #[cfg(test)]
 mod house_mesh_audit;
+#[cfg(test)]
+mod hud_readability_tests;
 #[cfg(test)]
 mod infantry_model_audit;
 #[cfg(test)]
@@ -363,6 +370,7 @@ use minimap::{
 };
 use postgame::{PostgameState, handle_postgame_ui, spawn_postgame_ui};
 use tread_marks::TreadKind;
+use battlefield_jump::{BattleTime, Jumped, new_battlefield, world_jumped};
 use props::{MapPropVisual, PreloadedMapProps, spawn_map_props};
 use terrain::{
     Coh2TerrainMaterial, Coh2TerrainPlugin, PreloadedTerrainOverlays, PreloadedTerrainPbr,
@@ -421,6 +429,15 @@ struct Args {
     #[arg(long, default_value_t = false)]
     menu: bool,
 
+    /// Open only the Encyclopedia, without a map, a match or the main menu: every unit's numbers
+    /// as your own game and mods have them. With --capture-ui it photographs itself and exits
+    #[arg(
+        long,
+        default_value_t = false,
+        conflicts_with_all = ["menu", "capture_suite", "capture_showcase", "capture_only", "fps_bench", "session_server"]
+    )]
+    encyclopedia: bool,
+
     /// Run an unattended showcase screenshot suite into this directory and exit
     #[arg(long)]
     capture_suite: Option<PathBuf>,
@@ -429,7 +446,7 @@ struct Args {
     /// layout JSON each) and exit
     #[arg(long, conflicts_with = "capture_suite")]
     capture_ui: Option<PathBuf>,
-    #[arg(long, requires = "capture_ui", help = "With --capture-ui: only the screens with this in their name")]
+    #[arg(long, requires = "capture_ui", help = "With --capture-ui: only the screens with this in their name, or with one of these, set apart by commas")]
     capture_only: Option<String>,
     #[arg(long, conflicts_with = "capture_ui", help = "Play a match and photograph its best moments into this directory")]
     capture_showcase: Option<PathBuf>,
@@ -703,6 +720,7 @@ pub fn sim_pose_alpha(accumulator: f32) -> f32 {
 fn update_sim_pose_alpha(
     time: Res<Time>,
     sim: Res<SimResource>,
+    replay: Option<Res<lobby::ReplayPlaybackState>>,
     mut interp: ResMut<SimPoseInterpolation>,
 ) {
     interp.ordnance_lead = ordnance_models::ordnance_lead_secs(sim.accumulator);
@@ -717,7 +735,8 @@ fn update_sim_pose_alpha(
     interp.alpha = sim_pose_alpha(sim.accumulator);
     interp.steps.read(&sim.world);
     let shown = sim.world.tick as f64 + f64::from(interp.alpha);
-    interp.keep_pace(shown, time.delta_secs(), sim.paused);
+    let paused = sim.paused || replay.is_some_and(|r| r.active && r.paused);
+    interp.keep_pace(shown, time.delta_secs(), paused);
 }
 
 #[derive(Resource)]
@@ -2201,6 +2220,10 @@ fn hull_motion_step(prev: Option<HullMotion>, x: f32, z: f32, yaw: f32, dt: f32)
     let Some(p) = prev else {
         return HullMotion { x, z, yaw, v: 0.0, omega: 0.0 };
     };
+    if dt <= 0.0 {
+        // A paused replay: he keeps his speed for when it goes on.
+        return HullMotion { x, z, yaw, ..p };
+    }
     let (dx, dz) = (x - p.x, z - p.z);
     let (v_raw, w_raw) = if dx * dx + dz * dz > 25.0 {
         (0.0, 0.0)
@@ -2224,7 +2247,7 @@ fn hull_motion_step(prev: Option<HullMotion>, x: f32, z: f32, yaw: f32, dt: f32)
 /// outside of a turn runs faster, and each side runs backwards when the hull reverses.
 #[allow(clippy::type_complexity)]
 fn animate_vehicle_treads_and_wheels(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     interp: Res<SimPoseInterpolation>,
     mut treads: Query<(&mut TreadScrollVisual, &mut MeshMaterial3d<StandardMaterial>)>,
@@ -2235,7 +2258,7 @@ fn animate_vehicle_treads_and_wheels(
     if treads.is_empty() && wheels.is_empty() {
         return;
     }
-    let dt = time.delta_secs().clamp(0.001, 0.1);
+    let dt = time.frame_secs(0.1);
     for (id, sq) in &sim.world.squads {
         // BUG-117: a towed AT gun's wheels roll with the carriage too.
         if !sq.role.is_vehicle() && sq.role != SquadRole::AtGun {
@@ -3019,6 +3042,9 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     let Some(install_dir) = locate_install(&args)? else {
         return Ok(());
     };
+    if args.encyclopedia {
+        return standalone_book::run(&args, &install_dir);
+    }
     // Milestone 67: ask the update server in the background while the game loads.
     let updater = updater::launch_updater(
         args.no_update || args.capture_suite.is_some() || args.fps_bench.is_some(),
@@ -3260,11 +3286,12 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     if !capture_mode && args.fps_bench.is_none() {
         replay_recorder.arm(
             initial_map_path.clone(),
-            world.map_name.clone(),
+            lobby_state.map_title_of(&initial_map_path),
             setup.clone(),
             0,
             replay_player_loadouts(&world),
         );
+        replay_recorder.stats_hash = known_stats_hash(&world.stats);
         replay_recorder.computer_players = world.computer_players.iter().copied().collect();
     }
     slog!(
@@ -3366,7 +3393,11 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins((ground_sheets::GroundSheetsPlugin, sheet_normals::SheetNormalsPlugin, shaders_ready::ShadersReadyPlugin))
     .insert_resource(bevy::render::error_handler::RenderErrorHandler(graphics_error_is_a_crash))
     .add_plugins(ice_surface::IceSheetPlugin)
-    .add_plugins((structure_looks::StructureLooksPlugin, building_wear::BuildingWearPlugin))
+    .add_plugins((
+        structure_looks::StructureLooksPlugin,
+        building_wear::BuildingWearPlugin,
+        battlefield_jump::BattlefieldJumpPlugin,
+    ))
     // M85: structures are built stage by stage, as retail builds them.
     .add_plugins(construction::ConstructionPlugin)
     .add_plugins(footing::FootingPlugin)
@@ -3682,7 +3713,14 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M81: the wider sidebar (and its Match Rules buttons) fits itself to the window.
     app.add_systems(
         Update,
-        ((lobby::sync_rules_card, lobby::sync_lobby_sidebar_width).chain(), lobby::sync_start_warning).after(handle_lobby_ui_and_network),
+        (
+            (lobby::sync_rules_card, lobby::sync_lobby_sidebar_width).chain(),
+            lobby::sync_start_warning,
+            lobby::place_add_cpu,
+            lobby::sync_rule_values,
+            lobby::sync_general_pictures,
+        )
+            .after(handle_lobby_ui_and_network),
     );
     // BUG-294 / BUG-298: the lobby's commander card, team headers and loading screen.
     app.add_systems(
@@ -3728,7 +3766,13 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             lobby::online::handle_online_buttons,
             lobby::online::poll_online,
             lobby::online::sync_online_ui,
-            (lobby::war_room::dress_war_room, lobby::veto_modal::load_veto_thumbs, lobby::veto_modal::dress_veto_modal).chain(),
+            (
+                lobby::war_room::dress_war_room,
+                lobby::war_room::size_left_rail,
+                lobby::veto_modal::load_veto_thumbs,
+                lobby::veto_modal::dress_veto_modal,
+            )
+                .chain(),
             lobby::hints::show_hints,
             lobby::loadout_cards::dress_loadout_cards,
             lobby::online::reveal_online_room,
@@ -3778,6 +3822,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // BUG-223: the commander preview card follows the hovered pre-pick portrait.
     app.add_systems(Update, gui::sync_commander_preview_card.after(update_commander_hud));
     app.add_systems(Update, command_tooltip::place_hover_tooltip.after(update_commander_hud));
+    app.add_systems(Update, gui::tooltip::lay_out_tooltip.after(update_commander_hud));
     // M68 BUG-260: split AT guns traverse only their barrel and lift their trails.
     app.add_systems(Update, sync_at_gun_rig.after(sync_squad_visuals));
     app.add_systems(
@@ -5851,12 +5896,12 @@ fn spawn_at_gun_rig(commands: &mut Commands, gun_node: Entity, squad_id: SquadId
 /// M68 BUG-260: ease each split AT gun's barrel onto its traverse inside the carriage's
 /// cone and its trails up (or down) as the crew starts (or stops) pushing it.
 fn sync_at_gun_rig(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     interp: Res<SimPoseInterpolation>,
     mut joints: Query<(&AtGunRigPivot, &mut Transform)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (joint, mut tf) in &mut joints {
         let Some(sq) = sim.world.squads.get(&joint.squad_id) else {
             continue;
@@ -6521,7 +6566,7 @@ fn spawn_vp_counter(row: &mut ChildSpawnerCommands, color: Color, tag: impl Comp
     ))
     .with_child((
         Text::new("500"),
-        TextFont { font_size: FontSize::Px(20.0), ..default() },
+        TextFont { font_size: FontSize::Px(22.0), ..default() },
         TextColor(color),
         hud_panels::HudTitle,
         tag,
@@ -6613,7 +6658,7 @@ fn spawn_vp_stars<C: Component>(row: &mut ChildSpawnerCommands, icons: &UiIconBa
 fn spawn_match_clock(root: &mut ChildSpawnerCommands, tag: impl Component) {
     root.spawn((
         Text::new("00:00:00"),
-        TextFont { font_size: FontSize::Px(15.0), ..default() },
+        TextFont { font_size: FontSize::Px(16.0), ..default() },
         TextColor(Color::srgb(0.95, 0.95, 0.92)),
         BackgroundColor(VP_BACKING),
         Outline::new(Val::Px(2.0), Val::ZERO, VP_BACKING),
@@ -6703,16 +6748,17 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                 padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.60)),
+            BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.80)),
             hud_layout::HudPart::SidesLabel,
         ))
         .with_child((
             Text::new("YOU vs AI"),
             TextFont {
-                font_size: FontSize::Px(10.0),
+                font_size: FontSize::Px(13.0),
                 ..default()
             },
-            TextColor(Color::srgb(0.75, 0.82, 0.88)),
+            ui_theme::Face::Strong,
+            TextColor(Color::srgb(0.82, 0.88, 0.93)),
             HudTeam0Text,
         ));
 
@@ -6877,7 +6923,12 @@ fn sync_lobby_launch_and_chat(
 
     // The match is read behind its loading screen; the launch goes on when that is done.
     let from_session = m41.peer.as_deref().is_some_and(|b| b.is_attached() && b.awaiting_launch);
-    let Some(read) = read_pending_match(&mut lobby, &vfs_res, m41.loader.as_deref_mut(), from_session) else {
+    let read = read_pending_match(&mut lobby, &vfs_res, m41.loader.as_deref_mut(), from_session);
+    if lobby.loading_visible && lobby.loading_held.is_some() {
+        // The picture of the map on the screen is up with the screen's first frame.
+        lobby::sync_minimap_cache(&mut lobby, Some(&vfs_res), &mut reload.images);
+    }
+    let Some(read) = read else {
         return;
     };
 
@@ -6885,6 +6936,7 @@ fn sync_lobby_launch_and_chat(
     // A replay picked in the Replays sheet rebuilds its recorded match the same way.
     let watching = lobby.pending_replay.take();
     let watching_a_damaged_file = std::mem::take(&mut lobby.pending_replay_damaged);
+    let watching_stats_hash = std::mem::take(&mut lobby.pending_replay_stats);
     let takeover = lobby.pending_takeover.take();
     let req = match watching.as_ref() {
         Some(saved) => {
@@ -6905,6 +6957,7 @@ fn sync_lobby_launch_and_chat(
         REPLAY_PLAYBACK_ACTIVE.store(false, Ordering::Relaxed);
     }
     flush_replay_recording(&mut replay.recorder, &sim.world, false);
+    new_battlefield(&mut commands);
 
     // Mods toggled in the Lobby's Mods & Tuning Packs manager came with archives of their own.
     if let Some((vfs, mod_ids)) = read.remounted {
@@ -7178,8 +7231,9 @@ fn sync_lobby_launch_and_chat(
         })
         .unwrap_or(0)
         .min(world.players.len().saturating_sub(1) as u8);
-    // A replay playstyle brings that player's recorded commander and bulletins.
-    for (pi, ai) in ais.iter().enumerate() {
+    // A replay playstyle brings that player's recorded commander and bulletins. A match that
+    // is only watched brought its own.
+    for (pi, ai) in ais.iter().enumerate().filter(|_| watching.is_none()) {
         let pid = pi as u8;
         if pid == local_pid {
             continue;
@@ -7187,7 +7241,7 @@ fn sync_lobby_launch_and_chat(
         let Some((commanders, bulletins)) = ai.archetype.as_ref().and_then(|a| a.retail_loadout()) else {
             continue;
         };
-        if networked && watching.is_none() {
+        if networked {
             // M72: only this machine knows the playstyle, so on a LAN host it goes out as the
             // CPU seat's lockstep order; a direct change here would desync every guest.
             if let NetMode::Host(host) = &lobby.net {
@@ -7201,14 +7255,19 @@ fn sync_lobby_launch_and_chat(
     // BUG-290: in a networked match every peer equips a seat's loadout from the lockstep
     // stream (`SetRetailLoadout`); one peer's direct change would desync the rest. A session
     // sent its order when `MatchStart` came in (`session_loadout::send_session_loadout`).
-    let retail_bulletins = if networked && watching.is_none() {
+    //
+    // Issue 165: nothing of the viewer's own goes into a recorded match. Bulletins stay on the
+    // squads that start with them, so the recorded ones cannot undo the viewer's afterwards.
+    // An old file without loadouts still has the order that equips them on its tape.
+    let retail_bulletins = if let Some(saved) = &watching {
+        apply_replay_loadouts(&mut world, saved.local_player_id, &saved.player_loadouts);
+        req.local_retail_bulletins
+    } else if networked {
         req.local_retail_bulletins
     } else {
         apply_local_loadout(&mut world, local_pid, &req)
     };
-    if let Some(saved) = watching.as_ref().filter(|s| !s.player_loadouts.is_empty()) {
-        apply_replay_loadouts(&mut world, local_pid, &saved.player_loadouts);
-    } else if retail_bulletins != req.local_retail_bulletins {
+    if retail_bulletins != req.local_retail_bulletins {
         eprintln!(
             "Warning: player {local_pid}'s army cannot equip some retail bulletins; equipped {retail_bulletins:?} of {:?}.",
             req.local_retail_bulletins
@@ -7216,7 +7275,8 @@ fn sync_lobby_launch_and_chat(
     }
     // The belt goes on from where the reading left it.
     let read_so_far = lobby.loading_floor;
-    show_loading_screen(&mut lobby, world.map_name.clone());
+    let map_title = lobby.map_title_of(&req.map_path);
+    show_loading_screen(&mut lobby, map_title.clone());
     lobby.loading_floor = read_so_far;
     lobby.loading_match = Some(lobby::LoadingMatch {
         lobby: req.lobby.clone(),
@@ -7226,11 +7286,12 @@ fn sync_lobby_launch_and_chat(
     if watching.is_none() {
         replay.recorder.arm(
             req.map_path.clone(),
-            world.map_name.clone(),
+            map_title.clone(),
             setup.clone(),
             local_pid,
             replay_player_loadouts(&world),
         );
+        replay.recorder.stats_hash = known_stats_hash(&world.stats);
         replay.recorder.rules = rules.clone();
         replay.recorder.computer_players = computer_players.clone();
         replay.recorder.player_names = seat_names(&controllers);
@@ -7344,15 +7405,17 @@ fn sync_lobby_launch_and_chat(
                 setup: Some(saved.setup.to_setup()),
                 rules: rules.clone(),
                 map_path: saved.map_path.clone(),
-                map_name: saved.map_name.clone(),
-                local_player_id: local_pid,
+                map_name: map_title.clone(),
+                local_player_id: saved.local_player_id,
                 loadouts: saved.player_loadouts.clone(),
                 computer_players: saved.computer_players.clone(),
             },
             None => ReplayResumeSource::default(),
         };
     }
-    if let Some(saved) = watching {
+    if let Some(mut saved) = watching {
+        saved.name = lobby::with_map_title(&saved.name, &saved.map_path, &map_title);
+        saved.map_name = map_title;
         println!(
             "Watching replay {} on {} ({} ticks, {} commands).",
             saved.name,
@@ -7362,6 +7425,16 @@ fn sync_lobby_launch_and_chat(
         );
         replay.playback.start(saved);
         replay.playback.damaged = watching_a_damaged_file;
+        if let Some(banner) = lobby::older_balance_banner(
+            &replay.playback.build,
+            &poz2_version::wire_version(),
+            &watching_stats_hash,
+            &known_stats_hash(&sim.world.stats),
+        ) {
+            eprintln!("Warning: replay {}: {banner}.", replay.playback.replay_name);
+            chat.push_incoming("SYSTEM".into(), banner.to_string(), false);
+            replay.playback.caution = Some(banner);
+        }
         REPLAY_PLAYBACK_ACTIVE.store(true, Ordering::Relaxed);
         sim.fog_pov = fog::replay_fog_pov(&replay.playback);
         if let Some(plan) = takeover {
@@ -8367,7 +8440,7 @@ impl CoverSolve {
 
 fn sync_squad_visuals(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Res<UnitRenderLibrary>,
@@ -8434,7 +8507,7 @@ fn sync_squad_visuals(
     >,
 ) {
     let elapsed = time.elapsed_secs();
-    let dt = time.delta_secs().clamp(0.001, 0.1);
+    let dt = time.frame_secs(0.1);
     let visible_ids = visible_squad_ids(&sim, fog.as_deref(), &interp);
     // Snapshot open-top poses before the squad loop so a passenger can borrow the transport.
     let open_tops: HashMap<SquadId, (f32, f32, f32)> = sim
@@ -8477,7 +8550,7 @@ fn sync_squad_visuals(
             if sq.role.is_vehicle() {
                 // VehiclePhysics-inspired damped chassis spring suspension:
                 // acceleration squat and braking nose-dive (`tank_recoil` rocks it on hits).
-                let accel = ((sq.cur_speed - vis.prev_speed) / dt).clamp(-12.0, 12.0);
+                let accel = ((sq.cur_speed - vis.prev_speed) / dt.max(0.001)).clamp(-12.0, 12.0);
                 vis.prev_speed = sq.cur_speed;
                 if vis.last_cannon_tick != sim_tick && tank_fired_this_tick(sq) {
                     vis.last_cannon_tick = sim_tick;
@@ -8488,9 +8561,14 @@ fn sync_squad_visuals(
                 let accel_target = (accel * 0.014).clamp(-0.075, 0.065);
                 let spring_k = 34.0;
                 let damping = 7.4;
-                let force = (accel_target - vis.pitch_offset) * spring_k - vis.pitch_vel * damping;
-                vis.pitch_vel += force * dt;
-                vis.pitch_offset = (vis.pitch_offset + vis.pitch_vel * dt).clamp(-0.14, 0.14);
+                // In short steps: a replay at 8x must not make the spring overshoot.
+                let steps = (dt / 0.1).ceil();
+                for _ in 0..steps as u32 {
+                    let step = dt / steps;
+                    let force = (accel_target - vis.pitch_offset) * spring_k - vis.pitch_vel * damping;
+                    vis.pitch_vel += force * step;
+                    vis.pitch_offset = (vis.pitch_offset + vis.pitch_vel * step).clamp(-0.14, 0.14);
+                }
 
                 // Sample terrain heights under front/back/left/right tank treads so hulls pitch & roll over hills!
                 let fx = iyaw.sin() * 2.4;
@@ -8571,7 +8649,7 @@ fn sync_squad_visuals(
     // M85: the men walk in the match's own time, so a paused match stops them in their
     // tracks and a fast replay hurries them along.
     let pace = interp.pace.unwrap_or(1.0);
-    let walk_secs = dt * pace;
+    let walk_secs = time.wall_secs(0.1) * pace;
     // Sync crew weapon (HMG / Mortar / AT Gun) directly onto gunner slot 0 in lockstep while moving,
     // and planted slightly ahead of the gunner when deployed!
     let walk = &mut *walk;
@@ -9383,7 +9461,7 @@ fn sync_squad_visuals(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_buildings_and_destruction(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Res<UnitRenderLibrary>,
@@ -11234,7 +11312,7 @@ fn sync_placement_ghost(
 /// & grenades, and abandoned 3D recrewable team weapons (`DroppedWeapon`)!
 fn sync_fire_grenades_and_drops(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Res<UnitRenderLibrary>,
@@ -11285,7 +11363,7 @@ fn sync_fire_grenades_and_drops(
 
     // 1. Molotov & incendiary fire zones (textured scorch + glowing ground ring + flickering flames + smoke)
     let mut seen_fires = HashSet::new();
-    let dt = time.delta_secs().clamp(0.0, 0.06);
+    let dt = time.frame_secs(0.06);
     for (ent, fv, mut emitter) in &mut fire_roots {
         let Some(fz) = sim.world.fire_zones.iter().find(|f| f.id == fv.fire_id) else {
             commands.entity(ent).despawn();
@@ -12788,14 +12866,14 @@ fn ruin_piece_visuals(
 /// before a map reload.
 fn sync_building_rubble(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     fx: Option<Res<RetailSetPieceAssets>>,
     ruins: Query<(Entity, &BuildingRubbleVisual)>,
     mut dust: Query<(Entity, &mut RubbleDustPuff, &mut Transform)>,
 ) {
-    let dt = time.delta_secs().min(0.1);
+    let dt = time.frame_secs(0.1);
     for (ent, mut puff, mut tf) in &mut dust {
         puff.age += dt;
         let t = (puff.age / puff.life.max(0.1)).clamp(0.0, 1.0);
@@ -12812,17 +12890,18 @@ fn sync_building_rubble(
     let (Some(shared), Some(fx)) = (shared, fx) else {
         return;
     };
-    if sim.world.building_rubbles.is_empty() {
+    if sim.world.building_rubbles.is_empty() && ruins.is_empty() {
         return;
     }
     let known = Known::of(&sim);
     let mut shown: HashSet<u32> = HashSet::new();
     for (ent, ruin) in &ruins {
-        // The other side of a replay may not have found it yet.
-        if sim.world.building_rubbles.iter().any(|r| r.id == ruin.rubble_id && !known.rubble(r)) {
-            commands.entity(ent).despawn();
-        } else {
+        // A replay wound back to when the house stood has no ruin of it, and the other side
+        // may not have found it yet.
+        if sim.world.building_rubbles.iter().any(|r| r.id == ruin.rubble_id && known.rubble(r)) {
             shown.insert(ruin.rubble_id);
+        } else {
+            commands.entity(ent).despawn();
         }
     }
     for rubble in sim.world.building_rubbles.iter().filter(|r| known.rubble(r)) {
@@ -13126,7 +13205,7 @@ fn spawn_paradrop_cargo(
 /// draws as a recrewable gun.
 fn sync_paradrop_weapons(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     fx: Option<Res<RetailSetPieceAssets>>,
@@ -13403,7 +13482,7 @@ fn fleeing_crew_shown(world: &SimWorld, fc: &poz2_sim::FleeingCrewman, viewer: O
 /// Lone survivors of wiped team weapons sprint off the map on the retail run cycle.
 fn sync_fleeing_crew(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
@@ -13416,7 +13495,7 @@ fn sync_fleeing_crew(
     mut joints: Query<&mut Transform, With<SkeletonJoint>>,
 ) {
     let viewer = pov_team(sim.fog_pov);
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let mut shown = HashSet::new();
     for (ent, fv, mut tf, mut vis) in &mut roots {
         let Some(fc) = sim.world.fleeing_crew.iter().find(|c| c.id == fv.crew_id) else {
@@ -15473,12 +15552,12 @@ fn draw_tactical_gizmos(
 /// Crushed environment props topple over with splinter debris and sink smoothly into the earth.
 fn animate_crushing_props_and_debris(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     mut props: Query<(Entity, &mut CrushingProp, &mut Transform), Without<DebrisChunk>>,
     mut debris: Query<(Entity, &mut DebrisChunk, &mut Transform), Without<CrushingProp>>,
 ) {
-    let dt = time.delta_secs().min(0.05);
+    let dt = time.frame_secs(0.05);
     for (ent, mut cp, mut tf) in &mut props {
         cp.elapsed += dt;
         let angle = topple_angle(cp.elapsed, cp.fall_secs, cp.fall_angle);
@@ -15524,7 +15603,7 @@ fn animate_crushing_props_and_debris(
 /// blood splatter & explosive gore, and destroyed tanks leave charred smoking wrecks.
 fn sync_corpses_and_gore(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Res<UnitRenderLibrary>,
@@ -15534,7 +15613,7 @@ fn sync_corpses_and_gore(
     mut corpse_q: Query<(Entity, &mut BattlefieldCorpse, &mut Transform)>,
     mut lying: Query<&mut Transform, Without<BattlefieldCorpse>>,
 ) {
-    let dt = time.delta_secs();
+    let dt = time.frame_secs(0.25);
     // M85: bodies lie on the ground as it is drawn, shell holes and slopes included.
     let ground = |x: f32, z: f32| {
         sim.world.dug_surface_at(x, z, crater_offset_at(craters.as_deref(), x, z))
@@ -15891,24 +15970,26 @@ fn sync_sim_wrecks_and_craters(
     fx: Option<Res<battle_fx::ExplosionFxAssets>>,
     mut vfx: ResMut<CombatVfxState>,
     mut shake: Option<ResMut<battle_fx::CameraShake>>,
-    (mut started, mut last_hulls): (Local<bool>, Option<ResMut<wreck_run_out::LastHulls>>),
+    (mut started, mut last_hulls, mut jumped): (Local<bool>, Option<ResMut<wreck_run_out::LastHulls>>, Jumped),
 ) {
     // Wrecks already standing when the map first draws (a load, a replay seek) do not
     // replay their destruction; only tanks killed from here on cook off.
-    let fresh_kills = std::mem::replace(&mut *started, true);
+    let jumped = jumped.take();
+    let fresh_kills = std::mem::replace(&mut *started, true) && !jumped;
     let viewer = pov_team(sim.fog_pov);
     // 1. Wrecks
     let live_wrecks: HashSet<u32> = sim.world.wrecks.iter().map(|w| w.id).collect();
     let mut seen_wrecks = HashSet::new();
     for (ent, wv) in &wreck_q {
-        if live_wrecks.contains(&wv.wreck_id) {
+        // After a jump they are all put down anew, burned out: one may have been going up.
+        if live_wrecks.contains(&wv.wreck_id) && !jumped {
             seen_wrecks.insert(wv.wreck_id);
         } else {
             commands.entity(ent).despawn();
         }
     }
     for (ent, part) in &thrown_q {
-        if !live_wrecks.contains(&part.wreck_id) {
+        if jumped || !live_wrecks.contains(&part.wreck_id) {
             commands.entity(ent).despawn();
         }
     }
@@ -16549,7 +16630,7 @@ pub(crate) fn projectile_seen(world: &SimWorld, viewer: Option<u8>, team: u8, x:
 #[allow(clippy::type_complexity)]
 fn sync_combat_vfx(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     mut vfx_state: ResMut<CombatVfxState>,
@@ -16572,7 +16653,7 @@ fn sync_combat_vfx(
         Query<&mut flame_streams::FlameStream>,
     ),
 ) {
-    let dt = time.delta_secs().clamp(0.001, 0.06);
+    let dt = time.frame_secs(0.06);
     let sim_tick = sim.world.tick;
     let viewer = pov_team(sim.fog_pov);
 
@@ -17528,7 +17609,7 @@ fn charred_material(src: &StandardMaterial) -> StandardMaterial {
 #[allow(clippy::type_complexity)]
 fn sync_hq_husks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
     mut std_mats: ResMut<Assets<StandardMaterial>>,
@@ -17552,7 +17633,7 @@ fn sync_hq_husks(
 ) {
     let known = Known::of(&sim);
     let any_husk = known.buildings().into_iter().any(|b| is_base_husk(&sim.world, b));
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (root, bv, mut tf, state, children, dressed) in &mut roots {
         // M85: most have a ruin of their own.
         if dressed.is_some_and(|d| d.has_ruin) {
@@ -18509,7 +18590,7 @@ fn sync_demo_charges(
     sim: Res<SimResource>,
     (shared, m55fx): (Option<Res<SharedAssets>>, Option<Res<battle_fx::ExplosionFxAssets>>),
     mut vfx: ResMut<CombatVfxState>,
-    time: Res<Time>,
+    time: BattleTime,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut lamp_mat: Local<Option<Handle<StandardMaterial>>>,
     mut ring_mats: Local<Option<[Handle<StandardMaterial>; 2]>>,
@@ -18525,7 +18606,7 @@ fn sync_demo_charges(
 ) {
     let world = &sim.world;
     let viewer_team = pov_team(sim.fog_pov);
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let mut have = HashSet::new();
     let mut glow: HashMap<Entity, f32> = HashMap::new();
     for (ent, mut pack, mut vis) in &mut packs {
@@ -18905,7 +18986,7 @@ fn spawn_bridge_ruins(commands: &mut Commands, shared: &SharedAssets, world: &Si
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync_bridge_visuals(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     m43: Option<Res<M43VfxAssets>>,
@@ -18913,16 +18994,21 @@ fn sync_bridge_visuals(
     mut props: Query<(&MapPropVisual, &mut Transform, &mut Visibility), (Without<BridgeDeckVisual>, Without<CrushingProp>)>,
     mut decks: Query<(Entity, &BridgeDeckVisual, &mut Transform, &mut Visibility), Without<MapPropVisual>>,
     ruins: Query<(Entity, &BridgeRuinVisual)>,
+    mut jumped: Jumped,
 ) {
     let world = &sim.world;
+    let jumped = jumped.take();
     if world.bridges.is_empty() && state.is_empty() {
         return;
     }
-    let dt = time.delta_secs().min(0.1);
+    let dt = time.frame_secs(0.1);
     let mut moving: HashMap<u32, BridgeVisState> = HashMap::new();
     for b in &world.bridges {
         let st = state.entry(b.id).or_insert_with(|| BridgeVisState::new(b.destroyed));
         let before = *st;
+        if jumped {
+            *st = BridgeVisState { base_y: st.base_y, ..BridgeVisState::new(b.destroyed) };
+        }
         match st.step(b.destroyed, dt) {
             Some(true) => spawn_bridge_collapse_burst(&mut commands, &shared, m43.as_deref(), world, b),
             Some(false) => spawn_structure_collapse_burst(
@@ -19829,7 +19915,7 @@ pub(crate) fn garrison_window_seen(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync_garrison_window_shooters(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     mut vfx: ResMut<CombatVfxState>,
@@ -19843,7 +19929,7 @@ fn sync_garrison_window_shooters(
     guns: Query<&garrison_gun::GarrisonGun>,
 ) {
     let world = &sim.world;
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let viewer = pov_team(sim.fog_pov);
     let mut houses: Vec<u32> = world.squads.values().filter_map(|s| s.garrisoned_in).collect();
     houses.sort_unstable();
@@ -20076,11 +20162,11 @@ fn sync_glass_breaks(
 /// and shrink away.
 fn animate_glass_shards(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     mut shards: Query<(Entity, &mut GlassShard, &mut Transform)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (ent, mut sh, mut tf) in &mut shards {
         sh.age += dt;
         if sh.age >= sh.life {
@@ -20116,7 +20202,7 @@ pub(crate) const GRENADE_REST_LIFT_M: f32 = 0.08;
 /// every tenth of a second and a wisp of fuse smoke.
 fn emit_landed_grenade_fuse_sparks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     mut vfx: ResMut<CombatVfxState>,
@@ -20125,7 +20211,7 @@ fn emit_landed_grenade_fuse_sparks(
     let Some(shared) = shared.as_deref() else {
         return;
     };
-    *timer -= time.delta_secs().clamp(0.0, 0.1);
+    *timer -= time.frame_secs(0.1);
     if *timer > 0.0 {
         return;
     }
@@ -20190,7 +20276,7 @@ fn weld_spark_point(soldier: (f32, f32), vehicle: (f32, f32), ground_y: f32) -> 
 /// (`OrderKind::RepairVehicle` in reach, playing the retail `repairvehicles_animation_master`).
 fn emit_repair_weld_sparks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     (craters, drawn): (Option<Res<TerrainCraterDeform>>, Option<Res<DrawnSoldierSpots>>),
@@ -20200,7 +20286,7 @@ fn emit_repair_weld_sparks(
     let Some(shared) = shared.as_deref() else {
         return;
     };
-    *timer -= time.delta_secs().clamp(0.0, 0.1);
+    *timer -= time.frame_secs(0.1);
     if *timer > 0.0 {
         return;
     }
@@ -20268,7 +20354,7 @@ fn sync_kit_barrage_vfx(
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     mut vfx: ResMut<CombatVfxState>,
-    time: Res<Time>,
+    time: BattleTime,
     mut gizmos: Gizmos,
     mut tracks: Local<HashMap<KitImpactKey, KitShellTrack>>,
     mut shells: Query<
@@ -22165,7 +22251,7 @@ pub(crate) fn engine_smoke_kind(hp_ratio: f32, engine_damaged: bool) -> Option<E
 
 fn emit_damaged_vehicle_smoke(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     interp: Res<SimPoseInterpolation>,
@@ -22173,7 +22259,7 @@ fn emit_damaged_vehicle_smoke(
     fires: Option<Res<battle_fx::BuildingFireFxAssets>>,
     mut clocks: Local<DamageSmokeClocks>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.06);
+    let dt = time.frame_secs(0.06);
     if dt <= 0.0 {
         return;
     }
@@ -22704,7 +22790,8 @@ fn sync_point_capture_badges(
                 ))
                 .with_child((
                     Text::new(""),
-                    TextFont { font_size: FontSize::Px(10.0), ..default() },
+                    TextFont { font_size: FontSize::Px(13.0), ..default() },
+                    ui_theme::Face::Strong,
                     TextColor(Color::WHITE),
                     Pickable::IGNORE,
                     PointBadgeText { point_id: pt.id },
@@ -22742,7 +22829,7 @@ fn sync_point_capture_badges(
 
 /// Box of a point badge, its label's height, and how far the label tucks under the dial.
 const POINT_BADGE_W_PX: f32 = 72.0;
-const POINT_LABEL_H_PX: f32 = 14.0;
+const POINT_LABEL_H_PX: f32 = 17.0;
 const POINT_LABEL_TUCK_PX: f32 = 8.0;
 
 /// Retail HMG half-angles from `AttribArchive.sga` weapon `tracking.normal.max_left/right`:
@@ -24415,7 +24502,7 @@ struct AttendantFxAssets {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_building_attendants(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     fog: Option<Res<FogShroudState>>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
@@ -24438,7 +24525,7 @@ fn sync_building_attendants(
         return;
     };
     let world = &sim.world;
-    let dt = time.delta_secs().clamp(0.001, 0.1);
+    let dt = time.frame_secs(0.1);
     let viewer = pov_team(sim.fog_pov);
     let fog = fog.as_deref();
     let by_id: HashMap<u32, &poz2_sim::BuildingAttendant> =
@@ -24735,7 +24822,7 @@ fn sync_building_attendants(
                             AttendantKind::RepairPioneer => "R",
                         }),
                         TextFont {
-                            font_size: FontSize::Px(11.0),
+                            font_size: FontSize::Px(13.0),
                             ..default()
                         },
                         TextColor(Color::srgb(0.55, 1.0, 0.6)),
@@ -24769,7 +24856,7 @@ fn sync_building_attendants(
 /// Drive attendant skeletons with the retail soldier clips: run while walking, kneel to heal
 /// or weld, play one death fall and lie still until the 15 s respawn.
 fn animate_attendant_skeletons(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
     anim_bank: Option<Res<SoldierAnimBank>>,
@@ -24783,7 +24870,7 @@ fn animate_attendant_skeletons(
     if anim_bank.clips.is_empty() {
         return;
     }
-    let dt = time.delta_secs().clamp(0.001, 0.08);
+    let dt = time.frame_secs(0.08);
     for (vis_state, vis) in &visuals {
         if *vis == Visibility::Hidden {
             continue;
@@ -25709,10 +25796,13 @@ fn sync_overhead_health_bars(
                 root.spawn((
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(9.0),
+                        font_size: FontSize::Px(12.0),
                         ..default()
                     },
+                    ui_theme::Face::Strong,
                     TextColor(Color::WHITE),
+                    TextLayout::no_wrap(),
+                    BackgroundColor(VP_BACKING.with_alpha(0.75)),
                     OverheadBadgeText { squad_id: id },
                 ));
                 // Authentic CoH2 Pointed Unit Shield Badge
@@ -25918,9 +26008,10 @@ fn sync_overhead_health_bars(
                                 ubox.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: FontSize::Px(9.0),
+                                        font_size: FontSize::Px(12.0),
                                         ..default()
                                     },
+                                    ui_theme::Face::Strong,
                                     TextLayout::no_wrap(),
                                     TextColor(Color::srgb(0.96, 0.96, 0.96)),
                                     Node {
@@ -26601,7 +26692,7 @@ fn sync_battle_tickers(
             TickerKind::Xp => Color::srgb(1.0, 0.90, 0.25),
             TickerKind::Bounce => Color::srgb(0.86, 0.92, 1.0),
             TickerKind::Penetration => Color::srgb(1.0, 0.68, 0.20),
-            TickerKind::Critical => Color::srgb(1.0, 0.22, 0.18),
+            TickerKind::Critical => Color::srgb(1.0, 0.46, 0.40),
         };
         commands.spawn((
             Node {
@@ -26611,12 +26702,13 @@ fn sync_battle_tickers(
                 padding: UiRect::axes(Val::Px(5.0), Val::Px(2.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.05, 0.08, 0.72)),
+            BackgroundColor(Color::srgba(0.04, 0.05, 0.08, 0.84)),
             Visibility::Hidden,
+            ui_theme::Face::Strong,
             TickerUi { ticker_id: t.id },
             Text::new(battle_ticker::drawn_words(t)),
             TextFont {
-                font_size: FontSize::Px(12.5),
+                font_size: FontSize::Px(15.0),
                 ..default()
             },
             TextColor(col),
@@ -28793,7 +28885,7 @@ fn billboard_rotation(cam_rot: Quat, parent_rot: Quat, roll: f32) -> Quat {
 /// in `PostUpdate` before transform propagation, after every system that moves puffs.
 #[allow(clippy::type_complexity)]
 fn face_billboards_to_camera(
-    time: Res<Time>,
+    time: BattleTime,
     cams: Query<&Transform, (With<RtsCamera>, Without<BillboardParticle>)>,
     mut boards: Query<(&mut Transform, &mut BillboardParticle, Option<&ChildOf>), Without<RtsCamera>>,
     parents: Query<&GlobalTransform>,
@@ -28801,7 +28893,7 @@ fn face_billboards_to_camera(
     let Some(cam) = cams.iter().next() else {
         return;
     };
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (mut tf, mut board, parent) in &mut boards {
         board.roll = (board.roll + board.spin * dt).rem_euclid(TAU);
         let parent_rot = parent
@@ -29057,7 +29149,7 @@ fn smoke_curl_drift(t: f32, phase: f32, turbulence: f32) -> Vec3 {
 /// Rise, drift, tumble, swell and fade every live 3D smoke puff; despawn finished ones.
 fn animate_volumetric_puffs(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     shared: Res<SharedAssets>,
     mut puffs: Query<(
         Entity,
@@ -29066,7 +29158,7 @@ fn animate_volumetric_puffs(
         &mut MeshMaterial3d<StandardMaterial>,
     )>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.06);
+    let dt = time.frame_secs(0.06);
     let t = time.elapsed_secs();
     for (ent, mut puff, mut tf, mut mat) in &mut puffs {
         puff.age += dt;
@@ -29348,7 +29440,7 @@ fn spawn_vent_flames(commands: &mut Commands, shared: &SharedAssets, vfx: &mut C
 /// (`sync_burning_house_lights` lights it from inside).
 fn sync_building_fire_progression(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     house_mesh: Option<Res<props::PropMeshBounds>>,
     shared: Res<SharedAssets>,
@@ -29360,7 +29452,7 @@ fn sync_building_fire_progression(
     if sim.paused {
         return;
     }
-    let dt = time.delta_secs().clamp(0.0, 0.06);
+    let dt = time.frame_secs(0.06);
     let world = &sim.world;
     let wind = atmo.as_deref().map_or(RetailAtmosphere::LANGRES_DEFAULT, |a| a.0).smoke_drift();
     // (house, vents, roof, stage, intensity 0..1, footprint half extents)
@@ -29468,7 +29560,7 @@ pub(crate) fn house_fire_flicker(t: f32, seed: f32) -> f32 {
 /// out when the fire dies or the house falls.
 fn sync_burning_house_lights(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     house_mesh: Option<Res<props::PropMeshBounds>>,
     shared: Option<Res<SharedAssets>>,
@@ -30733,7 +30825,7 @@ fn spawn_smoke_bomb_plume(
 #[allow(clippy::too_many_arguments)]
 fn sync_active_aircraft(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Res<UnitRenderLibrary>,
@@ -30748,7 +30840,7 @@ fn sync_active_aircraft(
     }
     // M85: a network client keeps no accumulator; its smoke plane hopped 6 m a tick.
     let lead = interp.map_or(0.0, |i| i.ordnance_lead).clamp(0.0, SIM_DT);
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.1) };
     let sky = sky.as_deref();
     let roll = |id: u32| (time.elapsed_secs() * 0.8 + id as f32).sin() * 0.06;
     let mut shown: HashSet<u32> = HashSet::new();
@@ -31371,6 +31463,8 @@ struct ReplayRecorder {
     computer_players: Vec<poz2_sim::PlayerId>,
     /// M86: who sits where, for whoever opens the file later.
     player_names: Vec<String>,
+    /// What the stats the match is played with hash to; empty when no game files were read.
+    stats_hash: String,
 }
 
 impl ReplayRecorder {
@@ -31391,6 +31485,7 @@ impl ReplayRecorder {
         self.rules = poz2_sim::MatchRules::default();
         self.computer_players.clear();
         self.player_names.clear();
+        self.stats_hash.clear();
         replay_tape().begin();
     }
 
@@ -31486,8 +31581,8 @@ fn build_autosave_replay(
 
 /// Write the autosave. A background thread keeps the frame smooth; on app exit the
 /// write runs inline so the process does not die mid-file. Errors only log.
-fn write_autosave_replay(replay: lobby::SavedReplay, inline: bool) {
-    let write = move || match lobby::save_autosave_replay(&replay) {
+fn write_autosave_replay(replay: lobby::SavedReplay, stats_hash: String, inline: bool) {
+    let write = move || match lobby::save_autosave_replay(&replay, &stats_hash) {
         Ok(path) => println!(
             "Autosaved replay of {} ({} ticks, {} commands) to {}.",
             replay.map_name,
@@ -31512,20 +31607,22 @@ fn flush_replay_recording(recorder: &mut ReplayRecorder, world: &SimWorld, inlin
     if recorder.setup.is_none() {
         return;
     }
+    let stats_hash = std::mem::take(&mut recorder.stats_hash);
     if let Some(mut replay) = recorder.disarm(world.tick, lobby::unix_now()) {
         replay.winner = world.winner_team;
-        write_autosave_replay(replay, inline);
+        write_autosave_replay(replay, stats_hash, inline);
     }
 }
 
 /// A launch request that rebuilds the recorded match: same map, seed, seat order and
-/// factions. Every seat is an AI slot so no live input reaches the world. The request
-/// carries the lobby's loadout; [`apply_replay_loadouts`] then swaps in the recorded
-/// one (older replays without `player_loadouts` keep the lobby's).
+/// factions. Every seat is an AI slot so no live input reaches the world, and the request
+/// carries nothing of the viewer's own loadout: [`apply_replay_loadouts`] equips the recorded
+/// ones.
 fn replay_launch_request(
     replay: &lobby::SavedReplay,
     lobby: &LobbyState,
 ) -> lobby::LaunchMatchRequest {
+    let army = (replay.setup.players.get(usize::from(replay.local_player_id))).map_or(Faction::Soviet, |(_, army)| *army);
     let slots: Vec<poz2_net::LobbySlot> = replay
         .setup
         .players
@@ -31557,7 +31654,7 @@ fn replay_launch_request(
             host_release: None,
             active_mods: lobby.lobby.active_mods.clone(),
             mod_set_hash: lobby.lobby.mod_set_hash.clone(),
-            stats_hash: lobby.lobby.stats_hash.clone(),
+            stats_hash: String::new(),
             start_picks: Vec::new(),
             map_sides_randomized: false,
             swap_map_sides: false,
@@ -31567,10 +31664,10 @@ fn replay_launch_request(
         local_player_id: replay.local_player_id.saturating_add(1),
         rejoin_history: Vec::new(),
         rejoined: false,
-        local_commanders: lobby.local_commanders,
-        local_retail_commanders: lobby.local_retail_commanders,
-        local_bulletins: lobby.local_bulletins,
-        local_retail_bulletins: lobby.local_retail_bulletins,
+        local_commanders: army.default_commanders(),
+        local_retail_commanders: army.default_retail_commanders(),
+        local_bulletins: [None; 3],
+        local_retail_bulletins: [None; 3],
         // Playback runs no AI, only the taped commands.
         ai_levels: Default::default(),
     }
@@ -31620,8 +31717,12 @@ fn drive_replay_playback(
         replay.paused = true;
     }
     // A seek still in progress owns the world this frame.
-    if replay.paused || sim.paused || replay.seek_request.is_some() {
+    if replay.seek_request.is_some() {
         sim.accumulator = 0.0;
+        return;
+    }
+    // Paused, everybody stays where he is, on his way to the next tick.
+    if replay.paused || sim.paused {
         return;
     }
     // Milestone 41b: `speed_multiplier` includes the half-speed step (0.5x).
@@ -31803,6 +31904,7 @@ fn apply_replay_seek(
         replay.seek_request = Some(target);
     }
     sim.accumulator = 0.0;
+    world_jumped(&mut commands);
     for ent in &stale {
         commands.entity(ent).despawn();
     }
@@ -32306,8 +32408,9 @@ impl SessionPeerBridge {
         let names = lobby
             .seats
             .iter()
-            .filter(|s| s.team.min(1) == team)
-            .map(|s| (s.player_id, s.name.clone()))
+            .zip(player_names::names_apart(&lobby.seats))
+            .filter(|(s, _)| s.team.min(1) == team)
+            .map(|(s, name)| (s.player_id, name))
             .collect();
         Some(lobby::SessionStartPicks {
             me,
@@ -32726,7 +32829,9 @@ impl SessionPeerBridge {
             }
             PeerEvent::Net(NetMsg::DesyncAlert { tick, players, names }) => {
                 fx.in_step_again = false;
-                fx.fell_apart = Some((tick, players, names));
+                let named = |id: &u8| player_names::name_in(self.lobby.as_ref()?, *id);
+                let here = players.iter().map(named).collect::<Option<Vec<_>>>().filter(|here| here.len() == names.len());
+                fx.fell_apart = Some((tick, players, here.unwrap_or(names)));
             }
             PeerEvent::Net(NetMsg::DesyncResolved { .. }) => {
                 fx.fell_apart = None;
@@ -32761,8 +32866,10 @@ impl SessionPeerBridge {
                     seat.status = status;
                     seat.ai_takeover = ai_takeover;
                     // During the match `player_names::announce_pilots` tells this by name.
-                    if !self.world_ready {
-                        fx.notes.push(format!("{}: {status:?}.", seat.name));
+                    if !self.world_ready
+                        && let Some(name) = self.lobby.as_ref().and_then(|l| player_names::name_in(l, player_id))
+                    {
+                        fx.notes.push(format!("{name}: {status:?}."));
                     }
                 }
             }
@@ -32860,16 +32967,17 @@ fn session_launch_request(
     local_seat: Option<poz2_sim::PlayerId>,
     lobby: &LobbyState,
 ) -> Result<lobby::LaunchMatchRequest, String> {
-    let mut seats: Vec<&poz2_net::SessionSeat> = session.seats.iter().collect();
-    seats.sort_by_key(|s| s.player_id);
+    let names = player_names::names_apart(&session.seats);
+    let mut seats: Vec<(&poz2_net::SessionSeat, &String)> = session.seats.iter().zip(&names).collect();
+    seats.sort_by_key(|(s, _)| s.player_id);
     let map_path = lobby::session_view::playable_map(session, &lobby.catalog)?;
     let ai_levels: std::collections::BTreeMap<u8, u8> =
-        seats.iter().filter_map(|s| Some((s.player_id, session_ai_level(session, s)?))).collect();
+        seats.iter().filter_map(|(s, _)| Some((s.player_id, session_ai_level(session, s)?))).collect();
     let slots = seats
         .iter()
-        .map(|s| {
+        .map(|(s, name)| {
             let level = ai_levels.get(&s.player_id).copied();
-            let person = || SlotController::Human { name: s.name.clone(), connected: true };
+            let person = || SlotController::Human { name: (*name).clone(), connected: true };
             poz2_net::LobbySlot {
                 player_id: s.player_id,
                 team: s.team,
@@ -32900,7 +33008,7 @@ fn session_launch_request(
             launch_countdown_ms: None,
             tuning_mods: Default::default(),
         },
-        local_player_id: local_seat.or_else(|| seats.first().map(|s| s.player_id)).unwrap_or(1),
+        local_player_id: local_seat.or_else(|| seats.first().map(|(s, _)| s.player_id)).unwrap_or(1),
         rejoin_history: Vec::new(),
         rejoined: false,
         local_commanders: lobby.local_commanders,
@@ -33075,12 +33183,15 @@ fn drive_session_peer(
     }
 
     let mut events = peer.poll();
-    let me = peer.player_id().and_then(|id| Some(peer.lobby()?.seat(id)?.name.clone()));
     events.retain(|event| match event {
-        poz2_net::PeerEvent::Net(poz2_net::NetMsg::ChatFrom { sender, text, team_only, .. }) => {
-            let own = me.as_deref() == Some(sender.as_str());
-            if !(own && chat.shows_own_line(text, *team_only)) {
-                chat.push_incoming_moderated(sender.clone(), text.clone(), *team_only, moderation);
+        poz2_net::PeerEvent::Net(poz2_net::NetMsg::ChatFrom { sender, text, team_only, sender_team }) => {
+            let echo = chat.shows_own_line(text, *team_only);
+            let who = match peer.lobby() {
+                Some(session) => player_names::chat_sender(session, peer.player_id(), sender, *sender_team, echo),
+                None => Some(player_names::ChatSender { name: sender.clone(), full: sender.clone() }),
+            };
+            if let Some(who) = who {
+                chat.push_incoming_from(who, text, *team_only, moderation);
             }
             false
         }
@@ -33154,6 +33265,7 @@ fn drive_session_peer(
         sim.paused = paused;
     }
     if fx.world_replaced {
+        world_jumped(&mut commands);
         for ent in &stale {
             commands.entity(ent).despawn();
         }
@@ -33485,8 +33597,11 @@ fn resume_live_from_replay_system(
         }
         (replay.playback.commands.clone(), sim.world.tick)
     };
+    // The world playback itself began with; a map mid-match has its craters in it.
+    let start = (replay.snapshots.latest_at_or_before(0).cloned())
+        .unwrap_or_else(|| src.start_world(sim.world.map().clone(), sim.world.stats.clone(), &setup));
     let resumed = resume_live_from_replay(
-        src.start_world(sim.world.map().clone(), sim.world.stats.clone(), &setup),
+        start,
         &tape,
         target,
         Some(&sim.world),
@@ -33562,6 +33677,7 @@ impl GoLive<'_, '_> {
             sim.local_player_id,
             src.loadouts.clone(),
         );
+        replay.recorder.stats_hash = known_stats_hash(&sim.world.stats);
         replay.recorder.rules = src.rules.clone();
         let live = sim.world.computer_players.iter().copied().collect();
         replay.recorder.computer_players = resumed_computer_players(&src.computer_players, live, earlier);
@@ -33577,6 +33693,7 @@ impl GoLive<'_, '_> {
         if sim.world.players.get(usize::from(seat)).is_some_and(|p| p.ai_takeover) {
             apply_and_record(&mut sim.world, seat, &[SimCommand::SetAiTakeover { enabled: false }]);
         }
+        world_jumped(commands);
         for ent in stale.iter() {
             commands.entity(ent).despawn();
         }
@@ -33769,7 +33886,9 @@ mod m20_replay_tests {
 
     #[test]
     fn replay_launch_request_rebuilds_seats_in_recorded_order() {
-        let lobby_state = LobbyState::new(Vec::new(), "data/scenarios/mp/x.sgb", true);
+        let mut lobby_state = LobbyState::new(Vec::new(), "data/scenarios/mp/x.sgb", true);
+        // What the viewer has picked for a match of their own.
+        lobby_state.local_retail_bulletins = [Some(1), Some(2), Some(3)];
         let replay = lobby::SavedReplay {
             version: lobby::REPLAY_FORMAT_VERSION,
             name: "r".into(),
@@ -33811,6 +33930,28 @@ mod m20_replay_tests {
             assert_eq!(slot.controller, SlotController::TacticalAi);
         }
         assert!(req.rejoin_history.is_empty());
+        assert_eq!((req.local_bulletins, req.local_retail_bulletins), ([None; 3], [None; 3]), "nothing of the viewer's");
+    }
+
+    /// A pause holds everybody where he is, between two ticks too, and lets go of him there.
+    #[test]
+    fn a_paused_replay_stops_between_two_ticks() {
+        let mut sim = SimResource { paused: false, ..crate::m21_render_clarity_tests::sim_with(flat_world(5), FogPov::ObserverAll) };
+        let mut state = playback_state(Vec::new(), 400);
+        let (mut snaps, mut interp) = (ReplaySnapshotCache::default(), SimPoseInterpolation::default());
+        let mut play = |sim: &mut SimResource, state: &mut lobby::ReplayPlaybackState, dt: f32| {
+            drive_replay_playback(dt, sim, state, &mut snaps, &mut interp);
+            (sim.world.tick, sim.accumulator)
+        };
+        state.set_speed_multiplier(0.5);
+        let (tick, part) = play(&mut sim, &mut state, 1.5 * SIM_DT);
+        assert!(tick == 0 && (part - 0.75 * SIM_DT).abs() < 1.0e-5, "{tick} {part}");
+        state.paused = true;
+        assert_eq!(play(&mut sim, &mut state, 1.0), (0, part));
+        state.paused = false;
+        state.set_speed_multiplier(8.0);
+        let (tick, _) = play(&mut sim, &mut state, 0.5 * SIM_DT);
+        assert_eq!(tick, 4, "0.75 + 8 x 0.5 ticks");
     }
 
     #[test]
@@ -40463,6 +40604,7 @@ mod m37_vehicle_visual_tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(animate_vehicle_treads_and_wheels);
         schedule.run(&mut world);
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(16));
         // Standing still: nothing copied.
         assert_eq!(world.get::<MeshMaterial3d<StandardMaterial>>(belt).unwrap().0, shared);
         // Drive forward.
@@ -40484,12 +40626,21 @@ mod m37_vehicle_visual_tests {
         assert_eq!(moved.translation.x, 0.0, "scrolls along V only");
         let offset = world.get::<TreadScrollVisual>(belt).unwrap().offset;
         assert!(offset > 0.5, "forward runs the UV back: {offset}");
+        // A paused replay: the belt stops, and runs on afterwards.
+        for (secs, runs) in [(0.0, false), (0.016, true)] {
+            world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(secs));
+            schedule.run(&mut world);
+            let now = world.get::<TreadScrollVisual>(belt).unwrap().offset;
+            assert!(now.is_finite() && (now != offset) == runs, "{secs}: {offset} to {now}");
+        }
     }
 
     #[test]
     fn hull_motion_reads_forward_reverse_and_turn() {
         let start = hull_motion_step(None, 0.0, 0.0, 0.0, 0.1);
         let fwd = hull_motion_step(Some(start), 0.0, 1.0, 0.0, 0.1);
+        let held = hull_motion_step(Some(fwd), 0.0, 1.0, 0.0, 0.0);
+        assert_eq!((held.v, held.omega), (fwd.v, fwd.omega), "a paused replay keeps his speed");
         assert!(fwd.v > 0.0);
         let rev = hull_motion_step(Some(start), 0.0, -1.0, 0.0, 0.1);
         assert!(rev.v < 0.0);
@@ -42169,10 +42320,13 @@ mod m41b_tests {
         assert!(!playback.active, "playback stopped");
         let s = world.resource::<SimResource>();
         assert_eq!((s.world.tick, s.local_player_id, s.paused), (20, 1, false));
+        assert_eq!(pov_team(s.fog_pov), Some(s.world.players[1].team), "their own fog, not the replay's whole map");
         assert!(matches!(s.slot_controllers[1], SlotController::Human { .. }));
         assert_eq!(s.world.computer_players.iter().copied().collect::<Vec<_>>(), vec![0]);
         let chat = world.resource::<ChatState>();
         assert!(chat.messages.iter().any(|m| m.text.contains("Resumed live at 0:02")), "{:?}", chat.messages);
+
+        assert!(world.contains_resource::<battlefield_jump::WorldJump>(), "what the replay left in the air goes");
 
         // A request for an earlier tick seeks there first and hands over once it lands.
         let (mut world, _) = resume_world(20);
@@ -43452,7 +43606,7 @@ struct M43VfxState {
 /// Light the pooled flashes and draw them with up to [`MAX_MUZZLE_LIGHTS`] point lights.
 fn sync_muzzle_flash_lights(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     mut pool: ResMut<MuzzleLightPool>,
     mut lights: Query<(&MuzzleFlashLightSlot, &mut PointLight, &mut Transform, &mut Visibility)>,
 ) {
@@ -43487,7 +43641,7 @@ fn sync_muzzle_flash_lights(
             }
         }
     }
-    pool.tick(time.delta_secs().clamp(0.0, 0.1));
+    pool.tick(time.frame_secs(0.1));
 }
 
 /// Muzzle smoke of a structure's 2 cm gun against a 76 mm one's.
@@ -43647,10 +43801,10 @@ fn emit_m43_shot_fx(
 /// Fly, spin and retire the brass casings.
 fn animate_shell_casings(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     mut casings: Query<(Entity, &mut ShellCasing, &mut Transform)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.06);
+    let dt = time.frame_secs(0.06);
     for (ent, mut c, mut tf) in &mut casings {
         c.age += dt;
         if c.age >= SHELL_CASING_SECS {
@@ -43680,7 +43834,7 @@ struct TrackMarkVisual;
 #[allow(clippy::too_many_arguments)]
 fn stamp_vehicle_tracks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     interp: Res<SimPoseInterpolation>,
     surface: Option<Res<MapSurface>>,
@@ -43690,10 +43844,12 @@ fn stamp_vehicle_tracks(
     mut trail: ResMut<TankTrackTrail>,
     mut marks: Query<&mut MeshMaterial3d<StandardMaterial>, With<TrackMarkVisual>>,
     options: Option<Res<GameOptions>>,
+    mut jumped: Jumped,
 ) {
     let world = &sim.world;
-    if world.tick < trail.last_tick {
-        // New match or map: the old marks went with their map.
+    if jumped.take() || world.tick < trail.last_tick {
+        // New match or map: the old marks went with their map. After a jump nobody drove from
+        // where he was to where he is.
         for s in trail.segments.drain(..) {
             if let Some(e) = s.entity.filter(|e| marks.contains(*e)) {
                 commands.entity(e).despawn();
@@ -43703,7 +43859,7 @@ fn stamp_vehicle_tracks(
         trail.treads.clear();
     }
     trail.last_tick = world.tick;
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let faded = trail.tick(dt);
     let cap = graphics_presets::profile_of(options.as_deref()).tread_marks;
     for s in faded.into_iter().chain(trail.trim(cap)) {
@@ -43784,7 +43940,7 @@ fn stamp_vehicle_tracks(
 #[allow(clippy::too_many_arguments)]
 fn emit_wade_splashes(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     surface: Option<Res<MapSurface>>,
     m43: Res<M43VfxAssets>,
@@ -43795,7 +43951,7 @@ fn emit_wade_splashes(
         return;
     };
     let world = &sim.world;
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let mut budget = WADE_SPLASH_FRAME_BUDGET;
     let mut live = HashSet::new();
     for sq in world.squads.values() {
@@ -43885,7 +44041,7 @@ fn emit_wade_splashes(
 #[allow(clippy::too_many_arguments)]
 fn sync_weather_particles(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     weather: Option<Res<sky_ibl::MapWeather>>,
     m43: Res<M43VfxAssets>,
     mut pool_state: ResMut<WeatherPoolState>,
@@ -43935,7 +44091,7 @@ fn sync_weather_particles(
     if want == 0 {
         return;
     }
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let (fall, wind) = weather_motion(&hints);
     let rain = kind == sky_ibl::WeatherKind::LightRain;
     let streak_rot = if rain {
@@ -44083,7 +44239,7 @@ struct HealBadgeState {
 #[allow(clippy::too_many_arguments)]
 fn sync_heal_badges(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     fog: Option<Res<FogShroudState>>,
@@ -44097,7 +44253,7 @@ fn sync_heal_badges(
         return;
     };
     let world = &sim.world;
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let t = time.elapsed_secs();
     // The `+` goes with the squad's own body: a squad in the fog must not be given away by its medic.
     let drawn = match interp.as_deref() {
@@ -44287,7 +44443,7 @@ fn medic_runner_shown(world: &SimWorld, viewer: Option<u8>, m: &poz2_sim::MedicR
 #[allow(clippy::too_many_arguments)]
 fn sync_walking_medics(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     fog: Option<Res<FogShroudState>>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
@@ -44295,7 +44451,7 @@ fn sync_walking_medics(
     mut bodies: Query<&mut Transform, Without<WalkingMedicVisual>>,
 ) {
     let world = &sim.world;
-    let dt = time.delta_secs().clamp(0.001, 0.1);
+    let dt = time.frame_secs(0.1);
     let viewer = pov_team(sim.fog_pov);
     let draw: HashMap<u32, &poz2_sim::MedicRunner> =
         medic_runners_to_draw(world).into_iter().map(|m| (m.id, m)).collect();

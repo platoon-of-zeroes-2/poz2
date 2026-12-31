@@ -198,7 +198,7 @@ fn automatch_status(session: &SessionLobby) -> String {
 /// What happens next, told to the player who can make it happen.
 pub(super) fn room_status(session: &SessionLobby, me: Option<PlayerId>) -> String {
     let open = session.seats.iter().filter(|s| s.is_free()).count();
-    let host = session.lobby_host.and_then(|id| session.seat(id)).map(|s| sanitize_display_name(&s.name));
+    let host = session.lobby_host.and_then(|id| crate::player_names::name_in(session, id)).map(|name| sanitize_display_name(&name));
     let hosting = me.is_some() && session.lobby_host == me;
     if session.is_automatch {
         return automatch_status(session);
@@ -427,6 +427,40 @@ pub(crate) mod tests {
         app.world().get::<Text>(found).unwrap().0.clone()
     }
 
+    /// Two players of one name on the seats have their tags, and nobody else has one.
+    #[test]
+    fn only_namesakes_have_a_tag_on_the_seats() {
+        let server = automatch(TeamSize::TwoVTwo, &["Anna", "Boris", "Anna"]);
+        let ann = join(&server, "Anna");
+        let mut session = ann.lobby().unwrap().clone();
+        let names = |session: &SessionLobby| {
+            let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+            project(&mut state, session, Some(0));
+            let person = |slot: &LobbySlot| match &slot.controller {
+                SlotController::Human { name, .. } => Some(name.clone()),
+                _ => None,
+            };
+            state.lobby.slots.iter().filter_map(person).collect::<Vec<_>>()
+        };
+        for (i, seat) in session.seats.iter_mut().enumerate().filter(|(_, seat)| seat.ai_difficulty.is_none()) {
+            seat.status = SeatStatus::Connected;
+            let card = seat.card.as_mut().unwrap();
+            let key = format!("{:064x}", i + 1);
+            card.player_id = poz2_net::player_id_from_pubkey(&key);
+            card.discriminator = poz2_net::discriminator_from_pubkey(&key);
+        }
+        let tag = |i: usize| session.seats[i].card.as_ref().unwrap().discriminator.clone().unwrap();
+        let mut want = vec![format!("Anna#{}", tag(0)), "Boris".to_string(), format!("Anna#{}", tag(2))];
+        let mut seen = names(&session);
+        want.sort();
+        seen.sort();
+        assert_eq!(seen, want);
+        session.seats[2].name = "Clara".into();
+        let mut seen = names(&session);
+        seen.sort();
+        assert_eq!(seen, ["Anna", "Boris", "Clara"]);
+    }
+
     /// Countdown, start pins, ready and team chat of an automatch, against a real session.
     #[test]
     fn an_automatch_room_counts_down_and_takes_a_start_and_a_ready() {
@@ -628,7 +662,7 @@ pub(crate) mod tests {
         let drawn = server.lobby().map.unwrap();
         for app in [&mut host, &mut guest] {
             assert_eq!((state(app).selected_map_path.as_str(), state(app).lobby.map_path.as_str()), (drawn.as_str(), drawn.as_str()));
-            assert_eq!(text_of(app, LobbyTextRole::MapTitle), drawn);
+            assert_eq!(text_of(app, LobbyTextRole::MapTitle), ellipsize_chars(&drawn, MAP_FILE_CHARS));
             assert!(find_warning(app) && text_of(app, LobbyTextRole::Blocker).contains("You do not have this server's map"));
             assert!(text_of(app, LobbyTextRole::Status).contains(&drawn));
         }

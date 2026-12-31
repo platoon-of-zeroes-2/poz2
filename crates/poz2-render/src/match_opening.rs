@@ -244,7 +244,8 @@ pub(crate) fn run_opening(
         // Of two that fall in one slow frame only the later is heard.
         if run.waited.is_none() && due > run.heard && run.secs < END_SECS {
             run.heard = due;
-            sfx.write(if run.counts() { GameSfx::OpeningTick } else { GameSfx::BattleCommences });
+            let left = (COUNT_SECS as u8 + 1).saturating_sub(due);
+            sfx.write(if run.counts() { GameSfx::CountdownTick(left) } else { GameSfx::BattleCommences });
         }
     }
     let waits = match run.clock {

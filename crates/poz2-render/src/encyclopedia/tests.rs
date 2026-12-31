@@ -603,10 +603,10 @@ fn slot_weapons_take_the_free_slots() {
         let one = loaded(&catalog, grenadiers, &[Upgrade(lmg), Pickup(bazooka), Pickup(bren)]);
         assert_eq!((one.slots(grenadiers), one.pickups[bren as usize]), ((2, 2), 0));
 
-        // Two of a kind, and a third click lets go of them.
+        // Two of a kind, and no click takes a third.
         let two = loaded(&catalog, grenadiers, &[Pickup(bren), Pickup(bren)]);
         assert_eq!(two.pickups[bren as usize], 2);
-        assert_eq!(loaded(&catalog, grenadiers, &[Pickup(bren); 3]), Loadout::default());
+        assert_eq!(loaded(&catalog, grenadiers, &[Pickup(bren); 3]), two);
 
         // A tank picks up nothing.
         let m5 = unit(&catalog, Faction::Soviet, M5);
@@ -1278,12 +1278,15 @@ fn the_calculator_is_worked_with_clicks() {
             assert!(!shown.iter().any(|l| l == none), "{none}");
         }
         show(&mut app, unit_id(&catalog, Faction::Wehrmacht, GRENADIERS), Loadout::default());
+        click(&mut app, BookButton::Pickups(Some(Side::Shown)));
         for pickup in ["Bren", "Bazooka"] {
             click(&mut app, BookButton::Load(Side::Shown, LoadChange::Pickup(pickup_at(pickup))));
         }
         let shown = lines(&mut app);
-        assert!(shown.iter().any(|l| l == "2/2") && !shown.iter().any(|l| l == "MERGED CONSCRIPTS"));
-        assert!(shown.iter().any(|l| l == "no free weapon slot"));
+        assert!(shown.iter().any(|l| l == "2/2 slots") && !shown.iter().any(|l| l == "MERGED CONSCRIPTS"));
+        assert!(shown.iter().any(|l| l == "Greyed out: no free weapon slot."), "{shown:?}");
+        click(&mut app, BookButton::Pickups(None));
+        assert!(lines(&mut app).iter().any(|l| l == "1 Bren, 1 Bazooka"));
         show(&mut app, unit_id(&catalog, Faction::Soviet, SHOCK_TROOPS), Loadout::default());
         assert!(lines(&mut app).iter().any(|l| l == "MERGED CONSCRIPTS"));
         show(&mut app, unit_id(&catalog, Faction::Wehrmacht, MG42), Loadout::default());
@@ -2502,4 +2505,268 @@ fn a_list_with_room_for_all_is_not_rolled_up() {
     assert!(book.view.scroll < 500, "{}", book.view.scroll);
     let count = app.world().resource::<Shelf>().0.as_ref().unwrap().list(&book.view).len();
     assert_eq!(book.view.scroll, count.saturating_sub(book.rows()));
+}
+
+// ------------------------------------------------------------- passives, cover, pickups
+
+const PENAL_BATTALION: &str = "penal_battalion_mp";
+const TOMMIES: &str = "tommy_squad_mp";
+
+/// Issue #169: To the Last Man grows with every soldier lost, from the first star on.
+#[test]
+fn the_last_men_of_a_penal_battalion_fight_harder() {
+    for catalog in catalogs() {
+        let penal = unit(&catalog, Faction::Soviet, PENAL_BATTALION);
+        let four = [LoadChange::FewerModels; 4];
+        let green = |clicks: &[LoadChange]| fielded(&catalog, penal, clicks);
+        let veteran = |clicks: &[LoadChange]| green(&[&[LoadChange::Vet(1)], clicks].concat());
+        let (full, two) = (veteran(&[]), veteran(&four));
+        assert_eq!((full.models, two.models, full.max_models), (6, 2, 6));
+
+        // Four steps: accuracy and cooldown better, fewer hits taken; the game leaves the reload.
+        assert!(near(two.main.acc_mid, full.main.acc_mid * 1.04f32.powi(4)), "{} {}", two.main.acc_mid, full.main.acc_mid);
+        assert!(near(two.main.cooldown_secs, full.main.cooldown_secs * 0.98f32.powi(4)));
+        assert!(near(two.main.reload_secs, full.main.reload_secs));
+        assert!(near(two.size, full.size * 0.97f32.powi(4)));
+        assert!(near(two.squad_hp, full.squad_hp / 3.0), "nobody is healthier for it");
+
+        // Each of the two does more than one of the six, at every range and along the whole curve.
+        let (all, left) = (dps_bands(&full, SOLDIER), dps_bands(&two, SOLDIER));
+        assert!(all.iter().zip(left).all(|(six, two)| two / 2.0 > six / 6.0 * 1.12 && two < *six), "{all:?} {left:?}");
+        let curve = |it: &Fielded| unit_card(&penal.unit, it, &catalog.targets).dps[0].curve.clone();
+        let steps = curve(&full).into_iter().zip(curve(&two)).filter(|(six, _)| *six > 0.0).collect::<Vec<_>>();
+        assert!(steps.len() > 10 && steps.iter().all(|(six, two)| two / 2.0 > six / 6.0 * 1.1), "{steps:?}");
+
+        // Without the star the same losses are only losses.
+        assert!(near(dps_bands(&green(&four), SOLDIER)[1], dps_bands(&green(&[]), SOLDIER)[1] / 3.0));
+
+        // In words, and only as strong as it is now.
+        let said = |it: &Fielded| it.passives.iter().find(|p| p.name.contains("Last Man")).unwrap().clone();
+        let (now, before) = (said(&two), said(&full));
+        assert!(now.on && now.name.contains("(4 men lost)") && now.words == "+17% accuracy, -8% cooldown, -11% hits taken", "{now:?}");
+        assert!(!before.on && before.name.contains("(for every man lost)"), "{before:?}");
+        assert!(said(&green(&four)).name.contains("from Vet 1"));
+        // Every single loss counts.
+        let ladder: Vec<f32> = (0..6).map(|n| veteran(&vec![LoadChange::FewerModels; n]).main.acc_far).collect();
+        assert!(ladder.windows(2).all(|w| near(w[1], w[0] * 1.04)), "{ladder:?}");
+    }
+}
+
+/// Cover is that of the combat code, and Infantry Sections shoot by it.
+#[test]
+fn cover_shelters_soldiers_and_steadies_infantry_sections() {
+    for catalog in catalogs() {
+        let grenadiers = unit(&catalog, Faction::Wehrmacht, GRENADIERS);
+        let at = |unit: &UnitEntry, cover: Cover| fielded(&catalog, unit, &[LoadChange::Cover(cover)]);
+        let [open, light, heavy] = Cover::ALL.map(|cover| at(grenadiers, cover));
+        let taken = |it: &Fielded| it.size * it.damage_taken;
+        assert!(taken(&light) < taken(&open) && taken(&heavy) < taken(&light), "{} {} {}", taken(&open), taken(&light), taken(&heavy));
+        assert_eq!(dps_bands(&open, SOLDIER), dps_bands(&heavy, SOLDIER), "they shoot as before");
+
+        let tommies = unit(&catalog, Faction::British, TOMMIES);
+        let (out, behind) = (at(tommies, Cover::Open), at(tommies, Cover::Light));
+        use poz2_sim::squads::infantry_sections::{SECTION_OPEN_COOLDOWN_MULT, SECTION_OPEN_RELOAD_MULT};
+        assert!(near(out.main.cooldown_secs, behind.main.cooldown_secs * SECTION_OPEN_COOLDOWN_MULT));
+        assert!(near(out.main.reload_secs, behind.main.reload_secs * SECTION_OPEN_RELOAD_MULT));
+        let (slow, fast) = (dps_bands(&out, SOLDIER)[2], dps_bands(&behind, SOLDIER)[2]);
+        assert!(fast > slow * 1.01, "sections fire faster in cover: {slow} {fast}");
+        let on = |it: &Fielded, name: &str| it.passives.iter().any(|p| p.on && p.name.starts_with(name));
+        assert!(on(&out, "Out of cover") && on(&behind, "In cover") && !on(&out, "In cover"));
+
+        // A hull has none to seek.
+        let m5 = unit(&catalog, Faction::Soviet, M5);
+        assert_eq!(loaded(&catalog, m5, &[LoadChange::Cover(Cover::Heavy)]).cover, Cover::Open);
+    }
+}
+
+/// Whatever is said to be in force is in the numbers, and nothing else is, on every card.
+#[test]
+fn passives_never_break_a_card() {
+    for catalog in catalogs() {
+        let mut with_some = HashSet::new();
+        for unit in &catalog.units {
+            for (vet, cover, lost) in [(0, Cover::Open, 0), (1, Cover::Light, 1), (3, Cover::Heavy, 4), (5, Cover::Open, 9)] {
+                let mut clicks = vec![LoadChange::Vet(vet), LoadChange::Cover(cover)];
+                clicks.extend(vec![LoadChange::FewerModels; lost]);
+                let it = fielded(&catalog, unit, &clicks);
+                let name = &unit.unit.display_name;
+                assert!(it.size > 0.0 && it.speed >= 0.0 && it.squad_hp > 0.0 && it.damage_taken > 0.0, "{name}");
+                assert!(it.passives.iter().all(|p| !p.words.is_empty()), "{name}: {:?}", it.passives);
+                if !it.passives.is_empty() {
+                    with_some.insert(unit.army.display_name());
+                }
+            }
+        }
+        assert!(with_some.len() >= 4, "{with_some:?}");
+    }
+}
+
+/// Take one more, one less, and all of them back.
+#[test]
+fn pickups_are_put_back_one_by_one() {
+    use LoadChange::{ClearPickups, DropPickup, Pickup};
+    for catalog in catalogs() {
+        let grenadiers = unit(&catalog, Faction::Wehrmacht, GRENADIERS);
+        let bren = pickup_at("Bren");
+        let two = loaded(&catalog, grenadiers, &[Pickup(bren), Pickup(bren)]);
+        assert_eq!(two.picked_up(), "2 Bren");
+        let one = loaded(&catalog, grenadiers, &[Pickup(bren), Pickup(bren), DropPickup(bren)]);
+        assert_eq!(one.pickups[bren as usize], 1);
+        assert_eq!(loaded(&catalog, grenadiers, &[DropPickup(bren)]), Loadout::default());
+        assert_eq!(loaded(&catalog, grenadiers, &[Pickup(bren), Pickup(pickup_at("PIAT")), ClearPickups]), Loadout::default());
+    }
+}
+
+/// The list of pickups lies whole inside the page, no word of it is cut, and its buttons are
+/// clear of each other.
+fn check_menu(app: &mut App, what: &str) {
+    let body = with::<BookBody>(app)[0];
+    let page = rect_of(app.world(), body).unwrap();
+    let menus = with::<PickupMenu>(app);
+    assert_eq!(menus.len(), 1, "{what}");
+    let sheet = rect_of(app.world(), menus[0]).expect("the list shows");
+    assert!(page.contains(sheet.min) && page.contains(sheet.max), "{what}: {sheet:?} leaves {page:?}");
+    let mut boxes: Vec<Rect> = Vec::new();
+    for e in with::<Button>(app).into_iter().filter(|e| under(app, *e, menus[0])) {
+        let rect = rect_of(app.world(), e).expect("every button of it shows");
+        assert!(sheet.contains(rect.min) && sheet.contains(rect.max), "{what}: {rect:?} leaves {sheet:?}");
+        assert_eq!(boxes.iter().find(|b| overlap(**b, rect)), None, "{what}: {rect:?} on another button");
+        boxes.push(rect);
+    }
+    assert!(boxes.len() > PICKUPS.len(), "{what}: {}", boxes.len());
+    for e in with::<Text>(app).into_iter().filter(|e| under(app, *e, menus[0])) {
+        let rect = rect_of(app.world(), e).unwrap();
+        assert!(sheet.contains(rect.min) && sheet.contains(rect.max), "{what}: {rect:?} leaves {sheet:?}");
+    }
+    assert_eq!(cut_texts(app), Vec::<String>::new(), "{what}");
+    // It hangs from the rule under the controls, or lies as low as it fits: it cuts no line in two.
+    let ledge = with::<PickupLedge>(app)[0];
+    let ledge = rect_of(app.world(), ledge).expect("the rule shows");
+    let gap = sheet.min.y - ledge.max.y;
+    let lowest = page.max.y - sheet.max.y < 60.0;
+    assert!((0.0..=PICKUP_GAP + 1.0).contains(&gap) || (gap < 0.0 && lowest), "{what}: {sheet:?} under {ledge:?}");
+    // What was pressed, and what stands beside it, can still be pressed.
+    let side = app.world().resource::<Encyclopedia>().pickups.unwrap();
+    for button in [BookButton::Pickups(Some(side)), BookButton::Load(side, LoadChange::Cover(Cover::Heavy))] {
+        let at = find_button(app, button).expect("it stays on the page");
+        let rect = rect_of(app.world(), at).unwrap();
+        assert!(!overlap(rect, sheet), "{what}: the list {sheet:?} covers {button:?} at {rect:?}");
+    }
+}
+
+/// Issue #169: one button opens the list; in it weapons are taken, stacked, put back and cleared.
+#[test]
+fn the_pickups_have_a_list_of_their_own() {
+    let stats = databases().pop().unwrap();
+    let catalog = Catalog::of(&stats);
+    let grens = unit_id(&catalog, Faction::Wehrmacht, GRENADIERS);
+    let mut app = book_app(1280.0, 720.0, stats);
+    show(&mut app, grens, Loadout::default());
+    let bren = LoadChange::Pickup(pickup_at("Bren"));
+    assert_eq!(find_button(&mut app, BookButton::Load(Side::Shown, bren)), None, "nothing of it lies on the sheet");
+    assert!(lines(&mut app).iter().any(|l| l == "WEAPON PICKUPS") && lines(&mut app).iter().any(|l| l == "none"));
+
+    click(&mut app, BookButton::Pickups(Some(Side::Shown)));
+    check_menu(&mut app, "open");
+    click(&mut app, BookButton::Load(Side::Shown, bren));
+    click(&mut app, BookButton::Load(Side::Shown, bren));
+    check_menu(&mut app, "two taken");
+    let load = |app: &App| app.world().resource::<Encyclopedia>().view.load;
+    assert_eq!(load(&app).picked_up(), "2 Bren");
+    let shown = lines(&mut app);
+    assert!(shown.iter().any(|l| l == "2/2 slots") && shown.iter().any(|l| l == "2 Bren"), "{shown:?}");
+    // The slots are full: a greyed "+" does nothing, not even let go of what is held.
+    click(&mut app, BookButton::Load(Side::Shown, bren));
+    assert_eq!(load(&app).picked_up(), "2 Bren");
+    click(&mut app, BookButton::Load(Side::Shown, LoadChange::DropPickup(pickup_at("Bren"))));
+    assert_eq!(load(&app).picked_up(), "1 Bren");
+    click(&mut app, BookButton::Load(Side::Shown, LoadChange::ClearPickups));
+    assert_eq!(load(&app), Loadout::default());
+    assert_eq!(with::<PickupMenu>(&mut app).len(), 1, "it stays until the reader is done");
+
+    // Escape closes it alone.
+    turn_to(&mut app, Encyclopedia::step_back);
+    assert!(with::<PickupMenu>(&mut app).is_empty() && app.world().resource::<Encyclopedia>().is_open());
+    // The unit that is looked up next does not inherit it.
+    click(&mut app, BookButton::Pickups(Some(Side::Shown)));
+    turn_to(&mut app, |b| b.press(BookButton::Entry(unit_id(&catalog, Faction::Soviet, SHOCK_TROOPS)), &catalog));
+    assert!(with::<PickupMenu>(&mut app).is_empty());
+}
+
+/// Side by side each squad has its own, on its own half of the page; in every theme and window.
+#[test]
+fn the_pickups_fit_both_views_in_every_theme() {
+    let stats = databases().pop().unwrap();
+    let catalog = Catalog::of(&stats);
+    let grens = unit_id(&catalog, Faction::Wehrmacht, GRENADIERS);
+    let shock = unit_id(&catalog, Faction::Soviet, SHOCK_TROOPS);
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+        let mut app = book_app(w, h, stats.clone());
+        for id in UiThemeId::ALL {
+            app.insert_resource(UiTheme { id });
+            turn_to(&mut app, |b| b.pinned = None);
+            show(&mut app, grens, Loadout { vet: 3, fallen: 2, ..Loadout::default() });
+            check_page(&mut app, w, h, &format!("{w}x{h} {id:?}"));
+            click(&mut app, BookButton::Pickups(Some(Side::Shown)));
+            check_menu(&mut app, &format!("{w}x{h} {id:?} one"));
+            turn_to(&mut app, |b| (b.pinned, b.pickups) = (Some((shock, Loadout::default())), None));
+            check_page(&mut app, w, h, &format!("{w}x{h} {id:?} two"));
+            let mut middle = Vec::new();
+            for side in [Side::Pinned, Side::Shown] {
+                click(&mut app, BookButton::Pickups(Some(side)));
+                check_menu(&mut app, &format!("{w}x{h} {id:?} {side:?}"));
+                let menu = with::<PickupMenu>(&mut app)[0];
+                middle.push(rect_of(app.world(), menu).unwrap().center().x);
+                click(&mut app, BookButton::Load(side, LoadChange::Pickup(pickup_at("Bren"))));
+                click(&mut app, BookButton::Pickups(None));
+            }
+            assert!(middle[0] < middle[1], "{middle:?}");
+            let book = app.world().resource::<Encyclopedia>().clone();
+            assert_eq!((book.pinned.unwrap().1.picked_up(), book.view.load.picked_up()), ("1 Bren".into(), "1 Bren".into()));
+        }
+    }
+}
+
+/// Other tables under the open page, as after a mod was switched on: the same unit is still
+/// there, fitted out as it was, and one the mod took away is let go.
+#[test]
+fn a_page_survives_new_tables() {
+    for stats in databases() {
+        let catalog = Catalog::of(&stats);
+        let (grens, shock) =
+            (unit_id(&catalog, Faction::Wehrmacht, GRENADIERS), unit_id(&catalog, Faction::Soviet, SHOCK_TROOPS));
+        let load = Loadout { vet: 2, fallen: 1, ..Loadout::default() };
+        let mut book = Encyclopedia { pinned: Some((shock, load)), ..Encyclopedia::default() };
+        (book.view.entry, book.view.load) = (Some(grens), load);
+        let before = book.clone();
+        let mut fewer = Catalog::of(&stats);
+        fewer.units.retain(|entry| entry.unit.retail_squad != unit(&catalog, Faction::Soviet, SHOCK_TROOPS).unit.retail_squad);
+        book.turn_over(&catalog, &fewer);
+        assert!(!book.same_page(&before), "it is drawn anew");
+        assert_eq!(book.pinned, None);
+        assert_eq!(fewer.name(book.view.entry.unwrap()), catalog.name(grens));
+        assert_eq!(book.view.load, load);
+    }
+}
+
+/// A mod that makes the squad smaller, or takes its slots or ranks, keeps no more of the page's
+/// calculator than the squad can still have.
+#[test]
+fn a_kept_loadout_fits_the_squad_of_the_new_tables() {
+    let stats = databases().pop().unwrap();
+    let catalog = Catalog::of(&stats);
+    let grens = unit_id(&catalog, Faction::Wehrmacht, GRENADIERS);
+    let bren = LoadChange::Pickup(pickup_at("Bren"));
+    let load = Loadout { vet: 3, fallen: 3, ..loaded(&catalog, catalog.unit(grens).unwrap(), &[bren, bren]) };
+    assert_eq!(load.picked_up(), "2 Bren");
+    let mut book = Encyclopedia { pinned: Some((grens, load)), ..Encyclopedia::default() };
+    (book.view.entry, book.view.load) = (Some(grens), load);
+    let mut poorer = Catalog::of(&stats);
+    let EntryId::Unit(at) = grens else { unreachable!() };
+    let entry = &mut poorer.units[usize::from(at)];
+    (entry.max_vet, entry.slots, entry.unit.models) = (1, 0, 2);
+    book.turn_over(&catalog, &poorer);
+    for kept in [book.view.load, book.pinned.unwrap().1] {
+        assert_eq!((kept.vet, kept.picked_up(), kept.fallen), (1, String::new(), 1));
+    }
 }

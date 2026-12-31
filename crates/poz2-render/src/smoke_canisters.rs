@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::battlefield_jump::BattleTime;
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::abilities::smoke_throws::{SMOKE_THROW_FLIGHT_SECS, SmokeThrow};
@@ -61,7 +62,7 @@ pub(crate) struct SmokeCanisterFallback(Option<(Handle<Mesh>, Handle<StandardMat
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_smoke_throw_visuals(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     interp: Option<Res<SimPoseInterpolation>>,
     ordnance: Option<Res<OrdnanceArt>>,

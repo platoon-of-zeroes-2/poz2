@@ -4,11 +4,16 @@
 //! look the same to the simulation: the AI commands both. The difference is on the network, so
 //! this module keeps each seat's connection up to date during a match and turns the two together
 //! into one tag behind the name. Every list, card and message asks here.
+//!
+//! Two players may have the same display name. [`names_apart`] settles once what each of them is
+//! called in a lobby or match: plain, and `Name#1234` where somebody else in it has the name. The
+//! lobby's seats, the match's and the player cards all take their names from it.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use poz2_net::{MatchLobbyConfig, SlotController};
+use poz2_net::{MatchLobbyConfig, PlayerCard, SessionLobby, SessionSeat, SlotController, discriminator_from_player_id, split_tag, tag_is_of};
 use poz2_sim::PlayerId;
+use poz2_version::same_name;
 
 use crate::chat_ping::{ChatState, mute_key};
 use crate::lobby::{LobbyState, NetMode};
@@ -95,10 +100,10 @@ impl PlayerName {
     /// [`Self::text`] in at most `max` characters. The name gives way, never the tag.
     pub fn fitted(&self, max: usize) -> String {
         match self.pilot.tag() {
-            "" => clip_chars(&self.name, max),
+            "" => clip_name(&self.name, max),
             tag => {
                 let room = max.saturating_sub(tag.chars().count() + 1).max(1);
-                format!("{} {tag}", clip_chars(&self.name, room))
+                format!("{} {tag}", clip_name(&self.name, room))
             }
         }
     }
@@ -143,6 +148,111 @@ impl NameSource<'_> {
             None => name,
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Players of one name
+// ---------------------------------------------------------------------------------------
+
+/// The short tag and the player ID a card brings, as far as they are what they should be.
+fn tag_of(card: &PlayerCard) -> (Option<String>, Option<String>) {
+    let id = card.player_id.as_ref().map(|id| id.trim().to_lowercase()).filter(|id| discriminator_from_player_id(id).is_some());
+    let own = id.as_deref().and_then(discriminator_from_player_id);
+    let sent = || card.discriminator.clone().filter(|tag| split_tag(&format!("x#{tag}")).is_some());
+    (own.or_else(sent), id)
+}
+
+/// Whether both cards are known to be of one player.
+fn same_id(a: &Option<String>, b: &Option<String>) -> bool {
+    a.is_some() && a == b
+}
+
+/// What to call each of `seats`, in their order: the plain name, and `Name#1234` only where
+/// another person among them has the same one. The seats bring public player IDs instead of keys;
+/// otherwise this follows [`poz2_net::tell_apart`]: a name that reads like a tagged one gets its
+/// player's own tag, two with the same tag show their player IDs, and who came without a card has
+/// no tag. A name that arrives with its own tag does not get a second one. Computers and open
+/// seats are nobody's namesakes.
+pub(crate) fn names_apart(seats: &[SessionSeat]) -> Vec<String> {
+    let person = |seat: &SessionSeat| seat.ai_difficulty.is_none() && !seat.name.trim().is_empty();
+    let who = |seat: &SessionSeat| {
+        let (tag, id) = seat.card.as_ref().map(tag_of).unwrap_or_default();
+        let bare = split_tag(&seat.name).filter(|(_, its)| Some(its) == tag.as_ref() || Some(its) == id.as_ref());
+        (bare.map_or(seat.name.as_str(), |(name, _)| name).to_string(), tag, id)
+    };
+    let all: Vec<_> = seats.iter().map(|seat| person(seat).then(|| who(seat))).collect();
+    let shown = |(at, seat): (usize, &SessionSeat)| {
+        let Some((name, tag, id)) = &all[at] else { return seat.name.clone() };
+        let others = all.iter().enumerate().filter(|(i, _)| *i != at).filter_map(|(_, other)| other.as_ref());
+        let namesakes: Vec<_> = others.filter(|other| same_name(&other.0, name) && !same_id(&other.2, id)).collect();
+        let Some(tag) = tag.as_ref().filter(|_| !namesakes.is_empty() || split_tag(name).is_some()) else {
+            return name.clone();
+        };
+        let twin = namesakes.iter().any(|other| other.1.as_ref() == Some(tag));
+        format!("{}#{}", name.trim(), id.as_ref().filter(|_| twin).unwrap_or(tag))
+    };
+    seats.iter().enumerate().map(shown).collect()
+}
+
+/// [`names_apart`] for one seat of `session`.
+pub(crate) fn name_in(session: &SessionLobby, seat: PlayerId) -> Option<String> {
+    let at = session.seats.iter().position(|s| s.player_id == seat)?;
+    names_apart(&session.seats).into_iter().nth(at)
+}
+
+/// `name` in at most `max` characters. A tag at its end stays whole: it is what tells the player
+/// from others whose names are cut the same way.
+pub(crate) fn clip_name(name: &str, max: usize) -> String {
+    match split_tag(name) {
+        Some((bare, tag)) if name.chars().count() > max => {
+            let room = max.saturating_sub(tag.chars().count() + 1).max(2);
+            format!("{}#{tag}", clip_chars(bare, room))
+        }
+        _ => clip_chars(name, max),
+    }
+}
+
+/// Whether `name`, as a list from the server or the site has it, is the player at this computer:
+/// their plain name, or that with the tag of their own key. Others who share the name come with a
+/// tag of their own.
+pub(crate) fn is_own_name(name: &str, lobby: &LobbyState) -> bool {
+    let own_tag = |tag: &str| lobby.pubkey_hex().is_some_and(|key| tag_is_of(tag, &key));
+    same_name(name, &lobby.player_name)
+        || split_tag(name).is_some_and(|(bare, tag)| same_name(bare, &lobby.player_name) && own_tag(&tag))
+}
+
+/// Who wrote a line of the session's chat. The server sends the plain name and the team; the
+/// seats tell who that is. `me` is the local player's seat, and `echo` says that the log has the
+/// line as their own already. `None` for such an echo.
+pub(crate) fn chat_sender(session: &SessionLobby, me: Option<PlayerId>, sender: &str, team: Option<u8>, echo: bool) -> Option<ChatSender> {
+    let theirs = |seat: &&SessionSeat| seat.ai_difficulty.is_none() && Some(seat.team) == team && same_name(&seat.name, sender);
+    let mut found: Vec<&SessionSeat> = session.seats.iter().filter(theirs).collect();
+    let mine = |seat: &&SessionSeat| Some(seat.player_id) == me;
+    if echo && found.iter().any(mine) {
+        return None;
+    }
+    // What the player here did not write is the other one's.
+    if found.len() > 1 {
+        found.retain(|seat| !mine(seat));
+    }
+    let unknown = ChatSender { name: sender.to_string(), full: sender.to_string() };
+    let [seat] = found[..] else { return Some(unknown) };
+    let Some(name) = name_in(session, seat.player_id) else { return Some(unknown) };
+    let tag = seat.card.as_ref().and_then(|card| tag_of(card).0);
+    let full = match tag {
+        Some(tag) if split_tag(&name).is_none() => format!("{name}#{tag}"),
+        _ => name.clone(),
+    };
+    Some(ChatSender { name, full })
+}
+
+/// See [`chat_sender`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChatSender {
+    /// As the match calls them.
+    pub name: String,
+    /// With their tag where it is known: whom a mute is about.
+    pub full: String,
 }
 
 // ---------------------------------------------------------------------------------------

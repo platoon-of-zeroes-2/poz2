@@ -97,7 +97,7 @@ fn the_maps_fit((w, h): (f32, f32), scale: HudScale) {
             let maps = tiles(&mut app);
             assert_eq!(maps.len(), ranked_map_pool(mode).len(), "{what}: exactly its maps");
             let columns = maps.iter().filter(|(_, _, rect)| (rect.min.y - maps[0].2.min.y).abs() < 1.0).count();
-            assert_eq!(columns, COLUMNS, "{what}");
+            assert!(COLUMNS.contains(&columns), "{what}: {columns} beside each other");
         }
         // Down to the last map.
         app.insert_resource(ButtonInput::<KeyCode>::default());
@@ -139,6 +139,55 @@ fn the_maps_fit_3840x2160() {
 #[test]
 fn the_maps_fit_1280x720_at_the_largest_scale() {
     the_maps_fit(SIZES[0], HudScale::P175);
+}
+
+/// The window is one size, to the pixel, for however many maps a queue has, and no queue leaves
+/// a row of it empty.
+#[test]
+fn the_window_of_the_maps_is_the_same_for_every_size() {
+    for (w, h) in SIZES {
+        for id in UiThemeId::ALL {
+            let mut app = open(w, h, TeamSize::OneVOne);
+            wear(&mut app, id);
+            let mut frames = Vec::new();
+            for tab in 0..4 {
+                press(&mut app, M78Button::AmVetoTab(tab));
+                let what = format!("{w}x{h}, {id:?}, tab {tab}");
+                let window = with::<Skin>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&Skin::Window)).unwrap();
+                frames.push((rect_of(app.world(), window).unwrap(), button_of(&mut app, M78Button::AmCloseVetoes)));
+                let grid = with::<VetoGrid>(&mut app)[0];
+                let grid = rect_of(app.world(), grid).unwrap();
+                let foot = tiles(&mut app).last().unwrap().2.max.y;
+                assert!(foot > grid.max.y - TILE_H * 0.5, "{what}: the maps end at {foot} in {grid:?}");
+            }
+            assert!(frames.windows(2).all(|pair| pair[0] == pair[1]), "{w}x{h}, {id:?}: {frames:?}");
+        }
+    }
+}
+
+/// Without a map in it the grid takes the same room.
+#[test]
+fn the_window_does_not_shrink_with_an_empty_grid() {
+    for (w, h) in SIZES {
+        let mut app = open(w, h, TeamSize::ThreeVThree);
+        let window = with::<Skin>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&Skin::Window)).unwrap();
+        let before = rect_of(app.world(), window);
+        let grid = with::<VetoGrid>(&mut app)[0];
+        app.world_mut().entity_mut(grid).despawn_children();
+        settle(&mut app);
+        assert_eq!(rect_of(app.world(), window), before, "{w}x{h}");
+    }
+}
+
+/// Few maps stand in three columns, and all rows that fit share the height; a tile never gets
+/// flatter than it is anywhere else.
+#[test]
+fn few_maps_get_larger_tiles() {
+    assert_eq!(tiling(9, 780.0), (3, 253.0));
+    assert_eq!(tiling(15, 780.0), (4, 187.0));
+    assert_eq!(tiling(9, 500.0), (4, TILE_H), "scrolls");
+    assert_eq!(tiling(2, 780.0), (3, 1.5 * TILE_H));
+    assert_eq!(tiling(0, 0.0).1, TILE_H);
 }
 
 /// Each size has its own ranked maps and its own three vetoes, one tab beside the other.

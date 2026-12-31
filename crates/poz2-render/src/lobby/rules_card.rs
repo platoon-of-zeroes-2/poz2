@@ -50,7 +50,7 @@ impl Change {
 // ---------------------------------------------------------------------------------------
 
 /// The rows of the Match Rules sheet whose value is not [`MatchRules::lobby_default`]'s.
-fn differing_rules(rules: &MatchRules) -> Vec<MatchRuleField> {
+pub(super) fn differing_rules(rules: &MatchRules) -> Vec<MatchRuleField> {
     let standard = MatchRules::lobby_default();
     let MatchRules {
         victory_mode,
@@ -298,18 +298,8 @@ fn hint(state: &LobbyState, changes: &[Change]) -> Hint {
 // The card
 // ---------------------------------------------------------------------------------------
 
-/// The card, and how many lines it shows under its title.
-#[derive(Component, Default)]
-pub struct RulesCard {
-    lines: usize,
-}
-
-impl RulesCard {
-    /// What the lines add to the height of a card without any; the map gives way to them.
-    pub(super) fn list_height(&self) -> f32 {
-        self.lines as f32 * LINE_H
-    }
-}
+#[derive(Component)]
+pub struct RulesCard;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RulesCardText {
@@ -325,7 +315,7 @@ pub struct RulesCardLine(usize);
 
 pub(super) fn spawn_rules_card(col: &mut ChildSpawnerCommands<'_>) {
     col.spawn((
-        RulesCard::default(),
+        RulesCard,
         Hint::default(),
         Interaction::default(),
         Node {
@@ -393,11 +383,11 @@ pub fn sync_rules_card(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     theme: Option<Res<UiTheme>>,
-    mut cards: Query<(&mut RulesCard, &mut Hint, &ComputedNode, &mut BorderColor, &mut Node)>,
+    mut cards: Query<(&mut Hint, &ComputedNode, &mut BorderColor, &mut Node), With<RulesCard>>,
     mut rows: Query<(&RulesCardLine, &mut Node), Without<RulesCard>>,
     mut texts: Query<(&RulesCardText, &mut Text, &mut TextColor)>,
 ) {
-    let Ok((mut card, mut tip, node, mut edge, mut layout)) = cards.single_mut() else { return };
+    let Ok((mut tip, node, mut edge, mut layout)) = cards.single_mut() else { return };
     if !lobby.open {
         return;
     }
@@ -409,11 +399,8 @@ pub fn sync_rules_card(
     }
     let changes = lobby_changes(&lobby);
     let size = windows.iter().next().map_or(Vec2::ZERO, Window::size) / ui_scale.map_or(1.0, |scale| scale.0).max(0.01);
-    let room = match_pane::rule_lines(lobby_sidebar_width(size.x), size.y, lobby.session_view.is_some());
+    let room = match_pane::rule_lines(lobby_sidebar_width(size.x), size.y);
     let shown = lines(&changes, room);
-    if card.lines != shown.len() {
-        card.lines = shown.len();
-    }
     tip.set_if_neq(hint(&lobby, &changes));
     edge.set_if_neq(BorderColor::all(if changes.is_empty() { STEEL_EDGE } else { BRASS_DIM }));
     let inner = node.size().x * node.inverse_scale_factor() - 2.0 * (pad + BORDER);

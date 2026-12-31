@@ -182,13 +182,13 @@ fn spawn_landing(commands: &mut Commands, shared: &SharedAssets, foot: Vec3, pus
 /// Swing the felled trees down, let them lie, and take them away.
 pub(crate) fn animate_falling_trees(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     mut trees: Query<(Entity, &MapPropVisual, &mut FallingTree, &mut Transform)>,
     mut landed: Local<HashSet<u32>>,
 ) {
-    let dt = time.delta_secs().min(0.05);
+    let dt = time.frame_secs(0.05);
     landed.clear();
     for (ent, prop, mut tree, mut tf) in &mut trees {
         let before = tree.age;

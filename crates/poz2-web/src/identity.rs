@@ -1,9 +1,12 @@
 //! Which Steam account owns which player key, kept in `<ladder-dir>/identities.json`.
 //!
 //! A player is an Ed25519 public key made by the game client. Linking it to a Steam account
-//! reserves the display name, and lets the owner move to a new key when the old one is lost:
+//! shows the player as verified, and lets the owner move to a new key when the old one is lost:
 //! signing in with the same Steam account revokes the old key. `poz2-server` reads and writes
 //! the same file, so fields this side does not know are kept as they are.
+//!
+//! A display name belongs to nobody alone. Any number of keys may have the same one, linked or
+//! not, and `Name#1234` ([`poz2_version::format_tag`]) tells them apart.
 //!
 //! Public keys are not secret, so a key that already belongs to one Steam account is never
 //! handed to another: anyone could otherwise relink a stranger's key.
@@ -13,7 +16,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use poz2_version::release::{hex, parse_hex_32, sha256};
+#[cfg(test)]
+use poz2_version::release::hex;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -78,6 +82,14 @@ impl Identity {
         !self.revoked && self.steam().is_some()
     }
 
+    /// The name this player goes by: the display name, else the one from Steam, else `""`. The
+    /// game's default name is nobody's (as `poz2-server` has it).
+    pub fn claimed_name(&self) -> &str {
+        let names = [self.display_name.as_str(), self.steam_name.as_deref().unwrap_or("")];
+        let own = |name: &&str| !matches!(name_key(name), key if key.is_empty() || key == name_key(DEFAULT_NAME));
+        names.into_iter().find(own).unwrap_or("")
+    }
+
     /// The two-letter country, if it is one.
     pub fn country(&self) -> Option<String> {
         country(self.country_code.as_deref()?)
@@ -113,8 +125,7 @@ pub fn valid_pubkey(text: &str) -> bool {
 
 /// The public player ID: the first 16 hex digits of the raw key's SHA-256.
 pub fn player_id(pubkey_hex: &str) -> Option<String> {
-    let raw = parse_hex_32(pubkey_hex)?;
-    Some(hex(&sha256(&raw))[..16].to_string())
+    poz2_version::player_id_from_pubkey(pubkey_hex)
 }
 
 /// Characters that show nothing or reorder text, so two names could look the same.
@@ -165,7 +176,7 @@ pub struct SignIn<'a> {
     pub pubkey_hex: &'a str,
     /// The display name the game sent or the player typed. [`DEFAULT_NAME`] counts as none.
     pub name: Option<&'a str>,
-    /// The player wants to go by the Steam name; `name` is for when it cannot be had.
+    /// The player wants to go by the Steam name; `name` is for when it is not known.
     pub use_steam_name: bool,
     pub steam_id: &'a str,
     /// `None` when Relic did not answer or knows no such player.
@@ -180,8 +191,8 @@ pub struct Linked {
     pub identity: Identity,
     /// An older key of the same Steam account was revoked.
     pub recovered: bool,
-    /// The name asked for, when it belongs to somebody else.
-    pub refused_name: Option<String>,
+    /// Another key in use has the same name, so people need the tag to tell the two apart.
+    pub name_shared: bool,
 }
 
 /// The key already belongs to another Steam account.
@@ -189,12 +200,23 @@ pub struct Linked {
 pub struct KeyTaken;
 
 impl Identities {
-    /// Whether nobody but `by` holds `name`.
-    fn name_is_free(&self, name: &str, by: &SignIn) -> bool {
+    /// The keys in use whose player goes by `name`: those with a Steam account first, whoever
+    /// linked it earliest before the others (the order of `poz2-server`).
+    pub fn holders_of(&self, name: &str) -> Vec<&str> {
         let wanted = name_key(name);
-        !self.players.iter().any(|(key, p)| {
-            !p.revoked && key != by.pubkey_hex && p.steam() != Some(by.steam_id) && name_key(&p.display_name) == wanted
-        })
+        let named = self.players.iter().filter(|(_, p)| !p.revoked && !wanted.is_empty() && name_key(p.claimed_name()) == wanted);
+        let mut holders: Vec<(&String, &Identity)> = named.collect();
+        // By key already, and the sort is stable.
+        holders.sort_by_key(|(_, p)| (!p.verified(), p.linked_at_epoch_secs));
+        holders.into_iter().map(|(key, _)| key.as_str()).collect()
+    }
+
+    /// The key that took over from `pubkey_hex`, or itself while it is in use.
+    pub fn current_key<'a>(&'a self, pubkey_hex: &'a str) -> &'a str {
+        let Some(steam) = self.players.get(pubkey_hex).filter(|p| p.revoked).and_then(Identity::steam) else {
+            return pubkey_hex;
+        };
+        self.players.iter().find(|(_, p)| !p.revoked && p.steam() == Some(steam)).map_or(pubkey_hex, |(key, _)| key)
     }
 
     /// Give the key to the Steam account, taking over from that account's older key if any.
@@ -227,10 +249,7 @@ impl Identities {
             (false, true) => [steam, asked, held],
             (false, false) => [asked, held, steam],
         };
-        let wishes: Vec<String> = wishes.into_iter().flatten().collect();
-        let refused_name = wishes.first().filter(|n| !self.name_is_free(n, by)).cloned();
-        let display_name =
-            wishes.into_iter().find(|n| self.name_is_free(n, by)).unwrap_or_else(|| fallback_name(&id));
+        let display_name = wishes.into_iter().flatten().next().unwrap_or_else(|| fallback_name(&id));
 
         // The imported standing is a starting point, so the first import stays.
         let rank = base.coh2_imported_rank.or_else(|| by.standings?.rank);
@@ -266,7 +285,8 @@ impl Identities {
             }
         }
         self.players.insert(by.pubkey_hex.to_string(), identity.clone());
-        Ok(Linked { identity, recovered, refused_name })
+        let name_shared = self.holders_of(&identity.display_name).iter().any(|key| *key != by.pubkey_hex);
+        Ok(Linked { identity, recovered, name_shared })
     }
 }
 
@@ -467,7 +487,7 @@ mod tests {
         for name in [None, Some(""), Some("Commander"), Some(" COMMANDER\u{200b} ")] {
             let mut all = Identities::default();
             let ann = all.link(&sign_in(&key(1), name, ANN, Some(&persona))).unwrap();
-            assert_eq!((ann.identity.display_name.as_str(), ann.refused_name), ("Ann on Steam", None), "{name:?}");
+            assert_eq!((ann.identity.display_name.as_str(), ann.name_shared), ("Ann on Steam", false), "{name:?}");
         }
         // Linked as "Commander" by an earlier version: the next sign-in puts it right, on the
         // same key or a new one.
@@ -483,7 +503,7 @@ mod tests {
         let bo = all.link(&sign_in(&key(3), Some("Commander"), BO, None)).unwrap().identity;
         assert_eq!(bo.display_name, format!("Player {}", bo.player_id));
         let bo = all.link(&sign_in(&key(3), None, BO, Some(&standings("Bo", 3)))).unwrap();
-        assert_eq!((bo.identity.display_name.as_str(), bo.refused_name), ("Bo", None));
+        assert_eq!((bo.identity.display_name.as_str(), bo.name_shared), ("Bo", false));
         // Without Relic the Steam name of last time will do.
         all.players.get_mut(&key(3)).unwrap().display_name = "Commander".into();
         assert_eq!(all.link(&sign_in(&key(3), None, BO, None)).unwrap().identity.display_name, "Bo");
@@ -496,7 +516,6 @@ mod tests {
             let mut all = Identities::default();
             let ann = all.link(&SignIn { use_steam_name, ..sign_in(&key(1), name, ANN, Some(&persona)) }).unwrap();
             assert_eq!(ann.identity.display_name, format!("Player {}", ann.identity.player_id), "{name:?}");
-            assert_eq!(ann.refused_name, None);
             // A name of their own is theirs, whatever Steam calls them.
             let ann = all.link(&sign_in(&key(1), Some("Ann"), ANN, Some(&persona))).unwrap();
             assert_eq!(ann.identity.display_name, "Ann");
@@ -536,42 +555,48 @@ mod tests {
         assert_eq!(name_of(&key(1), Some("Ann"), true, Some(&persona)), "AnnOnSteam");
         assert_eq!(name_of(&key(1), Some("Ann"), false, Some(&persona)), "Ann");
         assert_eq!(name_of(&key(2), Some("Anna"), true, Some(&persona)), "Ann", "a recovery keeps the name");
-        // Somebody else has the Steam name.
+        // Somebody else has the Steam name, which is no reason to go without.
         let (bo_key, taken) = (key(3), standings("ann", 3));
         let bo = SignIn { use_steam_name: true, ..sign_in(&bo_key, Some("Bo"), BO, Some(&taken)) };
         let bo = all.link(&bo).unwrap();
-        assert_eq!((bo.identity.display_name.as_str(), bo.refused_name.as_deref()), ("Bo", Some("ann")));
+        assert_eq!((bo.identity.display_name.as_str(), bo.name_shared), ("ann", true));
     }
 
     #[test]
-    fn a_held_name_and_a_held_key_stay_with_their_owner() {
+    fn a_name_is_for_everybody_and_a_key_for_its_owner() {
         let mut all = Identities::default();
         all.link(&sign_in(&key(1), Some("Ann"), ANN, None)).unwrap();
         let before = all.clone();
         assert_eq!(all.link(&sign_in(&key(1), Some("Bo"), BO, None)), Err(KeyTaken));
         assert_eq!(all, before, "a refusal changes nothing");
 
+        // Two Steam accounts, one name.
         let persona = standings("Bo", 3);
-        let bo = all.link(&sign_in(&key(2), Some(" a\u{200b}NN "), BO, Some(&persona))).unwrap();
-        assert_eq!((bo.identity.display_name.as_str(), bo.refused_name.as_deref()), ("Bo", Some("aNN")));
-        // Neither the name nor the persona is free: the player ID is.
-        let cy = all.link(&sign_in(&key(3), Some("Ann"), "76561198000000003", Some(&persona))).unwrap();
-        assert_eq!(cy.identity.display_name, format!("Player {}", cy.identity.player_id));
-        // The owner may rename, which frees the old name.
-        assert_eq!(all.link(&sign_in(&key(1), Some("Anna"), ANN, None)).unwrap().identity.display_name, "Anna");
-        assert_eq!(all.link(&sign_in(&key(2), Some("Ann"), BO, None)).unwrap().identity.display_name, "Ann");
+        let bo = all.link(&SignIn { now_epoch_secs: 1_798_300_001, ..sign_in(&key(2), Some(" a\u{200b}NN "), BO, Some(&persona)) });
+        let bo = bo.unwrap();
+        assert_eq!((bo.identity.display_name.as_str(), bo.name_shared), ("aNN", true));
+        assert_eq!(all.players[&key(1)], before.players[&key(1)], "the first one notices nothing");
+        assert_eq!(all.holders_of("ANN "), [&key(1), &key(2)], "whoever linked first comes first");
+        // Whoever moves to another name leaves the other one alone with this.
+        assert!(!all.link(&sign_in(&key(1), Some("Anna"), ANN, None)).unwrap().name_shared);
+        assert!(!all.link(&sign_in(&key(2), Some("Ann"), BO, None)).unwrap().name_shared);
+        // A replaced key counts for nobody, not even for its owner's new one.
+        let ann = all.link(&sign_in(&key(3), None, ANN, None)).unwrap();
+        assert_eq!((ann.identity.display_name.as_str(), ann.name_shared), ("Anna", false));
+        assert_eq!((all.current_key(&key(1)), all.current_key(&key(2))), (key(3).as_str(), key(2).as_str()));
     }
 
     #[test]
-    fn a_name_held_by_an_unlinked_key_of_the_server_counts_too() {
+    fn an_unlinked_key_with_the_name_stops_nobody() {
         let mut all: Identities = serde_json::from_value(serde_json::json!({
             "players": { key(1): { "display_name": "Ann", "steam_id": null, "revoked": null } }
         }))
         .unwrap();
         assert!(!all.players[&key(1)].verified());
         let bo = all.link(&sign_in(&key(2), Some("Ann"), BO, None)).unwrap();
-        assert_eq!(bo.refused_name.as_deref(), Some("Ann"));
-        // The key itself can still be linked and keeps its name.
+        assert_eq!((bo.identity.display_name.as_str(), bo.name_shared), ("Ann", true));
+        assert_eq!(all.holders_of("Ann"), [&key(2), &key(1)], "a Steam account counts first");
+        // The other key can be linked as well and keeps its name.
         assert_eq!(all.link(&sign_in(&key(1), None, ANN, None)).unwrap().identity.display_name, "Ann");
     }
 

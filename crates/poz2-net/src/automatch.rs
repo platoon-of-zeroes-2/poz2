@@ -39,10 +39,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poz2_sim::AiLevel;
+use poz2_version::{same_name, split_tag, tag_is_of, tell_apart};
 use serde::{Deserialize, Serialize};
 
 use crate::draft::{MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool, splitmix64};
-use crate::ladder::{faction_is_allied, normalize_faction};
+use crate::ladder::{Rated, faction_is_allied, normalize_faction};
 use crate::stats_check::clean_hash;
 
 /// What a player asks the queue for.
@@ -343,10 +344,18 @@ impl QueuedPlayer {
         (self.since_ms as i64 - self.priority_ms as i64, self.conn)
     }
 
-    /// Whether `other` is this player: the same name or the same proven key.
+    /// Whose ratings they play for.
+    pub fn who(&self) -> Rated<'_> {
+        Rated::new(&self.name, self.pubkey_hex.as_deref())
+    }
+
+    /// Whether `other` is this player: the same proven key, whatever the names. Where one of them
+    /// has proved none, the name decides.
     fn is_player(&self, other: &QueuedPlayer) -> bool {
-        let key = |p: &QueuedPlayer| p.pubkey_hex.as_ref().map(|key| key.to_ascii_lowercase());
-        self.name.eq_ignore_ascii_case(&other.name) || key(self).is_some_and(|mine| key(other) == Some(mine))
+        match (&self.pubkey_hex, &other.pubkey_hex) {
+            (Some(mine), Some(theirs)) => mine.eq_ignore_ascii_case(theirs),
+            _ => same_name(&self.name, &other.name),
+        }
     }
 
     /// Whether the two can share a match: the same build and the same stats.
@@ -635,7 +644,7 @@ impl AutomatchQueue {
         now_ms: u64,
     ) -> Result<QueueStatus, String> {
         let tickets = self.tickets(options.into_iter().map(|(req, elo)| (conn, req, elo)).collect(), now_ms, None)?;
-        // One search per connection, per name and per key.
+        // One search per connection and per player.
         self.cancel(conn);
         self.drop_rival(&tickets[0])?;
         self.waiting.extend(tickets);
@@ -741,9 +750,9 @@ impl AutomatchQueue {
             .for_each(change);
     }
 
-    /// Withdraw the search of whoever queued alone with the name or the key of `ticket`. A
-    /// stranger who picks the name of a waiting party's member does not take the party out of the
-    /// queue.
+    /// Withdraw the search of the player of `ticket` ([`QueuedPlayer::is_player`]), if they queued
+    /// alone. A stranger who picks the name of a waiting party's member does not take the party out
+    /// of the queue.
     fn drop_rival(&mut self, ticket: &QueuedPlayer) -> Result<(), String> {
         if let Some(rival) = self.waiting.iter().find(|p| p.is_player(ticket) && p.party.is_some()) {
             return Err(format!("somebody called {} is waiting with a party already", rival.name));
@@ -1130,6 +1139,8 @@ pub struct PartyProfile {
 #[derive(Debug, Clone)]
 struct Member {
     conn: u64,
+    /// The key they proved.
+    pubkey_hex: Option<String>,
     client_version: String,
     stats_hash: String,
     seen: PartyMember,
@@ -1145,6 +1156,12 @@ struct Party {
 }
 
 impl Party {
+    /// What to call the members in front of each other: `Name#1234` where two share a name.
+    fn names(&self) -> Vec<String> {
+        let members: Vec<_> = self.members.iter().map(|m| (m.seen.name.as_str(), m.pubkey_hex.as_deref())).collect();
+        tell_apart(&members)
+    }
+
     /// What keeps the party from queueing. The leader is ready by asking.
     fn blocked(&self) -> Option<String> {
         if self.members.len() < 2 {
@@ -1153,20 +1170,18 @@ impl Party {
         if self.members.len() > self.mode.per_team() {
             return Some(format!("The party is too big for {}.", self.mode.label()));
         }
+        let names = self.names();
+        let members = || self.members.iter().zip(&names);
         let allied = |m: &Member| faction_is_allied(&m.seen.faction);
         if self.both_sides {
-            if let Some(m) = self.members.iter().find(|m| m.seen.alt_faction.is_none()) {
+            if let Some((m, name)) = members().find(|(m, _)| m.seen.alt_faction.is_none()) {
                 let missing = if allied(m) == Some(true) { "an Axis" } else { "an Allied" };
-                return Some(format!("{} has not picked {missing} army.", m.seen.name));
+                return Some(format!("{name} has not picked {missing} army."));
             }
-        } else if let Some(odd) = self.members[1..].iter().find(|m| allied(m) != allied(&self.members[0])) {
-            return Some(format!(
-                "{} and {} are on different sides. Pick all Allies or all Axis.",
-                self.members[0].seen.name, odd.seen.name
-            ));
+        } else if let Some((_, odd)) = members().find(|(m, _)| allied(m) != allied(&self.members[0])) {
+            return Some(format!("{} and {odd} are on different sides. Pick all Allies or all Axis.", names[0]));
         }
-        let waiting: Vec<&str> =
-            self.members[1..].iter().filter(|m| !m.seen.ready).map(|m| m.seen.name.as_str()).collect();
+        let waiting: Vec<&str> = members().skip(1).filter(|(m, _)| !m.seen.ready).map(|(_, name)| name.as_str()).collect();
         (!waiting.is_empty()).then(|| format!("Waiting for {}.", waiting.join(", ")))
     }
 }
@@ -1209,7 +1224,7 @@ impl PartyBook {
             Some(PartyView {
                 code: code.clone(),
                 mode: party.mode,
-                members: party.members.iter().map(|m| m.seen.clone()).collect(),
+                members: party.members.iter().zip(party.names()).map(|(m, name)| PartyMember { name, ..m.seen.clone() }).collect(),
                 you,
                 queued: party.queued,
                 blocked: party.blocked(),
@@ -1218,23 +1233,15 @@ impl PartyBook {
         })
     }
 
-    /// Open a party and return its code.
-    pub fn create(
-        &mut self,
-        conn: u64,
-        name: &str,
-        mode: TeamSize,
-        faction: &str,
-        client_version: &str,
-        stats_hash: &str,
-    ) -> Result<String, String> {
+    /// Open a party for `who`, who proved the key `pubkey_hex`, and return its code.
+    pub fn create(&mut self, conn: u64, who: &PartyProfile, pubkey_hex: Option<&str>) -> Result<String, String> {
         if self.code_of(conn).is_some() {
             return Err("leave your party first".into());
         }
-        if mode.per_team() < 2 {
+        if who.mode.per_team() < 2 {
             return Err("a party plays 2v2, 3v3 or 4v4".into());
         }
-        let leader = member(conn, name, faction, client_version, stats_hash)?;
+        let leader = member(conn, who, pubkey_hex)?;
         let code = loop {
             let code: String = (0..PARTY_CODE_LEN)
                 .map(|_| {
@@ -1246,24 +1253,24 @@ impl PartyBook {
                 break code;
             }
         };
-        self.parties.insert(code.clone(), Party { mode, members: vec![leader], queued: false, both_sides: false });
+        self.parties.insert(code.clone(), Party { mode: who.mode, members: vec![leader], queued: false, both_sides: false });
         Ok(code)
     }
 
-    /// Join the party `code` stands for. It moves to a bigger queue when it needs the room.
+    /// Join the party `code` stands for. It moves to a bigger queue when it needs the room. Two
+    /// members may have one name if both proved a key.
     pub fn join(
         &mut self,
         conn: u64,
         code: &str,
-        name: &str,
-        faction: &str,
-        client_version: &str,
-        stats_hash: &str,
+        who: &PartyProfile,
+        pubkey_hex: Option<&str>,
     ) -> Result<String, String> {
         if self.code_of(conn).is_some() {
             return Err("leave your party first".into());
         }
-        let newcomer = member(conn, name, faction, client_version, stats_hash)?;
+        let newcomer = member(conn, who, pubkey_hex)?;
+        let client_version = &who.client_version;
         let code = normalize_party_code(code).ok_or("that is not a party code")?;
         let party = self.parties.get_mut(&code).ok_or("no party has that code; ask for a new one")?;
         if party.queued {
@@ -1272,7 +1279,11 @@ impl PartyBook {
         if party.members.len() >= MAX_PARTY {
             return Err("that party is full".into());
         }
-        if party.members.iter().any(|m| m.seen.name.eq_ignore_ascii_case(&newcomer.seen.name)) {
+        let is_newcomer = |m: &Member| match (&m.pubkey_hex, &newcomer.pubkey_hex) {
+            (Some(theirs), Some(key)) => theirs == key,
+            _ => same_name(&m.seen.name, &newcomer.seen.name),
+        };
+        if party.members.iter().any(is_newcomer) {
             return Err(format!("somebody called {} is in that party already", newcomer.seen.name));
         }
         if !poz2_version::builds_match(&party.members[0].client_version, client_version) {
@@ -1316,14 +1327,29 @@ impl PartyBook {
         Ok(conns)
     }
 
-    /// Leader: send a member away. Returns their connection.
+    /// Leader: send a member away, by the name or with the tag (`Ann#1234`). Returns their
+    /// connection.
     pub fn kick(&mut self, conn: u64, name: &str) -> Result<u64, String> {
         let (_, party) = self.led_by(conn)?;
-        let gone = party.members[1..]
-            .iter()
-            .find(|m| m.seen.name.eq_ignore_ascii_case(name.trim()))
-            .map(|m| m.conn)
-            .ok_or("nobody by that name is in the party")?;
+        let names = party.names();
+        let others = || party.members.iter().zip(&names).skip(1);
+        let tagged = split_tag(name).and_then(|(bare, tag)| {
+            let is_theirs = |m: &Member| {
+                same_name(&m.seen.name, bare) && m.pubkey_hex.as_deref().is_some_and(|key| tag_is_of(&tag, key))
+            };
+            others().find(|(m, _)| is_theirs(m)).map(|(m, _)| m.conn)
+        });
+        let called: Vec<(u64, &str)> =
+            others().filter(|(m, _)| same_name(&m.seen.name, name)).map(|(m, shown)| (m.conn, shown.as_str())).collect();
+        let gone = match (tagged, &called[..]) {
+            (Some(conn), _) => conn,
+            (None, [(conn, _)]) => *conn,
+            (None, []) => return Err("nobody by that name is in the party".into()),
+            _ => {
+                let names: Vec<&str> = called.iter().map(|(_, name)| *name).collect();
+                return Err(format!("several members are called {}: say which one, {}", name.trim(), names.join(" or ")));
+            }
+        };
         self.leave(gone);
         Ok(gone)
     }
@@ -1482,14 +1508,15 @@ impl PartyBook {
     }
 }
 
-fn member(conn: u64, name: &str, faction: &str, client_version: &str, stats_hash: &str) -> Result<Member, String> {
+fn member(conn: u64, who: &PartyProfile, pubkey_hex: Option<&str>) -> Result<Member, String> {
     Ok(Member {
         conn,
-        client_version: client_version.to_string(),
-        stats_hash: clean_hash(stats_hash),
+        pubkey_hex: pubkey_hex.map(str::to_ascii_lowercase),
+        client_version: who.client_version.clone(),
+        stats_hash: clean_hash(&who.stats_hash),
         seen: PartyMember {
-            name: player_name(name)?,
-            faction: normalize_faction(faction).ok_or_else(|| format!("unknown army '{faction}'"))?,
+            name: player_name(&who.name)?,
+            faction: normalize_faction(&who.faction).ok_or_else(|| format!("unknown army '{}'", who.faction))?,
             ready: false,
             alt_faction: None,
         },
@@ -2207,12 +2234,64 @@ mod tests {
         assert!(q.is_empty());
     }
 
+    fn profile(name: &str, mode: TeamSize, faction: &str, version: &str) -> PartyProfile {
+        PartyProfile {
+            name: name.into(),
+            mode,
+            faction: faction.into(),
+            client_version: version.into(),
+            stats_hash: String::new(),
+        }
+    }
+
+    #[test]
+    fn players_of_one_name_search_side_by_side() {
+        let with_key = |army: &str, key: &str| AutomatchRequest { pubkey_hex: Some(key.into()), ..req("Ann", OneVOne, army, &[]) };
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        q.enqueue(1, with_key("soviet", "ab"), 1000.0, 0).unwrap();
+        q.enqueue(2, with_key("german", "cd"), 1000.0, 0).unwrap();
+        assert_eq!(q.conns().len(), 2, "two players, two searches");
+        let made = q.try_match(1).remove(0);
+        assert!(made.players().all(|p| p.name == "Ann"), "they can even meet");
+        q.requeue(made.tickets).unwrap();
+        // The same player from another place still has one search.
+        q.enqueue(3, with_key("soviet", "AB"), 1000.0, 0).unwrap();
+        assert_eq!(q.conns().into_iter().collect::<BTreeSet<_>>(), [2, 3].into());
+    }
+
+    #[test]
+    fn a_party_takes_two_players_of_one_name_and_tells_them_apart() {
+        let key = |n: u8| format!("{n:02x}").repeat(32);
+        let tag = |n: u8| poz2_version::format_tag("Ann", &key(n));
+        let ann = profile("Ann", TeamSize::ThreeVThree, "soviet", "1");
+        let mut book = PartyBook::new(3);
+        let code = book.create(1, &ann, Some(&key(1))).unwrap();
+        assert!(book.join(2, &code, &ann, None).is_err(), "nobody without a key");
+        assert!(book.join(2, &code, &ann, Some(&key(1).to_uppercase())).is_err(), "nor the leader once more");
+        book.join(2, &code, &ann, Some(&key(2))).unwrap();
+        let names = |book: &PartyBook| -> Vec<String> {
+            book.view_for(1).unwrap().members.into_iter().map(|m| m.name).collect()
+        };
+        assert_eq!(names(&book), [tag(1), tag(2)]);
+        assert_eq!(book.view_for(1).unwrap().blocked, Some(format!("Waiting for {}.", tag(2))));
+        book.set_ready(2, true).unwrap();
+        let (_, tickets) = book.tickets(1, &[]).unwrap();
+        assert!(tickets.iter().all(|(_, s)| s.request.name == "Ann"), "they play under their name");
+
+        book.join(3, &code, &ann, Some(&key(3))).unwrap();
+        let why = book.kick(1, "ann").unwrap_err();
+        assert!(why.contains(&tag(2)) && why.contains(&tag(3)) && !why.contains(&tag(1)), "{why}");
+        assert_eq!(book.kick(1, &format!(" {} ", tag(3).to_uppercase())), Ok(3));
+        assert_eq!(book.kick(1, "Ann"), Ok(2), "the leader cannot mean themself");
+        assert_eq!(names(&book), ["Ann"], "alone, no tag is needed");
+    }
+
     #[test]
     fn a_party_book_keeps_an_army_for_each_side() {
         let mut book = PartyBook::new(3);
-        let code = book.create(1, "Ann", TeamSize::TwoVTwo, "soviet", "1", "").unwrap();
+        let code = book.create(1, &profile("Ann", TeamSize::TwoVTwo, "soviet", "1"), None).unwrap();
         // They would be on different sides, but for the search on both.
-        book.join(2, &code, "Bob", "okw", "1", "").unwrap();
+        book.join(2, &code, &profile("Bob", TeamSize::TwoVTwo, "okw", "1"), None).unwrap();
         book.set_ready(2, true).unwrap();
         assert!(book.set_both_sides(2, true).is_err(), "only the leader");
         book.set_both_sides(1, true).unwrap();
@@ -2291,14 +2370,14 @@ mod tests {
     #[test]
     fn a_party_forms_checks_ready_and_passes_on_its_lead() {
         let mut book = PartyBook::new(3);
-        let code = book.create(1, " Ann ", TeamSize::TwoVTwo, "USF", "1", "").unwrap();
+        let code = book.create(1, &profile(" Ann ", TeamSize::TwoVTwo, "USF", "1"), None).unwrap();
         assert_eq!(normalize_party_code(&format!(" {}-{} ", &code[..3], code[3..].to_lowercase())), Some(code.clone()));
-        assert!(book.create(1, "Ann", TeamSize::TwoVTwo, "USF", "1", "").is_err(), "one party each");
-        assert!(book.create(9, "Zed", TeamSize::OneVOne, "USF", "1", "").is_err());
-        assert!(book.join(2, "ZZZZZZ", "Bob", "soviet", "1", "").is_err());
-        assert!(book.join(2, &code, "ann", "soviet", "1", "").is_err(), "names are unique");
-        assert!(book.join(2, &code, "Bob", "soviet", "2", "").is_err(), "one build");
-        book.join(2, &code, "Bob", "okw", "1", "").unwrap();
+        assert!(book.create(1, &profile("Ann", TeamSize::TwoVTwo, "USF", "1"), None).is_err(), "one party each");
+        assert!(book.create(9, &profile("Zed", TeamSize::OneVOne, "USF", "1"), None).is_err());
+        assert!(book.join(2, "ZZZZZZ", &profile("Bob", TeamSize::TwoVTwo, "soviet", "1"), None).is_err());
+        assert!(book.join(2, &code, &profile("ann", TeamSize::TwoVTwo, "soviet", "1"), None).is_err(), "without keys nothing tells them apart");
+        assert!(book.join(2, &code, &profile("Bob", TeamSize::TwoVTwo, "soviet", "2"), None).is_err(), "one build");
+        book.join(2, &code, &profile("Bob", TeamSize::TwoVTwo, "okw", "1"), None).unwrap();
 
         assert!(book.tickets(2, &[]).is_err(), "only the leader");
         assert!(book.tickets(1, &[]).unwrap_err().contains("different sides"));
@@ -2308,15 +2387,15 @@ mod tests {
         let (_, tickets) = book.tickets(1, &["x".into()]).unwrap();
         assert_eq!(tickets.iter().map(|(c, s)| (*c, s.request.faction.as_str(), s.request.vetoes.len())).collect::<Vec<_>>(), [(1, "aef", 1), (2, "soviet", 0)]);
         book.set_queued(&code, true, false);
-        assert!(book.join(3, &code, "Cid", "soviet", "1", "").is_err() && book.set_faction(1, "british").is_err());
+        assert!(book.join(3, &code, &profile("Cid", TeamSize::TwoVTwo, "soviet", "1"), None).is_err() && book.set_faction(1, "british").is_err());
         book.set_ready(2, false).unwrap();
         assert!(!book.view_for(1).unwrap().queued, "a member who is not ready stops the search");
 
         // A third and fourth friend need a bigger queue; a fifth finds no room.
-        book.join(3, &code, "Cid", "soviet", "1", "").unwrap();
+        book.join(3, &code, &profile("Cid", TeamSize::TwoVTwo, "soviet", "1"), None).unwrap();
         assert_eq!(book.view_for(3).unwrap().mode, TeamSize::ThreeVThree);
-        book.join(4, &code, "Dee", "soviet", "1", "").unwrap();
-        assert!(book.join(5, &code, "Eve", "soviet", "1", "").is_err());
+        book.join(4, &code, &profile("Dee", TeamSize::TwoVTwo, "soviet", "1"), None).unwrap();
+        assert!(book.join(5, &code, &profile("Eve", TeamSize::TwoVTwo, "soviet", "1"), None).is_err());
         assert!(book.set_mode(1, TeamSize::TwoVTwo).is_err());
         assert!(book.kick(2, "Cid").is_err());
         assert_eq!(book.kick(1, "cid"), Ok(3));

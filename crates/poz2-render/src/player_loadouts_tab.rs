@@ -18,16 +18,20 @@ use poz2_net::SlotController;
 use poz2_sim::{PlayerState, RetailBulletin, RetailCommander};
 
 use crate::SimResource;
+use crate::accessibility::{NAME_GROUND, legible};
 use crate::gui::{self, PauseMenuState, UiIconBank};
 use crate::input::{PlayerControlState, claim_ui_pointer, handle_player_rts_input};
-use crate::lobby::LobbyState;
+use crate::lobby::widgets::button;
+use crate::lobby::{GOLD, LobbyState, MUTED, PAPER, ROW_BG, STEEL_EDGE};
 use crate::player_cards::{OddsBar, PlayerCardRegistry, PlayerCardView, PlayerNameLink, compact_badge_text, spawn_odds_bar};
 use crate::observer_hud::{
     HudChip, ObserverHud, ReplayNames, STRIPS, ViewerMode, bare_key, in_match, seat_color, seats_by_side, set_picture,
     set_text, spawn_line, spawn_picture, viewer_seat_is_ai, viewer_seat_name,
 };
 use crate::player_names::SeatPilot;
-use crate::ui_button::{Button, Interaction};
+use crate::ui_button::Interaction;
+use crate::ui_chrome::NoChrome;
+use crate::ui_theme::{DarkGround, Face, HudWindow, Skin, ThemedButton, hairline};
 use crate::postgame::{clip_chars, faction_crest_symbol};
 
 /// Shows or hides the tab.
@@ -41,14 +45,9 @@ const PANEL_W: f32 = 1448.0;
 const CARD_W: f32 = 706.0;
 const CELL_W: f32 = 226.0;
 
-const WINDOW_BG: Color = Color::srgba(0.045, 0.055, 0.065, 0.97);
-const CARD_BG: Color = Color::srgba(0.10, 0.115, 0.13, 0.92);
-const CELL_BG: Color = Color::srgba(0.0, 0.0, 0.0, 0.35);
+/// A cell stands in the dark of the window; the one that was picked is lit.
+const CELL_BG: Color = Color::srgba(1.0, 1.0, 1.0, 0.035);
 const ACTIVE_BG: Color = Color::srgba(0.42, 0.32, 0.10, 0.90);
-const EDGE: Color = Color::srgb(0.62, 0.58, 0.40);
-const GOLD: Color = Color::srgb(0.98, 0.82, 0.32);
-const TEXT: Color = Color::srgb(0.90, 0.92, 0.90);
-const DIM: Color = Color::srgb(0.62, 0.66, 0.68);
 
 /// Whether the tab is open.
 #[derive(Resource, Debug, Default)]
@@ -207,6 +206,8 @@ fn spawn_loadouts_tab(mut commands: Commands) {
     commands
         .spawn((
             LoadoutsRoot,
+            HudWindow,
+            DarkGround,
             crate::ui_clicks::ClicksLikeAWindow,
             Node {
                 position_type: PositionType::Absolute,
@@ -223,21 +224,23 @@ fn spawn_loadouts_tab(mut commands: Commands) {
         .with_children(|root| {
             root.spawn((
                 LoadoutsWindow,
+                Skin::Room,
                 Interaction::default(),
                 Node {
                     width: Val::Px(PANEL_W),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(6.0),
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(2.0)),
+                    padding: UiRect::all(Val::Px(13.0)),
+                    border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(WINDOW_BG),
-                BorderColor::all(EDGE),
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
                 FocusPolicy::Block,
             ))
             .with_children(|window| {
                 spawn_title_row(window);
+                hairline(window);
                 spawn_odds_bar(window, Val::Percent(100.0));
                 window.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|teams| {
                     for side in 0..2u8 {
@@ -249,7 +252,7 @@ fn spawn_loadouts_tab(mut commands: Commands) {
                                 ..default()
                             })
                             .with_children(|column| {
-                                spawn_line(column, CardText::TeamTitle(side), 14.0, GOLD, None);
+                                spawn_line(column, CardText::TeamTitle(side), 16.0, GOLD, None);
                                 for slot in 0..STRIPS as u8 {
                                     spawn_card(column, side, slot);
                                 }
@@ -271,27 +274,12 @@ fn spawn_title_row(window: &mut ChildSpawnerCommands<'_>) {
         .with_children(|title| {
             title.spawn((
                 Text::new("PLAYERS & LOADOUTS"),
-                TextFont { font_size: FontSize::Px(18.0), ..default() },
-                TextColor(TEXT),
+                TextFont { font_size: FontSize::Px(24.0), ..default() },
+                TextColor(PAPER),
                 crate::hud_panels::HudTitle,
             ));
-            title
-                .spawn((
-                    Button,
-                    LoadoutsClose,
-                    Node {
-                        height: Val::Px(26.0),
-                        padding: UiRect::horizontal(Val::Px(12.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BackgroundColor(CARD_BG),
-                    BorderColor::all(EDGE),
-                ))
-                .with_children(|button| {
-                    button.spawn((Text::new("CLOSE [L]"), TextFont { font_size: FontSize::Px(12.0), ..default() }, TextColor(TEXT)));
-                });
+            let close = (LoadoutsClose, ThemedButton::Chip);
+            button(title, close, "CLOSE [L]", (), Val::Px(96.0), 28.0, 16.0, ROW_BG, STEEL_EDGE);
         });
 }
 
@@ -308,6 +296,7 @@ fn spawn_card(column: &mut ChildSpawnerCommands<'_>, side: u8, slot: u8) {
     column
         .spawn((
             CardBox(side, slot),
+            NoChrome,
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),
@@ -316,8 +305,7 @@ fn spawn_card(column: &mut ChildSpawnerCommands<'_>, side: u8, slot: u8) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(CARD_BG),
-            BorderColor::all(DIM),
+            BorderColor::all(MUTED),
         ))
         .with_children(|card| {
             card.spawn(Node { column_gap: Val::Px(6.0), align_items: AlignItems::Center, ..default() }).with_children(
@@ -325,31 +313,31 @@ fn spawn_card(column: &mut ChildSpawnerCommands<'_>, side: u8, slot: u8) {
                     spawn_picture(head, CardIcon::Crest(side, slot), 24.0);
                     let link = (CardText::Name(side, slot), PlayerNameLink::default(), Interaction::default());
                     head.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|name| {
-                        spawn_line(name, link, 14.0, TEXT, Some(200.0));
-                        spawn_line(name, PilotTag(side, slot), 10.0, TEXT, None);
+                        spawn_line(name, link, 16.0, PAPER, Some(200.0));
+                        spawn_line(name, PilotTag(side, slot), 13.0, PAPER, None);
                     });
-                    spawn_line(head, CardText::Badge(side, slot), 12.0, GOLD, Some(104.0));
-                    spawn_line(head, CardText::Faction(side, slot), 11.0, DIM, Some(104.0));
-                    spawn_line(head, CardText::Status(side, slot), 11.0, DIM, Some(230.0));
+                    spawn_line(head, CardText::Badge(side, slot), 14.0, GOLD, Some(104.0));
+                    spawn_line(head, CardText::Faction(side, slot), 14.0, MUTED, Some(108.0));
+                    spawn_line(head, CardText::Status(side, slot), 14.0, MUTED, Some(234.0));
                 },
             );
             card.spawn(cells()).with_children(|row| {
                 for i in 0..LOADOUT as u8 {
-                    row.spawn((CommanderCell(side, slot, i), cell(40.0), BackgroundColor(CELL_BG))).with_children(
+                    row.spawn((CommanderCell(side, slot, i), NoChrome, cell(40.0), BackgroundColor(CELL_BG))).with_children(
                         |cell| {
                             spawn_picture(cell, CardIcon::Commander(side, slot, i), 34.0);
-                            wrapped(cell, CardText::Commander(side, slot, i), 11.0, TEXT, CELL_W - 46.0);
+                            wrapped(cell, CardText::Commander(side, slot, i), 14.0, PAPER, CELL_W - 46.0);
                         },
                     );
                 }
             });
             card.spawn(cells()).with_children(|row| {
                 for i in 0..LOADOUT as u8 {
-                    row.spawn((cell(50.0), BackgroundColor(CELL_BG))).with_children(|cell| {
+                    row.spawn((cell(62.0), NoChrome, BackgroundColor(CELL_BG))).with_children(|cell| {
                         spawn_picture(cell, CardIcon::Bulletin(side, slot, i), 26.0);
                         cell.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|text| {
-                            spawn_line(text, CardText::Bulletin(side, slot, i), 10.5, TEXT, Some(CELL_W - 38.0));
-                            wrapped(text, CardText::Effect(side, slot, i), 9.0, DIM, CELL_W - 38.0);
+                            spawn_line(text, CardText::Bulletin(side, slot, i), 14.0, PAPER, Some(CELL_W - 38.0));
+                            wrapped(text, CardText::Effect(side, slot, i), 12.0, MUTED, CELL_W - 38.0);
                         });
                     });
                 }
@@ -364,6 +352,7 @@ fn wrapped(parent: &mut ChildSpawnerCommands<'_>, marker: CardText, size: f32, c
         TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
         Node { width: Val::Px(width), ..default() },
+        Face::Strong,
         marker,
     ));
 }
@@ -440,7 +429,7 @@ fn paint_loadouts_tab(
         if node.display != want {
             node.display = want;
         }
-        border.set_if_neq(BorderColor::all(card.map_or(DIM, |c| c.color)));
+        border.set_if_neq(BorderColor::all(card.map_or(MUTED, |c| c.color)));
     }
     for (at, mut text, mut color, mut node) in &mut tag_q {
         let pilot = card(at.0, at.1).map_or(SeatPilot::Own, |c| c.pilot);
@@ -492,7 +481,7 @@ fn card_text(
 ) -> (String, Color) {
     let card = |side: u8, slot: u8| cards[usize::from(side)].get(usize::from(slot));
     let bulletin = |side, slot, i: u8| card(side, slot).and_then(|c| c.bulletins[usize::from(i)]);
-    let blank = (String::new(), DIM);
+    let blank = (String::new(), MUTED);
     match which {
         CardText::TeamTitle(side) => {
             let title = match (mode, side) {
@@ -503,24 +492,24 @@ fn card_text(
             };
             (title.to_string(), GOLD)
         }
-        CardText::Name(side, slot) => card(side, slot).map_or(blank, |c| (clip_chars(&c.name, 22), c.color)),
+        CardText::Name(side, slot) => card(side, slot).map_or(blank, |c| (crate::player_names::clip_name(&c.name, 22), legible(c.color, NAME_GROUND))),
         CardText::Badge(side, slot) => {
             let known = card(side, slot).and_then(|c| card_of(registry, c.player.as_deref()?));
             (known.map(compact_badge_text).unwrap_or_default(), GOLD)
         }
-        CardText::Faction(side, slot) => card(side, slot).map_or(blank, |c| (c.faction.to_string(), DIM)),
+        CardText::Faction(side, slot) => card(side, slot).map_or(blank, |c| (c.faction.to_string(), MUTED)),
         CardText::Status(side, slot) => card(side, slot)
-            .map_or(blank, |c| (c.commander_line(), if c.active.is_some() { GOLD } else { DIM })),
+            .map_or(blank, |c| (c.commander_line(), if c.active.is_some() { GOLD } else { MUTED })),
         CardText::Commander(side, slot, i) => card(side, slot).map_or(blank, |c| {
             let name = c.commanders[usize::from(i)].map_or("Empty slot", |c| c.name);
-            (clip_chars(name, 44), if c.is_active(usize::from(i)) { GOLD } else { TEXT })
+            (clip_chars(name, 44), if c.is_active(usize::from(i)) { GOLD } else { PAPER })
         }),
         CardText::Bulletin(side, slot, i) => match bulletin(side, slot, i) {
-            Some(b) => (clip_chars(b.name, 26), TEXT),
-            None => ("No bulletin".to_string(), DIM),
+            Some(b) => (clip_chars(b.name, 26), PAPER),
+            None => ("No bulletin".to_string(), MUTED),
         },
         CardText::Effect(side, slot, i) => {
-            (bulletin(side, slot, i).map_or(String::new(), |b| clip_chars(b.effect, 84)), DIM)
+            (bulletin(side, slot, i).map_or(String::new(), |b| clip_chars(b.effect, 84)), MUTED)
         }
     }
 }

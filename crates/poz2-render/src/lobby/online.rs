@@ -52,9 +52,10 @@ use super::{
 };
 use crate::party_and_ladder::{self, Sheet, SocialState};
 use crate::player_cards::{MatchFoundAlert, PlayerCardRegistry, PlayerCardView};
+use crate::player_names::is_own_name;
 use crate::site_ladder::{SiteLadder, merged, record_label};
 use crate::ui_button::{Button, Interaction};
-use crate::ui_chrome::{Chrome, NoChrome, Plate, Side, Tick};
+use crate::ui_chrome::{Chrome, NoChrome, Plate, Side};
 use widgets::row;
 
 /// Rows the Browse Matches list shows.
@@ -69,7 +70,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 pub const DIRECTORY_ENV: &str = "POZ2_SERVER_DIRECTORY";
 
 /// The AI levels with a name of their own; the stepper beside them reaches the rest.
-pub(super) const AI_PRESETS: [(&str, u8); 5] = [("Easy", 4), ("Standard", 8), ("Hard", 12), ("Expert", 16), ("Brutal", 20)];
+pub(crate) const AI_PRESETS: [(&str, u8); 5] = [("Easy", 4), ("Standard", 8), ("Hard", 12), ("Expert", 16), ("Brutal", 20)];
 
 pub(crate) const GOOD: Color = Color::srgb(0.45, 0.86, 0.40);
 pub(crate) const BAD: Color = Color::srgb(0.97, 0.34, 0.27);
@@ -140,7 +141,9 @@ pub struct KnownServer {
 enum CardAsked {
     Own,
     /// A player whose card is open, and the army to show on it.
-    Of { faction: String },
+    Of { name: String, faction: String },
+    /// Whoever has a name that was to be added as a friend.
+    Namesakes { name: String },
 }
 
 /// Where a room code leads.
@@ -857,7 +860,7 @@ impl OnlineState {
         if !self.automatch_open {
             return None;
         }
-        merged(&self.leaderboard, &self.site.army_board.rows, self.am_mode, LEADER_ROWS).into_iter().nth(i)
+        merged(&self.leaderboard, &self.site.army_board.rows, self.am_mode, LEADER_ROWS, &self.site.me).into_iter().nth(i)
     }
 
     /// The best of the local player's ladder rows.
@@ -1556,13 +1559,19 @@ pub(crate) fn look_up_card(online: &mut OnlineState, lobby: &LobbyState, row: &L
     ask_about(online, lobby, &row.name, row.mode, &row.faction);
 }
 
+/// Ask who has `name`, which several players do.
+pub(super) fn ask_namesakes(online: &mut OnlineState, name: &str) {
+    online.cards_asked.push_back(CardAsked::Namesakes { name: name.to_string() });
+    send_mm(online, DirectoryMsg::GetPlayerCard { name: name.to_string(), mode: online.am_mode, faction: None });
+}
+
 /// Bring what is known about the player called `name` up to date.
 pub(crate) fn ask_about(online: &mut OnlineState, lobby: &LobbyState, name: &str, mode: TeamSize, faction: &str) {
     online.site.refresh(name, lobby);
     if online.am_client.is_none() && online.pending_mm.is_none() {
         return;
     }
-    online.cards_asked.push_back(CardAsked::Of { faction: faction.to_string() });
+    online.cards_asked.push_back(CardAsked::Of { name: name.to_string(), faction: faction.to_string() });
     let faction = Some(faction.to_string()).filter(|f| !f.is_empty());
     send_mm(online, DirectoryMsg::GetPlayerCard { name: name.to_string(), mode, faction });
     let limit = crate::site_ladder::CAREER_MATCHES;
@@ -1576,13 +1585,17 @@ fn forget_sent_cards(online: &mut OnlineState) {
     online.cards_asked.drain(..sent);
 }
 
-fn card_arrived(online: &mut OnlineState, card: Option<PlayerCard>) {
+fn card_arrived(online: &mut OnlineState, lobby: &LobbyState, card: Option<PlayerCard>) {
     match online.cards_asked.pop_front() {
         Some(CardAsked::Own) => online.my_card = card,
         // Of a player the server has no card of, what is shown already stays.
-        Some(CardAsked::Of { faction }) => {
-            online.card_news = card.map(|card| PlayerCardView { faction, ..PlayerCardView::from_card(&card) });
+        Some(CardAsked::Of { name, faction }) => {
+            // Of several players of a bare name the server sends the first: nobody knows whether
+            // the open card is that one's.
+            let meant = card.filter(|card| card.namesakes.len() < 2 || poz2_net::split_tag(&name).is_some());
+            online.card_news = meant.map(|card| PlayerCardView { faction, ..PlayerCardView::from_card(&card) });
         }
+        Some(CardAsked::Namesakes { name }) => friends_ui::namesakes_arrived(online, lobby, &name, card.as_ref()),
         None => {}
     }
 }
@@ -1732,7 +1745,7 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             // Only a proven key has friends; everybody else would be refused.
             friends_ui::signed_in(online, verified);
         }
-        DirectoryMsg::PlayerCard(card) => card_arrived(online, card),
+        DirectoryMsg::PlayerCard(card) => card_arrived(online, lobby, card),
         DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue, room_id } => {
             match_called_off(online, lobby, &reason, &dodgers, priority_requeue, &room_id);
         }
@@ -1803,7 +1816,7 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
                 online.searching() && online.queue.is_none(),
             ) =>
         {
-            online.social.friends.refused(message);
+            friends_ui::refused(online, message);
         }
         // The search is sent again once the connection is back.
         DirectoryMsg::Error { message } if online.social.friends.is_list_refusal(&message) => {}
@@ -2273,13 +2286,30 @@ pub(crate) fn spawn_room_code(r: &mut ChildSpawnerCommands<'_>, min_height: f32,
 }
 
 /// The room this lobby is reached by, for its host to read out or copy; it shows while there is
-/// one. Under it, how a room or a join goes.
+/// one. The buttons have a column of their own, so the code keeps its lines when *Copy* comes.
 pub(super) fn spawn_lobby_room_code(col: &mut ChildSpawnerCommands<'_>) {
-    col.spawn((LobbyRoomCode, Node { display: Display::None, ..row(4.0) })).with_children(|r| {
+    const BUTTONS_W: f32 = 96.0;
+    let node = Node { display: Display::None, align_items: AlignItems::Stretch, ..row(4.0) };
+    col.spawn((LobbyRoomCode, node)).with_children(|r| {
         spawn_room_code(r, 28.0, 13.0);
-        button(r, M78Button::CopyCode, "Copy", None, Val::Px(58.0), 28.0, 12.0, ROW_BG, BRASS);
-        button(r, M78Button::HostP2p, "Close Room", None, Val::Px(96.0), 28.0, 12.0, STOP_BG, GO_EDGE);
+        let buttons = Node {
+            width: Val::Px(BUTTONS_W),
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::FlexEnd,
+            row_gap: Val::Px(4.0),
+            ..default()
+        };
+        r.spawn(buttons).with_children(|c| {
+            let full = Val::Percent(100.0);
+            button(c, M78Button::CopyCode, "Copy", None, full, 28.0, 12.0, ROW_BG, BRASS);
+            button(c, M78Button::HostP2p, "Close Room", None, full, 28.0, 12.0, STOP_BG, GO_EDGE);
+        });
     });
+}
+
+/// How a room or a join goes.
+pub(super) fn spawn_room_status(col: &mut ChildSpawnerCommands<'_>) {
     text_node(col, "", 12.0, MUTED, Some(M78Text::P2pStatus), None);
 }
 
@@ -2315,64 +2345,6 @@ fn spawn_host_toggle(r: &mut ChildSpawnerCommands<'_>) {
     }
 }
 
-/// *vs. Players* and *vs. AI*: either or both.
-pub(crate) fn spawn_opponents(r: &mut ChildSpawnerCommands<'_>) {
-    for (vs_ai, label) in [(false, "vs. Players"), (true, "vs. AI")] {
-        check_button(r, M78Button::AmOpponents(vs_ai), label, Val::Px(134.0), 38.0, 14.0);
-    }
-}
-
-/// The box of a [`check_button`]: its tick shows while the button is chosen.
-#[derive(Component)]
-pub(crate) struct CheckBox(M78Button);
-
-/// A button with a box that is ticked while it is on.
-pub(crate) fn check_button(r: &mut ChildSpawnerCommands<'_>, kind: M78Button, label: &str, width: Val, height: f32, size: f32) {
-    let node = Node {
-        width,
-        height: Val::Px(height),
-        flex_shrink: 0.0,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(9.0),
-        padding: UiRect::horizontal(Val::Px(10.0)),
-        overflow: Overflow::clip(),
-        ..default()
-    };
-    r.spawn((Button, kind, node, BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block)).with_children(|b| {
-        spawn_check_box(b, kind);
-        b.spawn((
-            Text::new(label),
-            TextFont { font_size: FontSize::Px(size), ..default() },
-            TextColor(BUTTON_TEXT),
-            TextLayout::linebreak(bevy::text::LineBreak::NoWrap),
-            FocusPolicy::Pass,
-            Pickable::IGNORE,
-        ));
-    });
-}
-
-pub(crate) fn spawn_check_box(b: &mut ChildSpawnerCommands<'_>, kind: M78Button) {
-    b.spawn((
-        Node {
-            width: Val::Px(20.0),
-            height: Val::Px(20.0),
-            flex_shrink: 0.0,
-            border: UiRect::all(Val::Px(2.0)),
-            padding: UiRect::all(Val::Px(1.0)),
-            ..default()
-        },
-        NoChrome,
-        BackgroundColor(FIELD_BG),
-        BorderColor::all(BRASS),
-        FocusPolicy::Pass,
-        Pickable::IGNORE,
-    ))
-    .with_children(|frame| {
-        let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-        frame.spawn((CheckBox(kind), Tick, node, Visibility::Hidden, FocusPolicy::Pass, Pickable::IGNORE));
-    });
-}
-
 /// Whether the choice behind a War Room button is made.
 pub(crate) fn chosen(online: &OnlineState, b: M78Button) -> bool {
     match b {
@@ -2393,28 +2365,6 @@ pub(crate) fn chosen(online: &OnlineState, b: M78Button) -> bool {
         }
         _ => false,
     }
-}
-
-/// The AI's level: five by name, all twenty by steps.
-pub(crate) fn spawn_ai_level_row(parent: &mut ChildSpawnerCommands<'_>) {
-    parent.spawn((AiLevelRow, Node { display: Display::None, ..row(4.0) })).with_children(|r| {
-        for (i, (label, _)) in AI_PRESETS.into_iter().enumerate() {
-            button(r, M78Button::AmAiPreset(i as u8), label, None, Val::Px(72.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
-        }
-        button(r, M78Button::AmAiLower, "-", None, Val::Px(28.0), 30.0, 15.0, ROW_BG, BRASS);
-        button(r, M78Button::AmAiHigher, "+", None, Val::Px(28.0), 30.0, 15.0, ROW_BG, BRASS);
-        text_node(r, "", 12.0, PAPER, Some(M78Text::AmAiLevel), Some(100.0));
-    });
-}
-
-pub(crate) fn spawn_launch_now(r: &mut ChildSpawnerCommands<'_>) {
-    let label = "LAUNCH NOW WITH AI";
-    button(r, M78Button::AmLaunchNow, label, None, Val::Px(300.0), 44.0, 14.0, GO, GO_EDGE);
-}
-
-pub(crate) fn spawn_link_steam(r: &mut ChildSpawnerCommands<'_>) {
-    let label = "Link Steam / Import CoH2 Rank";
-    button(r, M78Button::LinkSteam, label, None, Val::Px(250.0), 30.0, 13.0, ROW_BG, BRASS);
 }
 
 /// The riveted frame of an online window.
@@ -2577,6 +2527,7 @@ pub fn spawn_postgame_rank_badge(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             M78PostgameBadge,
+            crate::ui_theme::DarkGround,
             Node {
                 display: Display::None,
                 padding: UiRect::axes(Val::Px(14.0), Val::Px(4.0)),
@@ -2942,7 +2893,6 @@ pub fn sync_online_ui(
         &mut Node,
         (With<AiLevelRow>, Without<M78Layer>, Without<M78BrowserRow>, Without<M78Button>, Without<M78PostgameBadge>),
     >,
-    mut checks: Query<(&CheckBox, &mut Visibility)>,
     mut room_codes: Query<
         &mut Node,
         (
@@ -2957,10 +2907,6 @@ pub fn sync_online_ui(
 ) {
     for mut node in &mut room_codes {
         set_display(&mut node, online.room_code.is_some() || online.pending_host.is_some());
-    }
-    for (check, mut shown) in &mut checks {
-        let want = if chosen(&online, check.0) { Visibility::Inherited } else { Visibility::Hidden };
-        shown.set_if_neq(want);
     }
     for mut node in &mut ai_rows {
         set_display(&mut node, online.wants_ai());
@@ -3255,7 +3201,7 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
         },
         M78Text::AmLeader(i) => match online.army_row(usize::from(i)) {
             Some(r) => {
-                let me = r.name.eq_ignore_ascii_case(&lobby.player_name);
+                let me = is_own_name(&r.name, lobby);
                 (
                     format!(
                         "{}  {}  \u{b7}  {} ELO  \u{b7}  Lv {}  \u{b7}  {}",
@@ -3374,6 +3320,13 @@ pub fn stage_war_room_demo(online: &mut OnlineState) {
     super::friends_ui::stage_friends_demo(online);
 }
 
+impl OnlineState {
+    /// The lobby is on its way from one [`HostMode`] to another.
+    pub(crate) fn changes_host_mode(&self) -> bool {
+        self.switch.under_way()
+    }
+}
+
 /// A sample open room for the lobby shot.
 pub fn stage_room_demo(online: &mut OnlineState) {
     let code = RoomCode {
@@ -3412,6 +3365,12 @@ pub fn close_online_sheets(online: &mut OnlineState) {
     online.automatch_open = false;
     online.veto_modal_open = false;
     online.editing_search = false;
+    // What `stage_room_demo` put there.
+    if online.p2p_host.is_none() {
+        online.room_code = None;
+        online.reveal_room = false;
+        online.p2p_status.clear();
+    }
 }
 
 #[cfg(test)]

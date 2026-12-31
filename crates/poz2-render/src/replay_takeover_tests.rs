@@ -39,7 +39,7 @@ fn sheet(w: f32, h: f32, name: &str, replays: &[SavedReplay]) -> App {
     let dir = std::env::temp_dir().join(format!("poz2-takeover-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for replay in replays {
-        crate::lobby::save_autosave_replay_in(&dir, replay).unwrap();
+        crate::lobby::save_autosave_replay_in(&dir, replay, "").unwrap();
     }
     let mut app = lobby_app(w, h);
     app.add_systems(
@@ -113,6 +113,20 @@ fn another_build_is_warned_about() {
     let (line, tint) = build_badge("0.60.0+abc1234", &here);
     assert_eq!((line.as_str(), tint), ("Recorded on v0.60.0 (abc1234) \u{2014} older sim may diverge", WARN));
     assert_eq!(build_badge("", &here).1, WARN);
+}
+
+/// A replay of another build, or of other numbers under the same build (a mod, a game patch),
+/// says so and plays all the same.
+#[test]
+fn an_older_balance_build_gets_a_banner() {
+    use crate::lobby::{OLDER_BALANCE, older_balance_banner};
+    let here = poz2_version::wire_version();
+    assert_eq!(older_balance_banner(&here, &here, "aa", "aa"), None);
+    assert_eq!(older_balance_banner(&here, &here, "aa", "bb"), Some(OLDER_BALANCE));
+    assert_eq!(older_balance_banner("0.60.0+abc1234", &here, "", "bb"), Some(OLDER_BALANCE));
+    // Files from before either was noted, and a client without the game's files.
+    assert_eq!(older_balance_banner("", &here, "", "bb"), None);
+    assert_eq!(older_balance_banner(&here, &here, "aa", ""), None);
 }
 
 /// A 4v4 of long names fits at every size, both what was played and the way back into it.

@@ -6,6 +6,9 @@
 //! ([`spawn_squad_strip`]), and as a notice in the corner ([`FriendToast`]) that lies over every menu: an invitation, a
 //! friend request, or how the last click went. While the drawer is out it tells all of that itself.
 //!
+//! Friends go by their keys: two players may have one name. `Name#1234` says which is meant, and
+//! where a bare name does not, the drawer asks ([`namesakes`]).
+//!
 //! What waits for the player's answer ([`Line::Party`], [`Line::Request`]) always stands above the
 //! friends, under a header that counts it.
 //!
@@ -18,11 +21,16 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
-use poz2_net::{DirectoryMsg, FriendEntry, FriendRequestView, FriendStatus, MAX_PARTY, PartyProfile, TeamSize};
+use poz2_net::{
+    DirectoryMsg, FriendEntry, FriendRequestView, FriendStatus, MAX_PARTY, PartyProfile, PartyView, TeamSize, format_tag,
+    player_id_from_pubkey, split_tag, tag_is_of,
+};
+use poz2_version::same_name;
 
 use super::hints::Hint;
 use super::online::{OnlineState, connect_quietly, send_mm};
 use super::search_bar::SEARCH_BAR_H;
+use super::war_room::ByRoom;
 use super::widgets::{button, row, set_color, set_text, text};
 use super::{
     BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, button_hover_style,
@@ -32,6 +40,7 @@ use crate::audio::GameSfx;
 use crate::net_status::LobbyChime;
 use crate::party_and_ladder::{Field, Sheet, SocialButton, SocialText};
 use crate::player_cards::{CARD_Z, PlayerNameLink};
+use crate::player_names::{clip_name, is_own_name};
 use crate::postgame::clip_chars;
 use crate::ui_chrome::{Chrome, NoChrome, Plate};
 use crate::ui_button::{Button, Interaction};
@@ -39,9 +48,11 @@ use crate::ui_theme::{Face, Skin, ThemedButton};
 
 mod drawer;
 mod messages;
+mod namesakes;
 
-use drawer::press;
-
+pub(crate) use drawer::press;
+pub(super) use namesakes::{namesakes_arrived, refused};
+pub(crate) use namesakes::stage_namesakes_demo;
 pub(crate) use drawer::{Covers, DOCK_H, DOCK_ROOM, DrawerTab, leave_other_fields, spawn_dock, sync_drawer};
 pub(crate) use messages::{send_message, stage_messages_demo};
 
@@ -109,9 +120,22 @@ impl<'a> Line<'a> {
         }
     }
 
+    /// The name to ask about exactly this player with, from a server that knows tags.
+    fn full_name(&self) -> String {
+        match self {
+            Line::Party { from, .. } => (*from).to_string(),
+            _ if split_tag(self.name()).is_some_and(|(_, tag)| tag_is_of(&tag, self.key())) => self.name().to_string(),
+            _ => format_tag(self.name(), self.key()),
+        }
+    }
+
     fn waits(&self) -> bool {
         !matches!(self, Line::Friend(_))
     }
+}
+
+fn bare(name: &str) -> &str {
+    split_tag(name).map_or(name, |(bare, _)| bare)
 }
 
 /// The player's friends as the matchmaker last described them. Part of
@@ -146,6 +170,8 @@ pub(crate) struct FriendsState {
     without: Option<String>,
     /// Who was asked to be friends last. Taken back when the server refuses.
     requested: Option<String>,
+    /// Several players have the name that was to be added.
+    which: Option<namesakes::Which>,
     /// Since when an accepted invitation waits for its party, which lives on this connection.
     joining: Option<Instant>,
     pub(crate) mail: messages::Mail,
@@ -209,14 +235,16 @@ impl FriendsState {
     }
 
     /// Whether the player called `name` was the last to be asked, and nothing speaks against it.
+    /// They may have been asked by the bare name: it was theirs alone, or the server had refused.
     pub(crate) fn has_asked(&self, name: &str) -> bool {
-        self.requested.as_ref().is_some_and(|asked| asked.eq_ignore_ascii_case(name.trim()))
+        self.requested.as_ref().is_some_and(|asked| same_name(asked, name) || same_name(asked, bare(name)))
     }
 
-    pub(super) fn refused(&mut self, message: String) {
+    fn refused(&mut self, message: String) {
         self.asked = None;
         self.list_due = false;
         self.invited.clear();
+        self.which = None;
         (self.requested, self.joining) = (None, None);
         self.say(message, false);
     }
@@ -240,6 +268,7 @@ impl FriendsState {
         self.requests.clear();
         self.questions.clear();
         self.invited.clear();
+        self.which = None;
         (self.requested, self.joining) = (None, None);
         self.mail.forget();
     }
@@ -253,8 +282,34 @@ impl FriendsState {
         self.note.as_ref().map(|(line, ..)| line.as_str())
     }
 
+    /// Whether the player called `name` is on the list. A tag goes by the friend's key, also where
+    /// the list has no need to show it. Without one there is only the name to go by.
     pub(crate) fn is_friend(&self, name: &str) -> bool {
-        self.friends.iter().any(|f| f.name.eq_ignore_ascii_case(name.trim()))
+        self.friends.iter().any(|friend| match split_tag(name) {
+            Some((called, tag)) if tag_is_of(&tag, &friend.pubkey_hex) => same_name(called, bare(&friend.name)),
+            _ => same_name(name, &friend.name),
+        })
+    }
+
+    /// [`Self::is_friend`] for a player whose public ID may be known, which their name does not
+    /// change.
+    pub(crate) fn is_friend_id(&self, player_id: Option<&str>, name: &str) -> bool {
+        match player_id {
+            Some(id) => self.friends.iter().any(|friend| player_id_from_pubkey(&friend.pubkey_hex).as_deref() == Some(id)),
+            None => self.is_friend(name),
+        }
+    }
+
+    /// Whether `friend` is in `party`, whose members have names only: tagged where two of them have
+    /// the same one. A bare name that two friends have says nothing about either.
+    fn is_in(&self, party: &PartyView, friend: &FriendEntry) -> bool {
+        let name = bare(&friend.name);
+        let only = || self.friends.iter().filter(|other| same_name(bare(&other.name), name)).count() < 2;
+        let others = party.members.iter().enumerate().filter(|(i, _)| *i != party.you).map(|(_, member)| &member.name);
+        others.into_iter().any(|member| match split_tag(member) {
+            Some((called, tag)) => same_name(called, name) && tag_is_of(&tag, &friend.pubkey_hex) || same_name(member, &friend.name),
+            None => same_name(member, name) && only(),
+        })
     }
 
     /// Open requests first, then who is online, then the others, by name.
@@ -324,6 +379,7 @@ impl FriendsState {
     fn key_of(&self, button: FriendsButton) -> Option<&str> {
         match button {
             FriendsButton::Invite(list, i) => self.line(list, i),
+            FriendsButton::Pick(i) => return self.which.as_ref()?.picked(i),
             FriendsButton::Talk(i) => return self.chats().get(usize::from(i)).map(|friend| friend.pubkey_hex.as_str()),
             _ => self.asked_by(button),
         }
@@ -473,14 +529,19 @@ fn profile(online: &OnlineState, lobby: &LobbyState) -> PartyProfile {
     }
 }
 
-/// Ask the player called `name` to be friends.
+/// Ask the player called `name` to be friends, a bare name or `Name#1234`. A friend's bare name may
+/// also be somebody else's: the server knows, and it asks a friend no second time.
 pub(crate) fn add_friend(online: &mut OnlineState, lobby: &mut LobbyState, name: &str) {
     let name = name.trim().to_string();
+    let tagged = split_tag(&name).is_some();
+    let known = online.social.friends.is_friend(&name);
     let why_not = if name.is_empty() {
         Some("Type your friend's player name first.".to_string())
-    } else if name.eq_ignore_ascii_case(lobby.player_name.trim()) {
-        Some("That is you.".into())
-    } else if online.social.friends.is_friend(&name) {
+    } else if is_own_name(&name, lobby) && !tagged {
+        Some(format!("That is you. If your friend has the same name, add their tag: {name}#1234."))
+    } else if is_own_name(&name, lobby) {
+        Some("That is you. Your friends can add you by this name.".into())
+    } else if known && tagged {
         Some(format!("{name} is on your friends list already."))
     } else if online.social.friends.without.as_deref() == Some(online.matchmaker.as_str()) {
         Some("This server keeps no friends lists yet. Share a party code instead.".into())
@@ -494,8 +555,14 @@ pub(crate) fn add_friend(online: &mut OnlineState, lobby: &mut LobbyState, name:
     super::online::keep_matchmaker(online, lobby);
     send_mm(online, DirectoryMsg::AddFriend { target_name: name.clone() });
     online.social.friends.typed.clear();
+    online.social.friends.which = None;
     online.social.friends.requested = Some(name.clone());
-    online.social.friends.say(format!("Friend request on its way to {name}."), true);
+    let line = if known {
+        format!("{name} is on your friends list already. Asking for another player of that name...")
+    } else {
+        format!("Friend request on its way to {name}.")
+    };
+    online.social.friends.say(line, true);
 }
 
 /// Ask a friend into the party. The server opens one if there is none.
@@ -605,6 +672,9 @@ pub(crate) enum FriendsButton {
     /// The field a friend's name is typed in.
     Type(FriendList),
     Add,
+    /// The one who is meant, of several players of a name; or none of them.
+    Pick(u8),
+    PickNobody,
     /// The next friends of the drawer.
     More,
     Tab(DrawerTab),
@@ -682,22 +752,33 @@ fn one_line(parent: &mut ChildSpawnerCommands<'_>, size: f32, color: Color, role
 /// fill it. The friends, their invitations and their messages are in the drawer, the party's own
 /// settings on its sheet.
 pub(super) fn spawn_squad_strip(s: &mut ChildSpawnerCommands<'_>) {
-    s.spawn(Node { padding: UiRect::top(Val::Px(6.0)), ..row(10.0) }).with_children(|r| {
-        text(r, "", 20.0, PAPER, None, SocialText::SquadCount);
+    let (high, letters) = ([32.0, 42.0], [17.0, 22.0]);
+    s.spawn(row(10.0)).with_children(|r| {
+        let count = [20.0, 27.0];
+        text(r, "", count[0], PAPER, None, (SocialText::SquadCount, ByRoom::Letters(count)));
         r.spawn(Node { column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() }).with_children(|pips| {
+            let (wide, high) = ([9.0, 12.0], [17.0, 23.0]);
             for i in 0..MAX_PARTY as u8 {
-                let node = Node { width: Val::Px(9.0), height: Val::Px(17.0), border: UiRect::all(Val::Px(1.5)), ..default() };
-                pips.spawn((SquadPip(i), Skin::Pip(i == 0), node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE)));
+                let node = Node { width: Val::Px(wide[0]), height: Val::Px(high[0]), border: UiRect::all(Val::Px(1.5)), ..default() };
+                let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE));
+                pips.spawn((SquadPip(i), Skin::Pip(i == 0), ByRoom::Size(wide, high), node, flat));
             }
         });
         let add = (SocialButton::Open(Sheet::Friends), ThemedButton::Chip, Hint::line("Invite a friend into your squad."));
-        button(r, add, "+", (), Val::Px(30.0), 30.0, 19.0, ROW_BG, BRASS);
+        let plus = [19.0, 25.0];
+        button(r, (add, ByRoom::Size(high, high)), "+", ByRoom::Letters(plus), Val::Px(high[0]), high[0], plus[0], ROW_BG, BRASS);
         r.spawn(Node { flex_grow: 1.0, ..default() });
-        button(r, SocialButton::PartyReady, "READY", SocialText::ReadyLabel, Val::Px(92.0), 30.0, 17.0, GO, GO_EDGE);
-        let door = (SocialButton::Open(Sheet::Party), ThemedButton::Link);
-        button(r, door, "", SocialText::SquadDoor, Val::Px(100.0), 30.0, 17.0, ROW_BG, STEEL_EDGE);
+        let (wide, role) = ([92.0, 114.0], (SocialText::ReadyLabel, ByRoom::Letters(letters)));
+        let ready = (SocialButton::PartyReady, ByRoom::Size(wide, high));
+        button(r, ready, "READY", role, Val::Px(wide[0]), high[0], letters[0], GO, GO_EDGE);
+        let (wide, role) = ([100.0, 126.0], (SocialText::SquadDoor, ByRoom::Letters(letters)));
+        let door = (SocialButton::Open(Sheet::Party), ThemedButton::Link, ByRoom::Size(wide, high));
+        button(r, door, "", role, Val::Px(wide[0]), high[0], letters[0], ROW_BG, STEEL_EDGE);
     });
-    text(s, "", 13.0, MUTED, None, SocialText::PartyMembers);
+    let members = [13.0, 16.0];
+    // Kept while nobody is in it: the squad stays where it is when somebody joins.
+    s.spawn(Node { min_height: Val::Px(20.0), ..row(0.0) })
+        .with_children(|line| text(line, "", members[0], MUTED, None, (SocialText::PartyMembers, ByRoom::Letters(members))));
 }
 
 /// A place in the squad, by its number.
@@ -771,6 +852,12 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Friend
             let name = online.social.friends.typed.clone();
             add_friend(online, lobby, &name);
         }
+        FriendsButton::Pick(i) => {
+            if let Some(name) = friends.which.as_ref().and_then(|which| which.picked(i)).map(str::to_string) {
+                add_friend(online, lobby, &name);
+            }
+        }
+        FriendsButton::PickNobody => online.social.friends.which = None,
         FriendsButton::Invite(list, i) => {
             if let Some(Line::Friend(friend)) = friends.line(list, i) {
                 let (key, name) = (friend.pubkey_hex.clone(), friend.name.clone());
@@ -872,15 +959,34 @@ pub(super) fn stage_friends_demo(online: &mut OnlineState) {
     apply_message(online, DirectoryMsg::FriendsList { friends, incoming_requests: Vec::new() });
 }
 
+/// A sample squad of three with `leader` at its head.
+pub(crate) fn stage_squad_demo(online: &mut OnlineState, leader: &str) {
+    let member = |(i, name): (usize, &str)| poz2_net::PartyMember {
+        name: name.into(),
+        faction: "soviet".into(),
+        alt_faction: None,
+        ready: i > 0,
+    };
+    online.social.party = Some(poz2_net::PartyView {
+        code: "WMQ8KW".into(),
+        mode: poz2_net::TeamSize::TwoVTwo,
+        both_sides: true,
+        members: [leader, "Kowalski", "Baker"].into_iter().enumerate().map(member).collect(),
+        you: 0,
+        queued: false,
+        blocked: None,
+    });
+}
+
 fn toast_text(friends: &FriendsState) -> Option<(String, String, Color)> {
     match friends.questions.front() {
         Some(Question::Party { from, members, max, .. }) => Some((
-            format!("\u{2605} {} invited you to their Party ({members}/{max})", clip_chars(from, 24)),
+            format!("\u{2605} {} invited you to their Party ({members}/{max})", clip_name(from, 24)),
             "Accept to join them in the Automatch War Room.".into(),
             BRASS,
         )),
         Some(Question::Friend(request, _)) => Some((
-            format!("\u{2605} {} wants to be your friend", clip_chars(&request.from_name, 24)),
+            format!("\u{2605} {} wants to be your friend", clip_name(&request.from_name, 24)),
             "Friends see when you are online and can invite you into a party.".into(),
             BRASS,
         )),
@@ -890,14 +996,14 @@ fn toast_text(friends: &FriendsState) -> Option<(String, String, Color)> {
 
 fn empty_text(online: &OnlineState, lobby: &LobbyState) -> String {
     let friends = &online.social.friends;
-    if !friends.friends.is_empty() {
+    if !friends.friends.is_empty() || friends.which.is_some() {
         return String::new();
     }
     match () {
         () if friends.without.as_deref() == Some(online.matchmaker.as_str()) && online.am_client.is_some() => {
             "This server keeps no friends lists yet. A party code works everywhere."
         }
-        () if friends.listed => "Nobody here yet. Add a friend by their player name, or from their player card.",
+        () if friends.listed => "Nobody here yet. Add a friend by their player name, Name#1234 if several have it, or from their player card.",
         () if lobby.has_default_name() => "Pick a player name of your own in Options, Profile, to have a friends list.",
         () if online.dialing() || online.am_client.is_some() => "Asking for your friends...",
         () => "Not connected to the server. Your friends show once it answers.",
@@ -950,6 +1056,7 @@ pub(crate) fn sync_friends(
         skin.set_if_neq(Skin::Pip(usize::from(*i) < squad));
     }
     let room = |list: FriendList| match list {
+        FriendList::Drawer if friends.which.is_some() => 0,
         FriendList::Drawer => friends.room.friends,
         FriendList::Top | FriendList::Invites => drawer::cards_shown(friends, list),
     };
@@ -963,9 +1070,9 @@ pub(crate) fn sync_friends(
             _ => BRASS,
         }));
     }
-    let in_party = |name: &str| {
-        online.social.party.as_ref().is_some_and(|p| p.members.iter().any(|m| m.name.eq_ignore_ascii_case(name)))
-    };
+    let in_party = |friend: &FriendEntry| online.social.party.as_ref().is_some_and(|party| friends.is_in(party, friend));
+    // An older server knows its players by the bare name only.
+    let knows_tags = online.my_card.as_ref().is_some_and(|card| card.player_id.is_some());
     let typing_in =
         |list: FriendList| online.social.typing == Some(Field::FriendName) && friends.typed_in == Some(list);
     let full = online.social.party.as_ref().is_some_and(|p| p.members.len() >= MAX_PARTY || p.queued);
@@ -976,7 +1083,7 @@ pub(crate) fn sync_friends(
             FriendsButton::Invite(list, i) => match line(list, i) {
                 Some(Line::Friend(friend)) => {
                     let sent = friends.was_invited(&friend.pubkey_hex);
-                    let shown = friend.status != FriendStatus::Offline && !in_party(&friend.name) && !full;
+                    let shown = friend.status != FriendStatus::Offline && !in_party(friend) && !full;
                     if sent { (BRASS_DIM, BRASS, shown) } else { (GO, GO_EDGE, shown) }
                 }
                 _ => (GO, GO_EDGE, false),
@@ -986,8 +1093,10 @@ pub(crate) fn sync_friends(
             FriendsButton::Remove(i) => (ROW_BG, STEEL_EDGE, line(FriendList::Drawer, i).is_some()),
             FriendsButton::Type(list) => (FIELD_BG, if typing_in(list) { BRASS } else { STEEL_EDGE }, true),
             FriendsButton::Add => (ROW_BG, GO_EDGE, true),
+            FriendsButton::Pick(i) => (GO, GO_EDGE, namesakes::on_screen(friends, i)),
+            FriendsButton::PickNobody => (ROW_BG, STEEL_EDGE, true),
             FriendsButton::More => {
-                let more = friends.friends.len() > friends.room.friends;
+                let more = friends.friends.len() > friends.room.friends && friends.which.is_none();
                 (ROW_BG, STEEL_EDGE, more && online.social.drawer_tab == DrawerTab::Friends)
             }
             FriendsButton::Tab(tab) => (pick(tab == online.social.drawer_tab), STEEL_EDGE, true),
@@ -1010,6 +1119,7 @@ pub(crate) fn sync_friends(
         let about_somebody = matches!(
             kind,
             FriendsButton::Invite(..)
+                | FriendsButton::Pick(_)
                 | FriendsButton::Talk(_)
                 | FriendsButton::Accept(..)
                 | FriendsButton::Decline(..)
@@ -1026,18 +1136,20 @@ pub(crate) fn sync_friends(
     for (role, mut label, mut color, mut node, link) in &mut texts {
         let (value, tint) = match *role {
             FriendText::Name(list, i) => {
-                let name = line(list, i).map_or_else(String::new, |line| line.name().to_string());
-                if let Some(mut link) = link.filter(|link| link.0 != name) {
-                    link.0.clone_from(&name);
+                let line = line(list, i);
+                let name = line.map_or_else(String::new, |line| line.name().to_string());
+                let whose = line.filter(|_| knows_tags).map_or_else(|| name.clone(), |line| line.full_name());
+                if let Some(mut link) = link.filter(|link| link.0 != whose) {
+                    link.0 = whose;
                 }
                 let most = match list {
                     FriendList::Drawer => 18,
                     FriendList::Top | FriendList::Invites => 30,
                 };
-                (clip_chars(&name, most), PAPER)
+                (clip_name(&name, most), PAPER)
             }
             FriendText::Doing(list, i) => match line(list, i) {
-                Some(Line::Friend(friend)) if in_party(&friend.name) => ("In your party".into(), GO_EDGE),
+                Some(Line::Friend(friend)) if in_party(friend) => ("In your party".into(), GO_EDGE),
                 Some(Line::Friend(friend)) => {
                     let (doing, tint) = status_text(friend.status);
                     (doing.into(), if friend.status == FriendStatus::Offline { MUTED } else { tint })
@@ -1078,7 +1190,7 @@ pub(crate) fn sync_friends(
             FriendText::Typed(list) => match (typing_in(list), friends.typed_in == Some(list) && !friends.typed.is_empty()) {
                 (true, _) => (format!("{}_", friends.typed), BRASS),
                 (false, true) => (friends.typed.clone(), PAPER),
-                (false, false) => ("Player name...".into(), MUTED),
+                (false, false) => ("Name or Name#1234...".into(), MUTED),
             },
             FriendText::Empty => (empty_text(&online, &lobby), MUTED),
             FriendText::ToastTitle => toast.as_ref().map_or_else(Default::default, |(title, _, tint)| (title.clone(), *tint)),
@@ -1106,7 +1218,14 @@ impl Plugin for FriendsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (spawn_toast, drawer::spawn_drawer, spawn_dock)).add_systems(
             Update,
-            (handle_friend_buttons, sync_drawer, messages::show_messages, sync_friends)
+            (
+                handle_friend_buttons,
+                sync_drawer,
+                messages::show_messages,
+                namesakes::sync_namesakes,
+                sync_friends,
+                super::own_tag::sync_own_tag,
+            )
                 .chain()
                 .after(handle_lobby_ui_and_network)
                 .before(crate::open_lobby_server_session),

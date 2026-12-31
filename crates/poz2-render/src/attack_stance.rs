@@ -29,7 +29,7 @@ pub const STANCE_GUIDE: [(AttackStance, &str); 4] = [
 /// The guide, a line for each stance.
 pub(crate) fn spawn_stance_guide(p: &mut ChildSpawnerCommands<'_>) {
     for (stance, what) in STANCE_GUIDE {
-        let font = TextFont { font_size: FontSize::Px(12.0), ..default() };
+        let font = TextFont { font_size: FontSize::Px(14.0), ..default() };
         p.spawn((
             Text::new(format!("{}: ", stance.label())),
             font.clone(),
@@ -195,7 +195,7 @@ pub struct AttackStanceChipText;
 pub(crate) struct StanceTooltip;
 
 /// Width (px) of the tooltip.
-const STANCE_TOOLTIP_W: f32 = 380.0;
+const STANCE_TOOLTIP_W: f32 = 420.0;
 
 /// The [`STANCE_GUIDE`] over the hovered chip, clear of the window's edges.
 pub(crate) fn show_stance_tooltip(
@@ -239,8 +239,8 @@ pub(crate) fn show_stance_tooltip(
             spawn_stance_guide(p);
             p.spawn((
                 Text::new("Click: next stance. Right-click: back to the default in Options."),
-                TextFont { font_size: FontSize::Px(11.0), ..default() },
-                TextColor(Color::srgb(0.66, 0.68, 0.68)),
+                TextFont { font_size: FontSize::Px(13.0), ..default() },
+                TextColor(Color::srgb(0.74, 0.76, 0.76)),
                 Pickable::IGNORE,
             ));
         });
@@ -269,7 +269,7 @@ pub(crate) fn spawn_attack_stance_chip(header: &mut ChildSpawnerCommands) {
         ))
         .with_child((
             Text::new(""),
-            TextFont { font_size: FontSize::Px(11.0), ..default() },
+            TextFont { font_size: FontSize::Px(13.0), ..default() },
             TextLayout::no_wrap(),
             TextColor(Color::srgb(0.95, 0.86, 0.55)),
             AttackStanceChipText,

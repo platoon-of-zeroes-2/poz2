@@ -8,6 +8,7 @@
 use bevy::prelude::*;
 use poz2_sim::{ShotEvent, SimWorld, SquadId};
 
+use crate::battlefield_jump::BattleTime;
 use crate::{SimResource, SquadVisual};
 
 /// Spring stiffness and damping of the hull (per second squared, per second): about 1.7
@@ -169,14 +170,14 @@ pub(crate) struct PendingBlows {
 
 /// Rocks every hull a round strikes. `armor_strike_fx` draws what comes off the plate.
 pub(crate) fn rock_struck_hulls(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     mut pending: Local<PendingBlows>,
     mut hulls: Query<&mut SquadVisual>,
 ) {
     let world = &sim.world;
     for blow in &mut pending.blows {
-        blow.after -= time.delta_secs();
+        blow.after -= time.frame_secs(0.25);
     }
     if pending.tick != Some(world.tick) {
         pending.tick = Some(world.tick);

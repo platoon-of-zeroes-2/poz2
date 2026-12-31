@@ -14,7 +14,8 @@
 //! ([`Skin::Dossier`]); it never lies over an open wallpaper.
 //!
 //! Headings and buttons are set in a bold condensed face that ships with the program and running
-//! text in its wider sister ([`UiFonts`]). Under steel, running text keeps the game's own face.
+//! text in its wider sister ([`UiFonts`]). Under steel, the running text of the menus keeps the
+//! game's own face; that of a match does not, for it is read in the middle of a fight ([`HudWindow`]).
 
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -24,9 +25,10 @@ use bevy::ui::UiSystems;
 use bevy::ui::widget::NodeImageMode;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::accessibility::Health;
+use crate::accessibility::{Health, legible};
 use crate::engine_helpers::font_px;
 use crate::lobby::online::{BAD, GOOD, OFF_BG, STOP_BG, VETO_BG};
+use crate::postgame;
 use crate::typography::{BodyText, PaperText};
 use crate::lobby::loadout_cards::BADGE_INK;
 use crate::lobby::start_countdown::CANCEL_BG;
@@ -274,15 +276,19 @@ impl UiPalette {
             (LOCKED_TEXT, self.ink_muted),
             // On a strip of paper in the lobby; only steel has those.
             (INK, self.ink),
+            // The match report writes on paper in the riveted theme.
+            (postgame::INK, self.ink),
+            (postgame::LABEL_INK, self.ink_muted),
+            (postgame::HEADING_INK, self.accent),
+            (postgame::CRIMSON_INK, self.bad),
+            (postgame::GRADE_GOOD, self.good),
+            (postgame::GRADE_FAIR, self.accent),
         ];
         match known.into_iter().find(|(lobby, _)| same(*lobby, source)) {
             Some((_, ink)) => ink,
-            // A colour with a meaning of its own, like a friend's light, darkens on paper.
-            None if self.paper => {
-                let c = source.to_srgba();
-                Color::srgba(c.red * 0.42, c.green * 0.42, c.blue * 0.42, c.alpha)
-            }
-            None => source,
+            // A colour with a meaning of its own, like a friend's light or a player's name, keeps it
+            // and is made readable here: darker on paper, lighter on the dark.
+            None => legible(source, self.window),
         }
     }
 
@@ -302,8 +308,15 @@ impl UiPalette {
         let metal = if over { Color::linear_rgb(1.30, 1.27, 1.20) } else { Color::WHITE };
         match (look, tone) {
             // The metal stays, without light on it.
-            (ThemedButton::Cta, Tone::Off) => lit(none, self.ink_muted, Light::Brass, Color::linear_rgb(0.12, 0.115, 0.105)),
+            (ThemedButton::Cta, Tone::Off) => {
+                let ink = if self.paper { Self::parchment_night().ink_muted } else { self.ink_muted };
+                lit(none, ink, Light::Brass, Color::linear_rgb(0.12, 0.115, 0.105))
+            }
             (ThemedButton::Bare, _) => paint(none, none, self.ink),
+            (ThemedButton::Pill, _) => {
+                let lit = over || matches!(tone, Tone::On | Tone::Go);
+                paint(BATTLE_GLASS, if lit { self.accent } else { self.hairline }, if lit { self.accent } else { self.ink })
+            }
             (_, Tone::Off) => paint(none, none, self.ink_muted.with_alpha(0.62)),
             (ThemedButton::Link | ThemedButton::Tool, Tone::On) => paint(none, none, self.accent),
             (ThemedButton::Kit(_), _) => paint(none, if over { self.hairline } else { none }, self.ink),
@@ -327,9 +340,9 @@ impl UiPalette {
             (ThemedButton::Segment, Tone::On | Tone::Go) => lit(self.accent, self.ink, Light::Glow, glow(0.42)),
             (ThemedButton::Segment, _) if over => lit(none, self.ink, Light::Glow, glow(0.16)),
             (ThemedButton::Segment, _) => paint(none, none, self.ink_muted),
-            (ThemedButton::Line, Tone::On | Tone::Go) => lit(self.accent, self.ink, Light::Beam, glow(0.34)),
-            (ThemedButton::Line | ThemedButton::Entry, _) if over => lit(none, self.ink, Light::Beam, glow(0.18)),
-            (ThemedButton::Line | ThemedButton::Entry, _) => paint(none, none, self.ink_soft),
+            (ThemedButton::Line | ThemedButton::Row, Tone::On | Tone::Go) => lit(self.accent, self.ink, Light::Beam, glow(0.34)),
+            (ThemedButton::Line | ThemedButton::Row | ThemedButton::Entry, _) if over => lit(none, self.ink, Light::Beam, glow(0.18)),
+            (ThemedButton::Line | ThemedButton::Row | ThemedButton::Entry, _) => paint(none, none, self.ink_soft),
             (_, Tone::On | Tone::Go) => lit(self.accent, self.ink, Light::Glow, glow(if over { 0.55 } else { 0.42 })),
             _ => paint(
                 if over { self.well_lit } else { self.well },
@@ -415,6 +428,9 @@ impl Tone {
     }
 }
 
+/// What a [`ThemedButton::Pill`] puts between its letters and snow, mud or smoke.
+const BATTLE_GLASS: Color = Color::srgba(0.035, 0.032, 0.027, 0.78);
+
 /// The same colour, however see-through.
 fn same(a: Color, b: Color) -> bool {
     let (a, b) = (a.to_srgba(), b.to_srgba());
@@ -424,6 +440,12 @@ fn same(a: Color, b: Color) -> bool {
 /// Everything under this node wears the theme.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub(crate) struct ThemeRoot;
+
+/// A window of the match. It wears the theme as every [`ThemeRoot`] does, and its running text is
+/// set in the program's own face in all of them, like the rest of the HUD.
+#[derive(Component, Debug, Clone, Copy, Default)]
+#[require(ThemeRoot)]
+pub(crate) struct HudWindow;
 
 /// What stands on this node stands on something dark in every theme.
 #[derive(Component, Debug, Clone, Copy, Default)]
@@ -551,6 +573,8 @@ pub(crate) enum ThemedButton {
     Segment,
     /// A line of a list: a brass mark and a beam of light from the left while it is chosen.
     Line,
+    /// The same in a list with a line on every row: no plates there, not even in steel.
+    Row,
     /// Letters.
     Link,
     /// An army: its crest, and the brass line.
@@ -564,6 +588,8 @@ pub(crate) enum ThemedButton {
     /// A setting that opens a list or steps on: words on a ruled line, lit from below under the pointer.
     /// The line is brass while a name is written on it.
     Pick,
+    /// Letters on dark glass of their own: one that stands over the battlefield.
+    Pill,
     /// Letters that lead somewhere, on a plate of their own where there is steel.
     Tool,
     /// A commander or bulletin to pick, of the side it is for: lit while it is.
@@ -578,15 +604,15 @@ impl ThemedButton {
     /// The plate it wears in a riveted theme.
     fn plate(self) -> Option<Chrome> {
         match self {
-            Self::Chip | Self::Segment | Self::Line | Self::Cta | Self::Entry | Self::Pick | Self::Tool => Some(Chrome::Auto),
+            Self::Chip | Self::Segment | Self::Line | Self::Cta | Self::Entry | Self::Pick | Self::Tool | Self::Pill => Some(Chrome::Auto),
             Self::Card(side) | Self::Kit(side) => Some(Chrome::Slot(side)),
-            Self::Link | Self::Crest | Self::Tile | Self::Bare => None,
+            Self::Row | Self::Link | Self::Crest | Self::Tile | Self::Bare => None,
         }
     }
 
     /// Only its letters or its line change; a caption has no colour of its own.
     fn inks_every_label(self) -> bool {
-        matches!(self, Self::Segment | Self::Link | Self::Tool | Self::Crest | Self::Cta)
+        matches!(self, Self::Segment | Self::Link | Self::Tool | Self::Pill | Self::Crest | Self::Cta)
     }
 }
 
@@ -650,6 +676,23 @@ pub(crate) struct PaintedBox {
     light: Option<(Light, Color)>,
 }
 
+impl PaintedBox {
+    /// Give the button `fill` when it is another than last time. The theme has painted over that
+    /// one, so what stands on the button does not tell.
+    pub(crate) fn give(&self, on: &mut Mut<BackgroundColor>, fill: Color) {
+        if self.fill.source.unwrap_or(on.0) != fill {
+            on.0 = fill;
+        }
+    }
+
+    /// The same for its edge.
+    pub(crate) fn give_edge(&self, on: &mut Mut<BorderColor>, edge: Color) {
+        if self.edge.source.unwrap_or(on.top) != edge {
+            **on = BorderColor::all(edge);
+        }
+    }
+}
+
 /// What the lobby last gave a text of a themed screen.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub(crate) struct Inked {
@@ -660,7 +703,13 @@ pub(crate) struct Inked {
 /// A sheet of the theme with `body` in it.
 pub(crate) fn sheet(parent: &mut ChildSpawnerCommands<'_>, skin: Skin, node: Node, extra: impl Bundle, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     let node = Node { border: UiRect::all(Val::Px(1.0)), ..node };
-    parent.spawn((skin, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), extra)).with_children(|sheet| {
+    let scrolls = node.overflow != Overflow::visible();
+    let mut spawned = parent.spawn((skin, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), extra));
+    if scrolls {
+        // Or the paper ends where the padding begins.
+        spawned.insert(crate::ui_layout_fixes::FillsThePadding);
+    }
+    spawned.with_children(|sheet| {
         let whole = Node {
             position_type: PositionType::Absolute,
             // Laid out from inside the border but measured by the outer edge: both lines come off here.
@@ -809,7 +858,7 @@ pub(crate) struct UiFonts {
     pub strong: Handle<Font>,
     /// What is read at length, light on dark.
     pub body: Handle<Font>,
-    /// The same in ink on paper, which eats thin strokes.
+    /// The same in ink on paper, which eats thin strokes, and in the HUD, over a battlefield.
     pub paper: Handle<Font>,
 }
 
@@ -825,12 +874,14 @@ impl FromWorld for UiFonts {
 }
 
 impl UiFonts {
-    /// The face for `face` on `ground`. `retail` is whether the game's own running face is there.
-    fn of(&self, face: Face, ground: Ground, theme: UiTheme, retail: bool) -> Handle<Font> {
-        match face {
+    /// The face for a text. `retail` is whether the game's own running face is there.
+    fn of(&self, worn: Worn, theme: UiTheme, retail: bool) -> Handle<Font> {
+        match worn.face {
             Face::Display => self.display.clone(),
             Face::Strong => self.strong.clone(),
-            Face::Body => match theme.palette(ground) {
+            // Small, light and over a battlefield: the sturdier cut, whatever the theme.
+            Face::Body if worn.hud => self.paper.clone(),
+            Face::Body => match theme.palette(worn.ground) {
                 p if p.riveted_plates && retail => Handle::default(),
                 p if p.paper => self.paper.clone(),
                 _ => self.body.clone(),
@@ -853,12 +904,18 @@ pub(crate) struct DisplayType;
 
 /// The face a text was given and what it stands on, for the day the theme changes.
 #[derive(Component, Debug, Clone, Copy)]
-struct Worn(Face, Ground);
+pub(crate) struct Worn {
+    face: Face,
+    ground: Ground,
+    /// It belongs to the HUD: no theme sets it in the game's face.
+    hud: bool,
+}
 
 /// From this size on a line is a heading.
 const DISPLAY_PX: f32 = 16.0;
 
-/// Give new text its face before [`crate::typography`] gives it the game's serif.
+/// Give new text its face before [`crate::typography`] gives it the game's serif. What is no part
+/// of a themed screen is the HUD, so nothing in it can be forgotten.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn wear_faces(
     mut commands: Commands,
@@ -868,6 +925,7 @@ fn wear_faces(
     mut texts: Query<(Entity, &mut TextFont, Option<&Face>, Option<&LobbyLabelFit>, Has<PaperText>, Has<BodyText>), Added<TextFont>>,
     grounds: Grounds,
     display_type: Query<(), With<DisplayType>>,
+    windows: Query<(), With<HudWindow>>,
     buttons: Query<(), With<Button>>,
 ) {
     for (entity, mut font, face, fit, on_card, plain) in &mut texts {
@@ -876,16 +934,18 @@ fn wear_faces(
         }
         let ground = grounds.of(entity);
         let on_button = || grounds.parents.iter_ancestors(entity).take(3).any(|above| buttons.contains(above));
-        let ours = || ground.is_some() || grounds.parents.iter_ancestors(entity).any(|above| display_type.contains(above));
         let face = match face {
             Some(face) => *face,
-            None if !plain && (font_px(&font) >= DISPLAY_PX || on_button()) && ours() => Face::Display,
+            None if !plain && (font_px(&font) >= DISPLAY_PX || on_button()) => Face::Display,
             None => Face::Body,
         };
-        // Running text of the steel screens stays as it is.
-        let Some(ground) = ground.or((face != Face::Body).then_some(Ground::Dark)) else { continue };
-        commands.entity(entity).insert(Worn(face, ground));
-        let want = fonts.of(face, ground, *theme, retail.is_some());
+        let hud = match ground {
+            Some(_) => grounds.parents.iter_ancestors(entity).any(|above| windows.contains(above)),
+            None => !grounds.parents.iter_ancestors(entity).any(|above| display_type.contains(above)),
+        };
+        let worn = Worn { face, ground: ground.unwrap_or(Ground::Dark), hud };
+        commands.entity(entity).insert(worn);
+        let want = fonts.of(worn, *theme, retail.is_some());
         if want != Handle::default() {
             font.font = want.into();
             if let Some(fit) = fit.filter(|_| face != Face::Body) {
@@ -901,7 +961,7 @@ fn change_faces(fonts: Res<UiFonts>, theme: Res<UiTheme>, retail: Option<Res<cra
         return;
     }
     for (worn, mut font) in &mut texts {
-        let want = FontSource::from(fonts.of(worn.0, worn.1, *theme, retail.is_some()));
+        let want = FontSource::from(fonts.of(*worn, *theme, retail.is_some()));
         if font.font != want {
             font.font = want;
         }
@@ -910,7 +970,7 @@ fn change_faces(fonts: Res<UiFonts>, theme: Res<UiTheme>, retail: Option<Res<cra
 
 /// The size a caption in the condensed face has where its button is wide enough for it.
 #[derive(Component)]
-struct DisplayFit(f32);
+pub(crate) struct DisplayFit(pub f32);
 
 /// How wide the condensed face runs against the serif [`fit_label_font`] measures with.
 const CONDENSED: f32 = 0.74;

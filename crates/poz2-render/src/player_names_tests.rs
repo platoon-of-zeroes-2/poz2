@@ -325,3 +325,155 @@ fn a_lan_lobby_speaks_for_the_players_in_their_order() {
     note_lan_lobby(&mut other, &lobby);
     assert_eq!(other, [person("Anna", true), person("Boris", true)]);
 }
+
+// ---- players of one name ----------------------------------------------------------------
+
+fn key(n: u32) -> String {
+    format!("{n:064x}")
+}
+
+/// The tag of [`key`] `n`.
+fn tag(n: u32) -> String {
+    poz2_net::discriminator_from_pubkey(&key(n)).unwrap()
+}
+
+/// Two keys with the same tag.
+fn twins() -> (u32, u32) {
+    let mut seen = std::collections::HashMap::new();
+    (1..).find_map(|n| seen.insert(tag(n), n).map(|was| (was, n))).unwrap()
+}
+
+/// A session with a seat for each name, on alternating sides. Whoever has a key has a card.
+fn session(people: &[(&str, Option<u32>)]) -> SessionLobby {
+    let seat = |(i, (name, n)): (usize, &(&str, Option<u32>))| SessionSeat {
+        name: (*name).into(),
+        status: SeatStatus::Connected,
+        card: n.map(|n| PlayerCard {
+            name: (*name).into(),
+            player_id: poz2_net::player_id_from_pubkey(&key(n)),
+            discriminator: Some(tag(n)),
+            rank: 9,
+            ..PlayerCard::default()
+        }),
+        ..serde_json::from_value(serde_json::json!({
+            "player_id": i, "name": "", "team": i % 2, "start_position": i, "faction_code": "soviet", "status": "Open",
+        }))
+        .unwrap()
+    };
+    let seats: Vec<SessionSeat> = people.iter().enumerate().map(seat).collect();
+    serde_json::from_value(serde_json::json!({
+        "session_id": 1, "team_size": "TwoVTwo", "phase": "Lobby", "map": "a_map", "match_id": 1, "seed": 1, "tick_hz": 8,
+        "hash_interval": 8, "seats": seats,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn only_two_players_of_one_name_get_a_tag_in_a_lobby() {
+    let seats = |people: &[(&str, Option<u32>)]| names_apart(&session(people).seats);
+    assert_eq!(seats(&[("Anna", Some(1)), ("Boris", Some(2))]), ["Anna", "Boris"], "nobody to tell apart");
+    let of = |name: &str, n| format!("{name}#{}", tag(n));
+    assert_eq!(seats(&[("Anna", Some(1)), ("Boris", Some(2)), (" anna ", Some(3))]), [of("Anna", 1), "Boris".into(), of("anna", 3)]);
+    // An open seat, or one whose player came without a card.
+    assert_eq!(seats(&[("Anna", Some(1)), ("", None), ("Anna", None)]), [of("Anna", 1), "".into(), "Anna".into()]);
+    assert_eq!(seats(&[("Anna", None), ("Anna", None)]), ["Anna", "Anna"]);
+    // The same player on two seats is one player.
+    assert_eq!(seats(&[("Anna", Some(1)), ("Anna", Some(1))]), ["Anna", "Anna"]);
+
+    let (one, other) = twins();
+    let id = |n| format!("Anna#{}", poz2_net::player_id_from_pubkey(&key(n)).unwrap());
+    assert_eq!(seats(&[("Anna", Some(one)), ("Anna", Some(other))]), [id(one), id(other)]);
+}
+
+#[test]
+fn a_computer_of_the_same_name_is_nobodys_namesake() {
+    let mut session = session(&[("Anna", Some(1)), ("Anna", Some(2))]);
+    session.seats[1].ai_difficulty = Some(12);
+    assert_eq!(names_apart(&session.seats), ["Anna", "Anna"]);
+}
+
+#[test]
+fn a_name_never_gets_a_second_tag() {
+    let seats = |people: &[(&str, Option<u32>)]| names_apart(&session(people).seats);
+    let anna = format!("Anna#{}", tag(1));
+    assert_eq!(seats(&[(&anna, Some(1)), ("Anna", Some(2))]), [anna.clone(), format!("Anna#{}", tag(2))]);
+    assert_eq!(seats(&[(&anna, Some(1)), ("Boris", Some(2))])[0], "Anna", "nor one it does not need");
+    // Whoever calls themselves like somebody's tag is still told by their own.
+    assert_eq!(seats(&[(&anna, Some(2))]), [format!("{anna}#{}", tag(2))]);
+    // Twice through changes nothing.
+    let mut again = session(&[("Anna", Some(1)), ("Anna", Some(2))]);
+    let once = names_apart(&again.seats);
+    again.seats.iter_mut().zip(&once).for_each(|(seat, name)| seat.name.clone_from(name));
+    assert_eq!(names_apart(&again.seats), once);
+}
+
+/// The match takes its names from the lobby it starts from, and the HUD, the scoreboards and the
+/// recording take theirs from the match.
+#[test]
+fn a_match_calls_its_players_as_its_lobby_did() {
+    let lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    let names = |people: &[(&str, Option<u32>)]| {
+        let request = crate::session_launch_request(&session(people), Some(0), &lobby).unwrap();
+        let mut sim = four_v_four();
+        for (seat, slot) in sim.slot_controllers.iter_mut().zip(&request.lobby.slots) {
+            seat.clone_from(&slot.controller);
+        }
+        let recorded = crate::seat_names(&sim.slot_controllers);
+        let shown: Vec<String> = (0..people.len()).map(|i| PlayerName::of(&sim, i, None).text()).collect();
+        assert_eq!(recorded[..people.len()], shown);
+        shown
+    };
+    assert_eq!(names(&[("Anna", Some(1)), ("Boris", Some(2)), ("Clara", Some(3))]), ["Anna", "Boris", "Clara"]);
+    let [one, other] = [1, 2].map(|n| format!("Anna#{}", tag(n)));
+    assert_eq!(names(&[("Anna", Some(1)), ("Anna", Some(2)), ("Clara", Some(3))]), [one, other, "Clara".into()]);
+}
+
+#[test]
+fn a_name_that_is_cut_keeps_its_tag() {
+    assert_eq!(clip_name("Anna#1234", 9), "Anna#1234");
+    assert_eq!(clip_name("Oberfeldwebel#1234", 12), "Oberfe…#1234");
+    assert_eq!(clip_name("Oberfeldwebel", 8), "Oberfel…");
+    assert_eq!(clip_name("C#developers", 8), "C#devel…", "that is no tag");
+    let dropped = PlayerName { name: "Oberfeldwebel Longname#1234".into(), pilot: SeatPilot::DroppedAi };
+    assert_eq!(dropped.fitted(30), "Oberfeldw…#1234 (Dropped - AI)");
+}
+
+/// The server sends the plain name of whoever writes: the seats say which of them it is.
+#[test]
+fn a_chat_line_is_from_the_one_who_wrote_it() {
+    // Seats 0 and 2 are one team, 1 and 3 the other.
+    let session = session(&[("Anna", Some(1)), ("Anna", Some(2)), ("Boris", Some(3)), ("Clara", None)]);
+    let from = |me, sender: &str, team, echo| chat_sender(&session, me, sender, team, echo).map(|who| (who.name, who.full));
+    let [one, other] = [1, 2].map(|n| format!("Anna#{}", tag(n)));
+    assert_eq!(from(Some(2), "Anna", Some(0), false), Some((one.clone(), one)));
+    assert_eq!(from(Some(2), "Anna", Some(1), false), Some((other.clone(), other.clone())));
+    assert_eq!(from(Some(2), "Clara", Some(1), false), Some(("Clara".into(), "Clara".into())));
+    // A tag nobody needs to see still says whom a mute is about.
+    assert_eq!(from(Some(0), "Boris", Some(0), false), Some(("Boris".into(), format!("Boris#{}", tag(3)))));
+    // The player's own line comes back; the same words from the namesake over there are theirs.
+    assert_eq!(from(Some(0), "Anna", Some(0), true), None);
+    assert_eq!(from(Some(0), "Anna", Some(1), true), Some((other.clone(), other)));
+    // Spectators have no seat to look at.
+    assert_eq!(from(Some(0), "Anna", None, false), Some(("Anna".into(), "Anna".into())));
+}
+
+#[test]
+fn a_namesake_in_the_own_team_is_heard() {
+    let session = session(&[("Anna", Some(1)), ("Boris", None), ("Anna", Some(2))]);
+    let who = chat_sender(&session, Some(0), "Anna", Some(0), false).unwrap();
+    assert_eq!(who.name, format!("Anna#{}", tag(2)));
+}
+
+#[test]
+fn a_player_knows_their_own_name_with_and_without_the_tag() {
+    let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    lobby.player_name = "Anna".into();
+    assert!(is_own_name("anna ", &lobby) && !is_own_name("Anna#1234", &lobby), "without a key there is no tag");
+    let identity = poz2_net::PlayerIdentity::generate().unwrap();
+    let own = poz2_net::format_tag("Anna", &identity.pubkey_hex());
+    lobby.identity = Some(std::sync::Arc::new(identity));
+    let other = own.replace('#', "#1").chars().take(9).collect::<String>();
+    assert!(is_own_name(&own, &lobby) && is_own_name("Anna", &lobby));
+    assert!(other == own || !is_own_name(&other, &lobby), "{other} is not {own}");
+    assert!(!is_own_name(&own.replace("Anna", "Boris"), &lobby));
+}

@@ -253,6 +253,47 @@ pub fn overhead_health(share: f32, friendly: bool) -> Option<Color> {
 }
 
 // ---------------------------------------------------------------------------------------
+// Letters in a player's colour
+// ---------------------------------------------------------------------------------------
+
+/// The lightest thing the HUD writes a player's name on: its dark glass with snow behind it.
+pub(crate) const NAME_GROUND: Color = Color::srgb(0.17, 0.18, 0.20);
+/// The least contrast of a text with its ground (WCAG AA).
+const READABLE: f32 = 4.5;
+
+fn luminance(color: Color) -> f32 {
+    let c = color.to_linear();
+    0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue
+}
+
+/// How far two colours stand apart, from 1 to 21.
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `color` for letters on `ground`: lighter on a dark one and darker on paper, only as far as it
+/// takes to read them, and still the same hue. The army colours are made for uniforms, and a dark
+/// blue name on black cannot be read.
+pub(crate) fn legible(color: Color, ground: Color) -> Color {
+    let c = color.to_srgba();
+    let scaled = |k: f32| Color::srgb(c.red * k, c.green * k, c.blue * k);
+    let shade = |by: f32| {
+        if luminance(ground) >= 0.18 {
+            return scaled(1.0 - by);
+        }
+        // First as bright as the hue goes, and only then paler.
+        let bright = scaled(1.0 + (1.0 / c.red.max(c.green).max(c.blue).max(0.05) - 1.0) * (by * 2.0).min(1.0));
+        bright.mix(&Color::WHITE, (by * 2.0 - 1.0).max(0.0))
+    };
+    if contrast(color, ground) >= READABLE {
+        return color;
+    }
+    let read = (1..=40).map(|step| shade(step as f32 / 40.0)).find(|c| contrast(*c, ground) >= READABLE);
+    read.unwrap_or_else(|| shade(1.0)).with_alpha(c.alpha)
+}
+
+// ---------------------------------------------------------------------------------------
 // Cover shapes
 // ---------------------------------------------------------------------------------------
 

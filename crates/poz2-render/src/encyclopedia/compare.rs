@@ -87,6 +87,7 @@ pub(super) fn stat_rows(left: &Fielded, right: &Fielded, targets: &Targets) -> V
         stat("SQUAD HP", "", both(&|u| u.squad_hp), More),
         worded("ARMOR FRONT / REAR", words(&|u| armor_line(u.armor)), both(&|u| u.armor.0 + u.armor.1 * 0.001), More),
         worded("TARGET SIZE", words(&|u| format!("{:.2}", u.size)), both(&|u| u.size), Less),
+        worded("DAMAGE TAKEN", words(&|u| format!("{:.0}%", u.damage_taken * 100.0)), both(&|u| u.damage_taken), Less),
         worded("SPEED", words(&speed_line), both(&|u| if u.immobile { 0.0 } else { u.speed }), More),
         worded("SIGHT", words(&sight_line), sight, More),
         stat("RANGE", "m", both(&|u| u.main.range_far), More),

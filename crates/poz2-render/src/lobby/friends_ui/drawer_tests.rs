@@ -191,7 +191,8 @@ fn the_drawer_fits_every_window() {
                 match tab {
                     DrawerTab::Friends => {
                         assert_eq!(lines(&mut app, FriendList::Top), asked.min(TOP_CARDS), "{what}");
-                        assert!(lines(&mut app, FriendList::Drawer) >= friends.min(7), "{what}");
+                        // The player's own name and tag stand over them, in the room of one.
+                        assert!(lines(&mut app, FriendList::Drawer) >= friends.min(6), "{what}");
                     }
                     DrawerTab::Invites => assert!(lines(&mut app, FriendList::Invites) >= asked.min(6), "{what}"),
                     DrawerTab::Messages => assert_eq!(seen(&mut app, &FriendsButton::Type(FriendList::Drawer)), None, "no name to type"),

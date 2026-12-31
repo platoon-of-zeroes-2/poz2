@@ -11,7 +11,9 @@ struct Heard(Vec<&'static str>);
 
 fn listen(mut events: MessageReader<GameSfx>, mut heard: ResMut<Heard>) {
     heard.0.extend(events.read().map(|sfx| match sfx {
-        GameSfx::OpeningTick => "tick",
+        GameSfx::CountdownTick(3) => "three",
+        GameSfx::CountdownTick(2) => "two",
+        GameSfx::CountdownTick(1) => "one",
         GameSfx::BattleCommences => "start",
         _ => "other",
     }));
@@ -51,7 +53,7 @@ fn line(app: &mut App) -> Option<String> {
     app.world_mut().query_filtered::<&Text, With<OpeningLine>>().iter(app.world()).next().map(|t| t.0.clone())
 }
 
-/// Three seconds of 3, 2, 1 with a knock each, a start that is heard, and nothing left after.
+/// Three seconds of 3, 2, 1 with a pip each, a start that is heard, and nothing left after.
 /// The world of a match of one's own takes its first step when the count is over.
 #[test]
 fn a_local_match_counts_down_and_only_then_begins() {
@@ -65,11 +67,11 @@ fn a_local_match_counts_down_and_only_then_begins() {
     }
     lines.dedup();
     assert_eq!(lines, ["3", "2", "1"]);
-    assert_eq!(app.world().resource::<Heard>().0, ["tick"; 3]);
+    assert_eq!(app.world().resource::<Heard>().0, ["three", "two", "one"]);
     run_for(&mut app, 0.5);
     assert_eq!(line(&mut app).as_deref(), Some(COMMENCE_LINE));
     assert!(tick(&app) > 0, "the match runs under the last line");
-    assert_eq!(app.world().resource::<Heard>().0, ["tick", "tick", "tick", "start"]);
+    assert_eq!(app.world().resource::<Heard>().0, ["three", "two", "one", "start"]);
     run_for(&mut app, 2.0);
     assert_eq!(line(&mut app), None);
     assert!(app.world().resource::<MatchOpening>().0.is_none());
@@ -184,7 +186,7 @@ fn a_session_counts_when_its_server_says_so() {
     frame(&mut app, FRAME);
     assert!(!orders_are_locked());
     assert_eq!(line(&mut app).as_deref(), Some(COMMENCE_LINE));
-    assert_eq!(app.world().resource::<Heard>().0, ["tick", "tick", "tick", "start"]);
+    assert_eq!(app.world().resource::<Heard>().0, ["three", "two", "one", "start"]);
 }
 
 /// Who comes late to the count joins it where the others are, and who comes after it sees the

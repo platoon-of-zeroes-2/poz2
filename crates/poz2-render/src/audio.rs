@@ -64,8 +64,9 @@ pub enum GameSfx {
     MapPing,
     /// M72: someone joined, left, readied up, or the match starts.
     Lobby(LobbyChime),
-    /// A second of the count before a match begins.
-    OpeningTick,
+    /// This many seconds are left before a match: in the lobby once everybody is ready, and on
+    /// the battlefield before the first order. Each of the last three sounds higher.
+    CountdownTick(u8),
     /// The count is over: the match begins.
     BattleCommences,
     TrainUnit(SquadRole),
@@ -1274,7 +1275,7 @@ pub struct AudioBank {
     ui_ping: Vec<Handle<AudioSource>>,
     ui_train: Vec<Handle<AudioSource>>,
     ui_lobby: HashMap<LobbyChime, Handle<AudioSource>>,
-    opening_tick: Handle<AudioSource>,
+    countdown_ticks: [Handle<AudioSource>; COUNTDOWN_PITCHES.len()],
     /// The start of a match, a sound nothing else makes. Retail's hit already tells of the launch.
     opening_drum: Handle<AudioSource>,
     voice_conscript_sel: Vec<Handle<AudioSource>>,
@@ -1394,10 +1395,10 @@ impl AudioBank {
             p.m31.alert_chime = vec![voice_alerts::warning_tone()];
         }
         let mut made_up = |wav: Vec<u8>| up(&mut vec![wav]).pop().unwrap_or_default();
-        let (opening_tick, opening_drum) = (made_up(opening_tick_wav()), made_up(opening_drum_wav()));
+        let (countdown_ticks, opening_drum) = (COUNTDOWN_PITCHES.map(|hz| made_up(countdown_tick_wav(hz))), made_up(opening_drum_wav()));
         let bank = Self {
             speechless,
-            opening_tick,
+            countdown_ticks,
             opening_drum,
             music_ambient: up(&mut p.music_ambient),
             music_combat: up(&mut p.music_combat),
@@ -2307,15 +2308,31 @@ fn made_up_wav(secs: f32, level: impl Fn(f32) -> f32) -> Vec<u8> {
     wav
 }
 
-/// A second of the count before a match: a dry knock of wood.
-fn opening_tick_wav() -> Vec<u8> {
-    made_up_wav(0.22, |t| {
-        let ring = |hz: f32, fade: f32| (std::f32::consts::TAU * hz * t).sin() * (-fade * t).exp();
-        (0.55 * ring(880.0, 34.0) + 0.30 * ring(2210.0, 70.0) + 0.25 * ring(220.0, 26.0)) * (t / 0.002).min(1.0)
+/// The count before a match climbs a chord of D: every second before the last three, then three,
+/// two and one (Hz). [`opening_drum_wav`] lands on the D above.
+const COUNTDOWN_PITCHES: [f32; 4] = [440.0, 587.33, 739.99, 880.0];
+
+/// Which of [`COUNTDOWN_PITCHES`] sounds with `left` seconds to go.
+fn countdown_step(left: u8) -> usize {
+    COUNTDOWN_PITCHES.len().saturating_sub(usize::from(left.max(1)))
+}
+
+/// A second of the count before a match: the pip of a field radio, blown on a short horn. Nothing
+/// else in the game sounds like it, so it calls a player back who is looking elsewhere.
+fn countdown_tick_wav(hz: f32) -> Vec<u8> {
+    use std::f32::consts::TAU;
+    made_up_wav(0.30, |t| {
+        // Brass is brightest as it is blown.
+        let bright = 0.35 + 0.65 * (-9.0 * t).exp();
+        let horn: f32 = (1..6).map(|n| (TAU * hz * n as f32 * t).sin() * bright.powi(n - 1) / n as f32).sum();
+        let held = (t / 0.006).min(1.0) * ((0.17 - t) / 0.03).clamp(0.0, 1.0);
+        let knock = (TAU * 2210.0 * t).sin() * (-90.0 * t).exp() * (t / 0.002).min(1.0);
+        0.30 * horn * held + 0.16 * knock
     })
 }
 
-/// The start of a match: one deep drum under a rising fifth of horns.
+/// The start of a match: one deep drum under a rising fifth of horns, and the high D the count
+/// was climbing to.
 fn opening_drum_wav() -> Vec<u8> {
     use std::f32::consts::TAU;
     made_up_wav(1.8, |t| {
@@ -2326,7 +2343,7 @@ fn opening_drum_wav() -> Vec<u8> {
             let tone = (1..5).map(|n| (TAU * hz * n as f32 * t).sin() / (n * n) as f32).sum::<f32>();
             tone * (t / 0.05).min(1.0) * (-1.9 * t).exp()
         };
-        0.55 * drum * (t / 0.003).min(1.0) + 0.17 * horn(146.83, 0.0) + 0.17 * horn(220.0, 0.12)
+        0.55 * drum * (t / 0.003).min(1.0) + 0.17 * horn(146.83, 0.0) + 0.17 * horn(220.0, 0.12) + 0.12 * horn(1174.66, 0.02)
     })
 }
 
@@ -4145,10 +4162,11 @@ pub fn update_game_audio(
     mut combat_q: Query<&mut AudioSink, (With<CombatMusicTrack>, Without<AmbientMusicTrack>)>,
     mut engine_q: TankLoopQuery,
     mut timed_q: Query<(Entity, &mut TimedSfx)>,
-    (global_volume, options, ctrl): (
+    (global_volume, options, ctrl, keybinds): (
         Res<GlobalVolume>,
         Option<Res<crate::GameOptions>>,
         Option<Res<crate::input::PlayerControlState>>,
+        Option<Res<crate::keybinds::KeybindConfig>>,
     ),
     // Bevy caps a system at 16 parameters: the per-vehicle engine loops, the M38b
     // ambience bed, the M47 spatial listener and the battlefield's sounds share one tuple.
@@ -4209,7 +4227,8 @@ pub fn update_game_audio(
     if !typing && crate::mute_badge::mute_chord(&keys) {
         director.muted = !director.muted;
     }
-    if !typing && !in_menu && keys.just_pressed(KeyCode::KeyN) {
+    let taken = keybinds.is_some_and(|keybinds| keybinds.modal_open || keybinds.key_is_taken(KeyCode::KeyN));
+    if !typing && !in_menu && !taken && keys.just_pressed(KeyCode::KeyN) {
         director.music_enabled = !director.music_enabled;
     }
     let paused = music_is_off(&director, in_menu, options.as_deref());
@@ -4298,7 +4317,10 @@ pub fn update_game_audio(
                 let h = bank.ui_lobby.get(chime).cloned().or_else(|| director.pick(&bank.ui_event));
                 play_one_shot(&mut commands, h, 0.60);
             }
-            GameSfx::OpeningTick => play_one_shot(&mut commands, Some(bank.opening_tick.clone()), 0.70),
+            GameSfx::CountdownTick(left) => {
+                let pip = bank.countdown_ticks[countdown_step(*left)].clone();
+                play_one_shot(&mut commands, Some(pip), 0.85);
+            }
             GameSfx::BattleCommences => {
                 play_one_shot(&mut commands, Some(bank.opening_drum.clone()), 0.95);
             }
@@ -19098,6 +19120,31 @@ mod tests {
         assert!(start[0].1 > launch[0].1 && start[0].1 > 0.9, "well heard: {start:?}");
     }
 
+    /// Every second of the count has the sound of its own that a click never has.
+    #[test]
+    fn the_countdown_does_not_sound_like_a_click() {
+        let mut world = sounding_world();
+        let mut assets = Assets::<AudioSource>::default();
+        let mut clip = || assets.add(AudioSource { bytes: Vec::new().into() });
+        let (click, pips) = (clip(), std::array::from_fn(|_| clip()));
+        let mut bank = world.resource_mut::<AudioBank>();
+        bank.ui_click = vec![click.clone()];
+        bank.countdown_ticks = pips.clone();
+        let mut heard = Vec::new();
+        for left in [5, 4, 3, 2, 1] {
+            world.resource_mut::<Messages<GameSfx>>().write(GameSfx::CountdownTick(left));
+            hear(&mut world, &[]);
+            let sounds: Vec<_> = world.query::<(Entity, &AudioPlayer)>().iter(&world).map(|(e, sound)| (e, sound.0.clone())).collect();
+            world.resource_mut::<Messages<GameSfx>>().clear();
+            for (entity, sound) in sounds {
+                world.despawn(entity);
+                heard.push(sound);
+            }
+        }
+        assert_eq!(heard, [0, 0, 1, 2, 3].map(|i| pips[i].clone()));
+        assert!(!heard.contains(&click));
+    }
+
     #[test]
     fn a_match_without_music_leaves_the_menus_theirs() {
         let mut director = AudioDirector::default();
@@ -21963,6 +22010,23 @@ mod match_found_chime_tests {
         assert!(samples.last().unwrap().abs() * 32_768.0 < 50.0, "it ends in silence");
     }
 
+    /// The count climbs over its last three seconds, however long it is.
+    #[test]
+    fn the_count_climbs_to_the_start() {
+        let pitch = |left| COUNTDOWN_PITCHES[countdown_step(left)];
+        assert_eq!(pitch(5), pitch(4));
+        assert!(pitch(4) < pitch(3) && pitch(3) < pitch(2) && pitch(2) < pitch(1));
+        assert_eq!((pitch(0), pitch(255)), (pitch(1), pitch(4)), "whatever a server sends");
+        // The tone is there, not only in the table: it crosses zero as often as its pitch says.
+        use bevy::audio::Decodable;
+        for hz in COUNTDOWN_PITCHES {
+            let samples: Vec<f32> = AudioSource { bytes: countdown_tick_wav(hz).into() }.decoder().collect();
+            let held = &samples[4410..6615];
+            let crossings = held.windows(2).filter(|s| s[0] < 0.0 && s[1] >= 0.0).count() as f32;
+            assert!((crossings / 0.05 - hz).abs() < 45.0, "{hz} Hz: {crossings} in 50 ms");
+        }
+    }
+
     /// The count and the start of a match are heard, and the start stands out.
     #[test]
     fn the_made_up_opening_is_audible_and_never_clips() {
@@ -21974,7 +22038,10 @@ mod match_found_chime_tests {
             assert!(samples.last().unwrap().abs() < 0.002, "it ends in silence");
             samples.iter().map(|s| s * s).sum::<f32>()
         };
-        let (tick, start) = (heard(opening_tick_wav()), heard(opening_drum_wav()));
-        assert!(start > 8.0 * tick, "the start {start} against a tick {tick}");
+        let start = heard(opening_drum_wav());
+        for hz in COUNTDOWN_PITCHES {
+            let tick = heard(countdown_tick_wav(hz));
+            assert!(start > 3.0 * tick, "the start {start} against a tick {tick}");
+        }
     }
 }

@@ -26,6 +26,7 @@ use poz2_art::stamp::{self, STAMP_YAW, Stamp};
 use poz2_sim::{BaseModuleKind, BuildingKind, Faction, PlacedBuilding, SimWorld};
 use poz2_vfs::Vfs;
 
+use crate::battlefield_jump::BattleTime;
 use crate::ground_paint::{Canvas, Finish, Piece, Pose, Shelf, picture};
 use crate::scouted::Known;
 use crate::seated::{PaintPatch, PaintPatches, SkirtMeshes};
@@ -576,12 +577,12 @@ fn spread_sheets(
 
 fn fade_in(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     mut sheets: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &mut FadesIn)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (entity, material, mut since) in &mut sheets {
-        since.0 += time.delta_secs();
+        since.0 += time.frame_secs(0.25);
         let shown = (since.0 / FADE_IN_S).min(1.0);
         if let Some(mut material) = materials.get_mut(&material.0) {
             material.base_color.set_alpha(shown);

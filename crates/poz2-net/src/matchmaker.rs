@@ -20,7 +20,11 @@
 //! - **Against the AI.** The same queue also puts players of one side together against the AI.
 //!   These matches are not rated, and leaving one costs nothing.
 //! - **Identity.** Every connection is sent a challenge. Who signs it with their key holds their
-//!   name ([`IdentityStore`]): nobody else can queue under it.
+//!   name ([`IdentityStore`]): nobody without a key can queue under it. Several players may hold one
+//!   name. Everything a player owns goes by the key, and where two of one name are in sight, the
+//!   other one is shown as `Name#1234` ([`poz2_version::format_tag`]). The receiver always reads
+//!   their own name without a tag: clients find themselves by it. Wherever a client names a
+//!   player, it may use the tagged form.
 //! - **Parties.** Friends find each other with a party code and queue as one ([`PartyBook`]).
 //!   Whoever disconnects leaves the party and takes it out of the queue.
 //!   A party may search for both sides at once ([`PartyBook::set_both_sides`]); it plays on the
@@ -45,7 +49,7 @@
 //! [`DirectoryClient`] is the client side: one connection with a reader thread, polled from
 //! the Bevy frame loop without blocking. [`query_matches`] is the one-shot browser query.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +60,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow};
 use poz2_sim::stats_hash::short_hash;
+use poz2_version::{same_name, split_tag, tag_among, tag_is_of, tell_apart};
 
 use crate::automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
@@ -73,11 +78,11 @@ use crate::draft::TeamSize;
 use crate::friends::{FriendEntry, FriendRequestView, FriendStatus, FriendStore, RequestOutcome};
 use crate::geoip::GeoIp;
 use crate::identity::{
-    IdentityRecord, IdentityStore, PlayerIdentity, new_challenge, normalize_pubkey, player_id_of, verify_challenge,
+    IdentityRecord, IdentityStore, PlayerIdentity, name_key, new_challenge, normalize_pubkey, player_id_of, verify_challenge,
 };
 use crate::ladder::{
-    LADDER_FACTIONS, LadderChange, LadderKey, LadderStore, MatchHistory, MatchPlayer, MatchRecord, RatedPlayer,
-    faction_is_allied,
+    LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore, MatchHistory, MatchPlayer,
+    MatchRecord, PlayerCard, Rated, RatedPlayer, faction_is_allied, standing,
 };
 use crate::metrics::{AUTOMATCH, AUTOMATCH_VS_AI, Presence, ServerMetrics};
 use crate::outbox::{CLOSE_GRACE, Outbox, turn_away};
@@ -88,7 +93,7 @@ use crate::room_registry::RoomRegistry;
 use crate::server::{GameServer, SessionWatch};
 use crate::session::{AUTOMATCH_COUNTDOWN_MS, AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig, SpectatorPolicy};
 use crate::session_hub::SessionHub;
-use crate::session_proto::{SeatStatus, SessionPhase, room_id_of};
+use crate::session_proto::{SeatStatus, SessionPhase, SessionSeat, room_id_of};
 use crate::stats_check::{clean_hash, ranked_stats_refusal};
 
 /// Most rows one leaderboard request returns.
@@ -96,6 +101,9 @@ pub const MAX_LEADERBOARD_ROWS: u32 = 100;
 
 /// Most results one history request returns.
 pub const MAX_HISTORY_ROWS: u32 = 50;
+
+/// Most players of one name an answer lists or tells about.
+const MAX_NAMESAKES: usize = 8;
 
 /// A running automatch nobody is connected to is given up after this long.
 const ABANDONED_MS: u64 = 30_000;
@@ -256,7 +264,7 @@ struct State {
     presence: BTreeMap<String, FriendStatus>,
     /// The latest trouble with `identities.json`, so that it is logged once.
     identity_trouble: Option<String>,
-    /// Players (in lower case) whose next search comes first, and until when.
+    /// Players ([`Rated::id`]) whose next search comes first, and until when.
     let_down: BTreeMap<String, u64>,
     conns: BTreeMap<u64, Visitor>,
     next_conn: u64,
@@ -363,22 +371,28 @@ impl State {
         for live in self.matches.iter().filter(|m| m.called_off_ms.is_none() && m.finished_ms.is_none()) {
             let lobby = live.server.lobby();
             for p in live.pairing.players() {
-                let playing = lobby.seats.iter().any(|s| seated(s.status) && s.name.eq_ignore_ascii_case(&p.name));
+                let id = p.pubkey_hex.as_deref().and_then(player_id_of);
+                let theirs = |s: &SessionSeat| {
+                    same_name(&s.name, &p.name) && s.card.as_ref().is_none_or(|card| id.is_none() || card.player_id == id)
+                };
+                let playing = lobby.seats.iter().any(|s| seated(s.status) && theirs(s));
                 let on_the_way = !live.started && self.conns.contains_key(&p.conn);
                 if let Some(key) = p.pubkey_hex.as_ref().filter(|_| playing || on_the_way) {
                     seen.insert(key.clone(), FriendStatus::InMatch);
                 }
             }
         }
-        // A custom session knows names only, so they count just for players who are here as well.
+        // A custom session knows names only, so they count just for players who are here as well, and
+        // only while one alone of that name is.
         for lobby in self.custom.iter().filter(|w| !w.is_closed()).map(SessionWatch::lobby) {
             if lobby.phase != SessionPhase::InMatch {
                 continue;
             }
             for seat in lobby.seats.iter().filter(|s| seated(s.status) && s.ai_difficulty.is_none()) {
-                let owner = self.identities.owner_of(&seat.name).map(|owner| owner.pubkey_hex.to_ascii_lowercase());
-                if let Some(status) = owner.and_then(|key| seen.get_mut(&key)) {
-                    *status = FriendStatus::InMatch;
+                let holders = self.identities.holders_of(&seat.name).map(|holder| holder.pubkey_hex.to_ascii_lowercase());
+                let here: Vec<String> = holders.filter(|key| seen.contains_key(key)).collect();
+                if let [key] = &here[..] {
+                    seen.insert(key.clone(), FriendStatus::InMatch);
                 }
             }
         }
@@ -412,6 +426,11 @@ impl State {
             status: presence.get(friend).copied().unwrap_or_default(),
         };
         let mut friends: Vec<FriendEntry> = self.friends.friends_of(key).map(entry).collect();
+        let names: Vec<_> = friends.iter().map(|f| (f.name.as_str(), Some(f.pubkey_hex.as_str()))).collect();
+        let names = tell_apart(&names);
+        for (friend, name) in friends.iter_mut().zip(names) {
+            friend.name = name;
+        }
         friends.sort_by_cached_key(|friend| friend.name.to_lowercase());
         let requests = self.friends.requests_to(key).iter();
         let incoming_requests = requests.map(|r| self.request_view(&r.from, r.created_unix)).collect();
@@ -419,7 +438,12 @@ impl State {
     }
 
     fn request_view(&self, from: &str, created_unix: u64) -> FriendRequestView {
-        FriendRequestView { from_pubkey_hex: from.to_string(), from_name: self.name_of(from), created_unix }
+        // Whoever is asked must be able to tell a stranger from the friend whose name they took.
+        let name = self.name_of(from);
+        let holders = self.identities.holders_of(&name).map(|r| r.pubkey_hex.as_str());
+        let others: Vec<&str> = holders.filter(|key| !key.eq_ignore_ascii_case(from)).collect();
+        let from_name = tag_among(&name, Some(from), !others.is_empty(), others);
+        FriendRequestView { from_pubkey_hex: from.to_string(), from_name, created_unix }
     }
 
     /// Send each of `keys` their list of friends, if they are here.
@@ -473,14 +497,29 @@ impl State {
 
     /// Take in what `poz2-web` wrote to the book of players.
     fn refresh_identities(&mut self) {
-        let trouble = self.identities.refresh().err().map(|err| format!("{err:#}"));
+        let trouble = match self.identities.refresh() {
+            Ok(changed) => {
+                if changed {
+                    self.settle();
+                }
+                None
+            }
+            Err(err) => Some(format!("{err:#}")),
+        };
         if let Some(why) = trouble.as_ref().filter(|_| trouble != self.identity_trouble) {
             self.log.push(format!("player identities not reloaded: {why}"));
         }
         self.identity_trouble = trouble;
     }
 
-    /// `Err` when `name` belongs to a verified player and `conn` is somebody else.
+    /// Bring the ladder and the results in line with the book of players ([`LadderStore::settle`]).
+    fn settle(&mut self) {
+        if let Err(err) = self.ladder.settle(&self.identities, &mut self.history) {
+            self.log.push(format!("ladder not saved after a change to the player identities: {err:#}"));
+        }
+    }
+
+    /// `Err` when `name` belongs to a verified player and `conn` has proved no key.
     fn check_name(&mut self, conn: u64, name: &str) -> Result<(), String> {
         self.refresh_identities();
         self.identities.check_name(&player_name(name)?, self.pubkey_of(conn).as_deref())
@@ -498,28 +537,74 @@ impl State {
         Ok(())
     }
 
-    /// The book's record of the player who queues as `name` with the key they proved.
-    fn identity(&self, name: &str, pubkey: Option<&str>) -> Option<&IdentityRecord> {
-        let owner = self.identities.owner_of(name)?;
-        pubkey.is_some_and(|key| key.eq_ignore_ascii_case(&owner.pubkey_hex)).then_some(owner)
+    /// The book's record of the player with the key `who` proved, if they go by the name they hold.
+    fn identity(&self, who: Rated) -> Option<&IdentityRecord> {
+        let record = self.identities.get(who.pubkey_hex?).filter(|record| !record.revoked)?;
+        same_name(record.claimed_name(), who.name).then_some(record)
     }
 
-    /// Elo from the CoH2 standings `player` linked.
-    fn imported_elo(&self, player: &QueuedPlayer) -> Option<f64> {
-        self.identity(&player.name, player.pubkey_hex.as_deref())?.coh2_imported_elo
+    /// Elo from the CoH2 standings `who` linked, whatever they call themselves now.
+    fn imported_elo(&self, who: Rated) -> Option<f64> {
+        self.identities.get(who.pubkey_hex?).filter(|record| !record.revoked)?.coh2_imported_elo
+    }
+
+    /// Whom `text` can mean when `conn` asks about a player: with a tag (`Ann#1234`) the one it
+    /// belongs to. A bare name means the player on `conn` if it is theirs, else whoever of that name
+    /// is on the ladder, else everybody who holds it. Several are for the asker to choose from.
+    fn meant(&self, conn: u64, text: &str) -> Vec<(String, Option<String>)> {
+        if let Some((name, tag)) = split_tag(text) {
+            let mut tagged = self.players_called(name);
+            tagged.retain(|(_, key)| key.as_deref().is_some_and(|key| tag_is_of(&tag, key)));
+            if !tagged.is_empty() {
+                return tagged;
+            }
+        }
+        let mut found = self.players_called(text);
+        let me = self.pubkey_of(conn);
+        if me.is_some() && found.iter().any(|(_, key)| *key == me) {
+            found.retain(|(_, key)| *key == me);
+        }
+        let on_ladder = |(name, key): &(String, Option<String>)| {
+            let linked = key.as_deref().and_then(|key| self.identities.get(key)).is_some_and(IdentityRecord::steam_linked);
+            linked || self.ladder.best_standing(Rated::new(name, key.as_deref())).is_some()
+        };
+        if found.len() > 1 && found.iter().any(on_ladder) {
+            found.retain(on_ladder);
+        }
+        found
+    }
+
+    /// Everybody who holds the name or has ladder rows under it, with their key.
+    fn players_called(&self, name: &str) -> Vec<(String, Option<String>)> {
+        let holders = self.identities.holders_of(name).map(|r| (r.claimed_name(), Some(r.pubkey_hex.to_ascii_lowercase())));
+        let rated = self.ladder.players_called(name).map(|who| (who.name, who.pubkey_hex.map(str::to_string)));
+        let mut found: Vec<(String, Option<String>)> = Vec::new();
+        for (name, key) in holders.chain(rated) {
+            if !found.iter().any(|(_, known)| *known == key) {
+                found.push((name.to_string(), key));
+            }
+        }
+        found
+    }
+
+    /// The ladder rows of `rows`, with names for the player on `conn` to read.
+    fn rows_for(&self, conn: u64, rows: Vec<(u32, &LadderEntry)>) -> Vec<LadderStanding> {
+        let names = Names::new(self, conn);
+        rows.into_iter().map(|(at, e)| LadderStanding { name: names.shown(e.who()), ..standing(at, e) }).collect()
     }
 
     /// Put the key `conn` proved on its request, and rate it.
     fn rate(&self, conn: u64, mut req: AutomatchRequest) -> (AutomatchRequest, f64) {
         req.pubkey_hex = self.pubkey_of(conn);
-        let imported = self.identity(&req.name, req.pubkey_hex.as_deref()).and_then(|i| i.coh2_imported_elo);
-        let elo = self.ladder.seeded_elo(&LadderKey::new(&req.name, &req.faction, req.mode), imported);
+        let who = Rated::new(&req.name, req.pubkey_hex.as_deref());
+        let elo = self.ladder.seeded_elo(&LadderKey::of(who, &req.faction, req.mode), self.imported_elo(who));
         (req, elo)
     }
 
     /// Whoever was let down lately and could not be put back at once comes first now.
     fn use_priority(&mut self, conn: u64, name: &str, now: u64) {
-        if self.let_down.remove(&name.trim().to_lowercase()).is_some_and(|until| now < until) {
+        let player = Rated::new(name, self.pubkey_of(conn).as_deref()).id();
+        if self.let_down.remove(&player).is_some_and(|until| now < until) {
             self.queue.prioritize(conn);
         }
     }
@@ -583,6 +668,49 @@ impl State {
     }
 }
 
+/// What to call the players on lists that one client gets: `Name#1234` for whoever shares the name
+/// with somebody else on the ladder (rated, or with a Steam account) or with the client itself.
+struct Names<'a> {
+    state: &'a State,
+    /// The client's key.
+    viewer: Option<String>,
+    /// The keys on the ladder by [`name_key`], `None` for rows without one.
+    rated: HashMap<String, BTreeSet<Option<&'a str>>>,
+}
+
+impl<'a> Names<'a> {
+    fn new(state: &'a State, conn: u64) -> Self {
+        let mut rated: HashMap<String, BTreeSet<Option<&str>>> = HashMap::new();
+        for who in state.ladder.players() {
+            rated.entry(name_key(who.name)).or_default().insert(who.pubkey_hex);
+        }
+        Self { state, viewer: state.pubkey_of(conn), rated }
+    }
+
+    fn shown(&self, who: Rated) -> String {
+        let held = |key: &str| self.state.identities.get(key).map(IdentityRecord::claimed_name).filter(|name| !name.is_empty());
+        let name = who.pubkey_hex.and_then(held).unwrap_or(who.name);
+        if who.pubkey_hex.is_some() && who.pubkey_hex == self.viewer.as_deref() {
+            return name.to_string();
+        }
+        let mut others = self.rated.get(&name_key(name)).cloned().unwrap_or_default();
+        let linked = self.state.identities.holders_of(name).filter(|record| record.steam_linked());
+        others.extend(linked.map(|record| Some(record.pubkey_hex.as_str())));
+        let viewer = self.viewer.as_deref();
+        others.extend(viewer.filter(|key| held(key).is_some_and(|own| same_name(own, name))).map(Some));
+        others.remove(&who.pubkey_hex);
+        tag_among(name, who.pubkey_hex, !others.is_empty(), others.into_iter().flatten())
+    }
+}
+
+/// The names of a match's players, team 0 first, for the one on `conn` to read: `Name#1234` for
+/// another player who shares a name with somebody in the match.
+fn names_in(pairing: &AutomatchPairing, conn: u64) -> Vec<String> {
+    let players: Vec<_> = pairing.players().map(|p| (p.name.as_str(), p.pubkey_hex.as_deref())).collect();
+    let names = pairing.players().zip(tell_apart(&players));
+    names.map(|(p, name)| if p.conn == conn { p.name.clone() } else { name }).collect()
+}
+
 /// The matchmaker service of a `poz2-server`.
 #[must_use]
 pub struct MatchmakerServer {
@@ -644,6 +772,7 @@ impl MatchmakerServer {
             epoch: Instant::now(),
             threads: Mutex::new(Vec::new()),
         });
+        shared.lock().settle();
         let accept_shared = Arc::clone(&shared);
         shared.spawn("poz2-mm-accept".into(), move || accept_loop(listener, accept_shared))?;
         let clock_shared = Arc::clone(&shared);
@@ -926,9 +1055,16 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         }
         DirectoryMsg::GetPlayerCard { name, mode, faction } => {
             state.refresh_identities();
-            let owner = state.identities.owner_of(&name);
-            let known = owner.is_some() || state.ladder.knows(&name);
-            let card = known.then(|| state.ladder.player_card(&name, mode, faction.as_deref(), owner));
+            let found = state.meant(conn, &name);
+            let found: Vec<Rated> = found.iter().map(|(name, key)| Rated::new(name, key.as_deref())).collect();
+            let card = found.first().map(|&who| {
+                let card = state.ladder.player_card(who, mode, faction.as_deref(), state.identity(who));
+                let all: Vec<_> = found.iter().map(|who| (who.name, who.pubkey_hex)).collect();
+                let mut names = tell_apart(&all);
+                let name = if found.len() > 1 { names.remove(0) } else { Names::new(state, conn).shown(who) };
+                names.truncate(MAX_NAMESAKES);
+                PlayerCard { name, namesakes: if found.len() > 1 { names } else { Vec::new() }, ..card }
+            });
             state.send(conn, DirectoryMsg::PlayerCard(card));
         }
         DirectoryMsg::CancelAutomatch => match state.parties.code_of(conn) {
@@ -990,21 +1126,46 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
             }
         }
         DirectoryMsg::Leaderboard { mode, faction, limit } => {
-            let rows = state
-                .ladder
-                .leaderboard(mode, faction.as_deref(), limit.min(MAX_LEADERBOARD_ROWS) as usize);
+            let mut rows = state.ladder.places(mode, faction.as_deref());
+            rows.truncate(limit.min(MAX_LEADERBOARD_ROWS) as usize);
+            let rows = state.rows_for(conn, rows);
             state.send(conn, DirectoryMsg::LeaderboardRows { mode, faction, rows });
         }
         DirectoryMsg::Standings { name } => {
-            let rows = state.ladder.standings_of(&name);
+            let names = Names::new(state, conn);
+            let mut rows = Vec::new();
+            for (name, key) in state.meant(conn, &name).iter().take(MAX_NAMESAKES) {
+                let who = Rated::new(name, key.as_deref());
+                let theirs = state.ladder.standings_of(who).into_iter();
+                rows.extend(theirs.map(|row| LadderStanding { name: names.shown(who), ..row }));
+            }
+            rows.sort_by(|a, b| b.elo.total_cmp(&a.elo));
             state.send(conn, DirectoryMsg::StandingsRows { name, rows });
         }
         DirectoryMsg::LadderSearch { mode, name, limit } => {
-            let rows = state.ladder.search(mode, &name, limit.min(MAX_LEADERBOARD_ROWS) as usize);
+            let mut rows = state.ladder.found(mode, &name);
+            rows.truncate(limit.min(MAX_LEADERBOARD_ROWS) as usize);
+            let rows = state.rows_for(conn, rows);
             state.send(conn, DirectoryMsg::LadderSearchRows { mode, name, rows });
         }
         DirectoryMsg::MatchHistory { name, mode, limit } => {
-            let rows = state.history.recent(name.as_deref(), mode, limit.min(MAX_HISTORY_ROWS) as usize);
+            let ids = name.as_deref().map(|name| {
+                let mut ids: BTreeSet<String> =
+                    state.meant(conn, name).iter().map(|(name, key)| Rated::new(name, key.as_deref()).id()).collect();
+                if ids.is_empty() {
+                    // Nobody on the ladder: a result may still have the bare name.
+                    ids.insert(name_key(name));
+                }
+                ids
+            });
+            let names = Names::new(state, conn);
+            let mut rows = Vec::new();
+            for (mut record, keys) in state.history.recent_of(ids.as_ref(), mode, limit.min(MAX_HISTORY_ROWS) as usize) {
+                for (player, key) in record.players.iter_mut().zip(&keys) {
+                    player.name = names.shown(Rated::new(&player.name, key.as_deref()));
+                }
+                rows.push(record);
+            }
             state.send(conn, DirectoryMsg::MatchHistoryRows { name, mode, rows });
         }
         DirectoryMsg::RegisterRoomCode { ticket } => {
@@ -1093,6 +1254,10 @@ fn authenticate(state: &mut State, conn: u64, pubkey_hex: &str, signature_hex: &
     } else {
         Err("The signature does not fit your player key. Connect again.".to_string())
     };
+    if signed {
+        // The claim may also have read what `poz2-web` wrote.
+        state.settle();
+    }
     let known = normalize_pubkey(pubkey_hex).and_then(|key| state.identities.get(&key)).cloned();
     // A refused name does not make the key any less proven, a withdrawn key proves nothing.
     if signed
@@ -1110,7 +1275,10 @@ fn authenticate(state: &mut State, conn: u64, pubkey_hex: &str, signature_hex: &
         ok,
         verified: state.pubkey_of(conn).is_some(),
         steam_linked: record.steam_linked(),
-        global_elo: state.ladder.global_elo_for(record.claimed_name(), record.coh2_imported_elo),
+        global_elo: state.ladder.global_elo_for(
+            Rated::new(record.claimed_name(), Some(record.pubkey_hex.as_str()).filter(|key| !key.is_empty())),
+            record.coh2_imported_elo,
+        ),
         player_id: record.player_id,
         message,
     };
@@ -1226,7 +1394,8 @@ fn handle_party(
 fn open_party(cfg: &MatchmakerConfig, state: &mut State, conn: u64, who: &PartyProfile) -> Result<String, String> {
     check_stats(cfg, state, &who.name, &who.stats_hash)?;
     state.check_name(conn, &who.name)?;
-    let code = state.parties.create(conn, &who.name, who.mode, &who.faction, &who.client_version, &who.stats_hash)?;
+    let key = state.pubkey_of(conn);
+    let code = state.parties.create(conn, who, key.as_deref())?;
     state.count_in(conn, &who.client_version);
     stop_solo_search(state, conn);
     Ok(code)
@@ -1242,7 +1411,8 @@ fn join_party(
 ) -> Result<(), String> {
     check_stats(cfg, state, &who.name, &who.stats_hash)?;
     state.check_name(conn, &who.name)?;
-    state.parties.join(conn, code, &who.name, &who.faction, &who.client_version, &who.stats_hash)?;
+    let key = state.pubkey_of(conn);
+    state.parties.join(conn, code, who, key.as_deref())?;
     state.count_in(conn, &who.client_version);
     stop_solo_search(state, conn);
     Ok(())
@@ -1348,11 +1518,7 @@ fn handle_friends(state: &mut State, conn: u64, msg: DirectoryMsg) -> Result<(),
     let (me, _) = state.verified_player(conn, "A friends list")?;
     match msg {
         DirectoryMsg::AddFriend { target_name } => {
-            let name = player_name(&target_name).map_err(|_| "Type the name of a player first.")?;
-            let target = state.identities.owner_of(&name).map(|owner| owner.pubkey_hex.to_ascii_lowercase());
-            let target = target.ok_or_else(|| {
-                format!("No verified player is called \"{name}\". They have to connect to this server under that name first.")
-            })?;
+            let target = friend_called(&state.identities, &me, &target_name)?;
             let now_unix = unix_now();
             let asked = state.friends.request(&me, &target, now_unix);
             match state.friends_saved(asked)?? {
@@ -1385,6 +1551,40 @@ fn handle_friends(state: &mut State, conn: u64, msg: DirectoryMsg) -> Result<(),
         _ => state.send(conn, state.friends_list(&me, &state.presence_now())),
     }
     Ok(())
+}
+
+/// The key of the player `me` means by `text`: a name that one other player holds, or a name with
+/// a tag (`Ann#1234`). `Err` is what to tell them, with the names to choose from when there are
+/// several. It speaks of a friend, by which clients know what the refusal is about: any other one
+/// would end their search for a match.
+fn friend_called(book: &IdentityStore, me: &str, text: &str) -> Result<String, String> {
+    let name = player_name(text).map_err(|_| "Type the name of a player first.")?;
+    // The tag comes off before a long name is cut.
+    let tagged = split_tag(text).and_then(|(name, tag)| Some(format!("{}#{tag}", player_name(name).ok()?)));
+    let mut found = tagged.map(|text| book.find(&text)).unwrap_or_default();
+    if found.is_empty() {
+        found = book.find(&name);
+    }
+    let others: Vec<&IdentityRecord> = found.iter().copied().filter(|r| !r.pubkey_hex.eq_ignore_ascii_case(me)).collect();
+    match (&others[..], found.is_empty()) {
+        ([one], _) => Ok(one.pubkey_hex.to_ascii_lowercase()),
+        // The book of friends has words for this.
+        ([], false) => Ok(me.to_string()),
+        ([], true) => Err(format!(
+            "No verified player is called \"{name}\". They have to connect to this server under that name first."
+        )),
+        (several, _) => {
+            let all: Vec<_> = several.iter().map(|r| (r.claimed_name(), Some(r.pubkey_hex.as_str()))).collect();
+            let names = tell_apart(&all);
+            let more = names.len().saturating_sub(MAX_NAMESAKES);
+            let more = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+            Err(format!(
+                "{} players are called \"{name}\". Add your friend by name and tag: {}{more}.",
+                names.len(),
+                names[..names.len().min(MAX_NAMESAKES)].join(", ")
+            ))
+        }
+    }
 }
 
 /// Why a direct message goes nowhere, and what to tell the sender.
@@ -1592,9 +1792,10 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     live.finished_ms = Some(now);
                     results.push((i, winning_team, live.server.current_tick()));
                 }
-                ServerEvent::AutomatchDodged { dodgers, reached, .. } if live.called_off_ms.is_none() => {
+                ServerEvent::AutomatchDodged { dodgers, dodger_keys, reached, .. } if live.called_off_ms.is_none() => {
                     live.called_off_ms = Some(now);
                     let (room_id, port) = (room_id_of(live.server.session_id()), live.server.local_addr().port());
+                    let dodgers = dodgers.into_iter().zip(dodger_keys).collect();
                     called_off.push(CalledOff { pairing: live.pairing.clone(), dodgers, reached, room_id, port });
                 }
                 _ => {}
@@ -1623,7 +1824,8 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     name: p.name.clone(),
                     faction: p.faction.clone(),
                     party: p.party.as_ref().and_then(|code| tags.get(code)).copied(),
-                    imported_elo: state.imported_elo(p),
+                    imported_elo: state.imported_elo(p.who()),
+                    pubkey_hex: p.pubkey_hex.clone(),
                 })
                 .collect()
         });
@@ -1648,11 +1850,17 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     ended_unix: unix_now(),
                     players: history_players(&pairing, &changes),
                 };
-                if let Err(err) = state.history.push(record) {
+                let keys = pairing.players().map(|p| p.pubkey_hex.clone()).collect();
+                if let Err(err) = state.history.push_with_keys(record, keys) {
                     state.log.push(format!("match history save failed: {err:#}"));
                 }
+                state.settle();
                 for (_, conn) in &players {
-                    state.send(*conn, DirectoryMsg::LadderUpdate(changes.clone()));
+                    let mut changes = changes.clone();
+                    for (change, name) in changes.iter_mut().zip(names_in(&pairing, *conn)) {
+                        change.name = name;
+                    }
+                    state.send(*conn, DirectoryMsg::LadderUpdate(changes));
                 }
             }
             Err(err) => state.log.push(format!("ladder save failed: {err:#}")),
@@ -1710,8 +1918,8 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
 /// A match that was made and does not take place.
 struct CalledOff {
     pairing: AutomatchPairing,
-    /// Who left the room or never came.
-    dodgers: Vec<String>,
+    /// Who left the room or never came: the name, and the key if they had proved one.
+    dodgers: Vec<(String, Option<String>)>,
     /// Somebody got into the room.
     reached: bool,
     room_id: String,
@@ -1728,7 +1936,7 @@ fn call_off(state: &mut State, news: &CalledOff, now: u64) {
         state.log.push(format!("automatch {mode} called off: nobody reached the room on port {port}; is it open?"));
         for p in pairing.players() {
             // Searching on by itself would go round in circles for as long as the port is shut.
-            state.let_down.insert(p.name.to_lowercase(), now + PRIORITY_KEPT_MS);
+            state.let_down.insert(p.who().id(), now + PRIORITY_KEPT_MS);
             let msg = DirectoryMsg::MatchAborted {
                 reason: UNREACHED.into(),
                 dodgers: Vec::new(),
@@ -1739,8 +1947,12 @@ fn call_off(state: &mut State, news: &CalledOff, now: u64) {
         }
         return;
     }
-    let dodged = |p: &QueuedPlayer| dodgers.iter().any(|name| name.eq_ignore_ascii_case(&p.name));
-    let who = dodgers.join(", ");
+    let dodged = |p: &QueuedPlayer| dodgers.iter().any(|(name, key)| Rated::new(name, key.as_deref()).id() == p.who().id());
+    // As the player on `conn` knows them.
+    let dodgers_for = |conn: u64| -> Vec<String> {
+        pairing.players().zip(names_in(pairing, conn)).filter(|(p, _)| dodged(p)).map(|(_, name)| name).collect()
+    };
+    let who = dodgers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
     state.log.push(match dodgers[..] {
         [] => format!("automatch {} called off", pairing.mode.label()),
         _ => format!("automatch {} called off: {who} left or did not join", pairing.mode.label()),
@@ -1748,8 +1960,8 @@ fn call_off(state: &mut State, news: &CalledOff, now: u64) {
     for p in pairing.players().filter(|p| dodged(p)) {
         let mut reason = "You left a matched game before it started.".to_string();
         if pairing.ai_difficulty.is_none() {
-            let imported = state.imported_elo(p);
-            let key = LadderKey::new(&p.name, &p.faction, pairing.mode);
+            let imported = state.imported_elo(p.who());
+            let key = LadderKey::of(p.who(), &p.faction, pairing.mode);
             match state.ladder.apply_dodge_penalty(&key, imported) {
                 Ok((old, new)) => {
                     reason += &format!(" It cost you {:.0} Elo.", old - new);
@@ -1758,19 +1970,20 @@ fn call_off(state: &mut State, news: &CalledOff, now: u64) {
                 Err(err) => state.log.push(format!("ladder save failed: {err:#}")),
             }
         }
-        let (dodgers, room_id) = (dodgers.clone(), room_id.clone());
+        let (dodgers, room_id) = (dodgers_for(p.conn), room_id.clone());
         state.send(p.conn, DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue: false, room_id });
     }
     let stayers: Vec<&QueuedPlayer> = pairing.players().filter(|p| !dodged(p)).collect();
     // Nobody left: the players' builds differ, and searching again would end the same way.
     let priority_requeue = !dodgers.is_empty();
-    let reason = if priority_requeue {
-        format!("{who} left or did not join. You keep your Elo and your place at the front of the queue.")
-    } else {
-        "The match was called off: the players run different POZ2 builds.".to_string()
-    };
     for p in &stayers {
-        let (reason, dodgers, room_id) = (reason.clone(), dodgers.clone(), room_id.clone());
+        let (dodgers, room_id) = (dodgers_for(p.conn), room_id.clone());
+        let reason = if priority_requeue {
+            let who = dodgers.join(", ");
+            format!("{who} left or did not join. You keep your Elo and your place at the front of the queue.")
+        } else {
+            "The match was called off: the players run different POZ2 builds.".to_string()
+        };
         state.send(p.conn, DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue, room_id });
     }
     if !priority_requeue {
@@ -1791,7 +2004,7 @@ fn call_off(state: &mut State, news: &CalledOff, now: u64) {
             }
         } else {
             for p in &group {
-                state.let_down.insert(p.name.to_lowercase(), now + PRIORITY_KEPT_MS);
+                state.let_down.insert(p.who().id(), now + PRIORITY_KEPT_MS);
             }
         }
         if let Some(code) = &group[0].party {
@@ -1834,9 +2047,9 @@ fn seats(state: &State, pairing: &AutomatchPairing) -> Vec<ReservedSeat> {
     let mut seats = Vec::new();
     for (team, players) in pairing.teams.iter().enumerate() {
         for p in players {
-            let identity = state.identity(&p.name, p.pubkey_hex.as_deref());
+            let identity = state.identity(p.who());
             // One army's record would tell the other team which army it is.
-            let mut card = state.ladder.player_card(&p.name, pairing.mode, None, identity);
+            let mut card = state.ladder.player_card(p.who(), pairing.mode, None, identity);
             card.party_tag = p.party.as_ref().and_then(|code| tags.get(code)).copied();
             // The card has the Steam account's country when there is one.
             if let Some(country) = state.conns.get(&p.conn).and_then(|visitor| visitor.country.as_deref()) {
@@ -1931,6 +2144,12 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
     for (team, side) in pairing.teams.iter().enumerate() {
         for p in side {
             players.push((p.name.clone(), p.conn));
+            let mut roster = roster.clone();
+            let known = names_in(&pairing, p.conn);
+            let (ours, theirs) = known.split_at(pairing.teams[0].len());
+            for (side, names) in roster.iter_mut().zip([ours, theirs]) {
+                side.iter_mut().zip(names).for_each(|((shown, _), name)| shown.clone_from(name));
+            }
             state.send(
                 p.conn,
                 DirectoryMsg::MatchFound {
@@ -1939,7 +2158,7 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
                     map: pairing.map.clone(),
                     port,
                     team: team as u8,
-                    roster: roster.clone(),
+                    roster,
                     team_elo,
                     rated: pairing.ai_difficulty.is_none(),
                 },

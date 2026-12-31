@@ -189,3 +189,66 @@ fn a_live_map_is_read_whole() {
     assert!(map.terrain.is_some() != map.splat.is_some() || map.map.terrain_layers.is_empty());
     assert!(!map.props.placements.is_empty() && !map.props.models.is_empty());
 }
+
+/// Issue 165: a replay loads behind the name and the picture of its own map, not of the one the
+/// lobby has selected, from the first frame of the screen.
+#[test]
+fn live_a_replay_loads_behind_its_own_map() {
+    let Ok(install_dir) = poz2_vfs::discover_coh2_install(None) else { return };
+    let Some(vfs) = crate::british_model_tests::live_vfs() else { return };
+    let catalog = poz2_map::scan_official_mp_maps(&vfs, None);
+    let there = |name: &str| catalog.iter().find(|e| e.scenario_path.contains(name)).unwrap().scenario_path.clone();
+    let (own, other) = (there("8p_port_of_hamburg"), there("4p_rails_and_metal"));
+    let vfs = VfsResource {
+        install_dir,
+        locale: "english".into(),
+        mounted_mod_ids: Vec::new(),
+        vfs: Arc::new(vfs),
+        mod_tuning: Default::default(),
+    };
+    let mut lobby = LobbyState::new(catalog, &other, false);
+    let mut images = Assets::<Image>::default();
+    crate::lobby::sync_minimap_cache(&mut lobby, Some(&vfs), &mut images);
+    let before = lobby.minimap_image.clone();
+    lobby.pending_replay = Some(crate::lobby::SavedReplay {
+        version: crate::lobby::REPLAY_FORMAT_VERSION,
+        name: format!("Autosave - {own}"),
+        is_autosave: true,
+        timestamp_unix: 1,
+        map_name: own.clone(),
+        map_path: own.clone(),
+        setup: poz2_replay::oc2rec::ReplaySetup {
+            seed: 1,
+            players: vec![(0, poz2_sim::Faction::Soviet), (1, poz2_sim::Faction::Wehrmacht)],
+        },
+        build: String::new(),
+        player_names: Vec::new(),
+        winner: None,
+        local_player_id: 0,
+        total_ticks: 800,
+        commands: Vec::new(),
+        player_loadouts: Vec::new(),
+        rules: poz2_sim::MatchRules { victory_mode: poz2_sim::VictoryMode::VictoryPoints(250), ..Default::default() },
+        computer_players: Vec::new(),
+    });
+    let mut loader = MatchLoader::default();
+    let _ = crate::read_pending_match(&mut lobby, &vfs, Some(&mut loader), false);
+    assert!(lobby.loading_visible && lobby.loading_held.is_some());
+    crate::lobby::sync_minimap_cache(&mut lobby, Some(&vfs), &mut images);
+    let shown = &lobby.loading_progress.as_ref().unwrap().0;
+    let title = lobby.map_title_of(&own);
+    assert!(shown.contains(&title), "{shown}");
+    for text in [shown, &title] {
+        assert!(!text.contains(['/', '\\', '_']) && !text.contains(".sgb"), "{text}");
+    }
+    assert!(lobby.minimap_source.contains("8p_port_of_hamburg"), "{}", lobby.minimap_source);
+    // The lines under the title are the match's own as well.
+    assert!(crate::lobby::loading_rules(&lobby).starts_with("4v4"), "{}", crate::lobby::loading_rules(&lobby));
+    let rules = lobby.match_rules_summary();
+    assert!(rules.starts_with("250"), "{rules}");
+    lobby.loading_visible = false;
+    assert!(!lobby.match_rules_summary().starts_with("250"), "the lobby keeps its own");
+    lobby.loading_visible = true;
+    assert!(lobby.minimap_image != before && images.get(&lobby.minimap_image).is_some());
+    assert_eq!(crate::lobby::with_map_title(&format!("Autosave - {own}"), &own, &title), format!("Autosave - {title}"));
+}

@@ -2,6 +2,7 @@
 //! button or card of the menus that carries a [`Hint`].
 
 use bevy::prelude::*;
+use bevy::text::LineBreak;
 use bevy::window::PrimaryWindow;
 
 use super::widgets::text;
@@ -104,7 +105,9 @@ pub(crate) fn show_hints(
                 text(p, &hint.title, 15.0, BRASS, None, ());
             }
             if !hint.body.is_empty() {
-                text(p, &hint.body, 13.0, PAPER, None, ());
+                // A path comes without a space to break at.
+                let layout = TextLayout::linebreak(LineBreak::WordOrCharacter);
+                p.spawn((Text::new(&hint.body), TextFont { font_size: FontSize::Px(13.0), ..default() }, TextColor(PAPER), layout));
             }
         });
 }

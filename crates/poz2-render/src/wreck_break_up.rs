@@ -4,6 +4,7 @@
 
 use bevy::prelude::*;
 
+use crate::battlefield_jump::BattleTime;
 use crate::ice_surface::SurfaceHeight;
 use crate::{MapScopedEntity, SimResource, SimTankWreckVisual, ThrownPart, TurretToss, battle_fx, crush_debris, tank_wrecks};
 
@@ -144,10 +145,10 @@ fn on_the_field(placed: &Query<(&Transform, Option<&ChildOf>)>, ent: Entity) -> 
 /// Press the broken hulls flat, let every part of them down into the ground, and clear them away.
 pub(crate) fn sink_broken_wrecks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     mut parts: Query<(Entity, &mut BrokenWreck, &mut Transform)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (ent, mut wreck, mut tf) in &mut parts {
         let was = sunk(wreck.age);
         wreck.age += dt;

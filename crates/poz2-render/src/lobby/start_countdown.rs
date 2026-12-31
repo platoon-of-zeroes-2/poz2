@@ -151,7 +151,7 @@ pub(crate) struct Told {
     notice_until: Option<Instant>,
 }
 
-/// Show the countdown, tick once for every second of it, and say who ended it.
+/// Show the countdown, sound a rising pip for every second of it, and say who ended it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_countdown_bar(
     lobby: Res<LobbyState>,
@@ -176,8 +176,8 @@ pub(crate) fn sync_countdown_bar(
             && (session.is_some() || !matches!(lobby.net, NetMode::Offline));
         told.notice_until = (left_ms.is_none() && still_here).then(|| Instant::now() + NOTICE);
         told.left_ms = left_ms;
-        if left_ms.is_some() {
-            sfx.write(GameSfx::UiClick);
+        if let Some(left_ms) = left_ms {
+            sfx.write(GameSfx::CountdownTick(left_ms.div_ceil(1000).min(255) as u8));
         }
     }
     let line = match left_ms {
@@ -408,8 +408,16 @@ mod tests {
         for left in [Some(5000), Some(5000), Some(4000), Some(4000), Some(3000), None, None] {
             world.resource_mut::<LobbyState>().lobby.launch_countdown_ms = left;
             schedule.run(&mut world);
-            ticks.push(world.resource_mut::<Messages<GameSfx>>().drain().count());
+            ticks.push(world.resource_mut::<Messages<GameSfx>>().drain().collect::<Vec<_>>());
         }
-        assert_eq!(ticks, [1, 0, 1, 0, 1, 0, 0]);
+        let left: Vec<Option<u8>> = ticks
+            .iter()
+            .map(|heard| match heard[..] {
+                [] => None,
+                [GameSfx::CountdownTick(left)] => Some(left),
+                _ => panic!("another sound than the count's: {heard:?}"),
+            })
+            .collect();
+        assert_eq!(left, [Some(5), None, Some(4), None, Some(3), None, None]);
     }
 }

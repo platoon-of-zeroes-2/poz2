@@ -112,14 +112,14 @@ fn the_sites_answers_are_read_as_it_writes_them() {
 fn the_board_lists_the_servers_players_and_then_those_with_a_coh2_rank() {
     let names = |rows: &[LadderStanding]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
     // Without a server the site has the whole board.
-    let alone = merged(&[], &board(), TeamSize::OneVOne, 10);
+    let alone = merged(&[], &board(), TeamSize::OneVOne, 10, &Own::default());
     assert_eq!(names(&alone), ["Boris", "Anna", "Cole"]);
     assert_eq!((record_label(&alone[0]).as_str(), record_label(&alone[1]).as_str()), ("9W 3L", "from CoH2"));
     // The server's word counts for whoever it has rated.
     let rated = LadderStanding { name: "anna".into(), wins: 1, elo: 1600.0, ..alone[1].clone() };
-    let both = merged(&[rated], &board(), TeamSize::OneVOne, 10);
+    let both = merged(&[rated], &board(), TeamSize::OneVOne, 10, &Own::default());
     assert_eq!(names(&both), ["anna", "Cole"]);
-    assert_eq!(merged(&[], &board(), TeamSize::OneVOne, 2).len(), 2);
+    assert_eq!(merged(&[], &board(), TeamSize::OneVOne, 2, &Own::default()).len(), 2);
 }
 
 #[test]
@@ -214,5 +214,114 @@ fn an_unanswered_question_rests_and_is_asked_again() {
     online.site.failed.insert("boris".into(), long_ago);
     online.site.want("Boris", &lobby);
     poll_until(&mut online, "an answer", |o| !o.site.is_asking("Boris"));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+// ---- players of one name ----------------------------------------------------------------
+
+/// A row of a site that knows tags: Anna `n` with her key.
+fn anna(n: u32, name: &str, seed: bool) -> SiteRow {
+    let key = format!("{n:064x}");
+    SiteRow {
+        position: n,
+        name: name.into(),
+        display_name: Some("Anna".into()),
+        player_id: player_id_from_pubkey(&key),
+        discriminator: poz2_net::discriminator_from_pubkey(&key),
+        elo: 1500.0,
+        coh2_seed: seed,
+        ..board()[1].clone()
+    }
+}
+
+fn tagged(n: u32) -> String {
+    poz2_net::format_tag("Anna", &format!("{n:064x}"))
+}
+
+fn own(n: u32) -> Own {
+    Own { name: "Anna".into(), player_id: player_id_from_pubkey(&format!("{n:064x}")) }
+}
+
+/// The names on the board of a server with rows for `server`, and of `site`.
+fn names(server: &[&str], site: &[SiteRow], me: &Own) -> Vec<String> {
+    let any = merged(&[], &board(), TeamSize::OneVOne, 1, me).remove(0);
+    let server: Vec<LadderStanding> = server.iter().map(|name| LadderStanding { name: (*name).into(), ..any.clone() }).collect();
+    merged(&server, site, TeamSize::OneVOne, 10, me).into_iter().map(|row| row.name).collect()
+}
+
+#[test]
+fn the_own_row_is_on_the_merged_board_once() {
+    // The server calls the player here by the plain name, and the site by the tag.
+    let site = [anna(1, &tagged(1), true), anna(2, &tagged(2), true)];
+    assert_eq!(names(&["Anna"], &site, &own(1)), ["Anna".to_string(), tagged(2)]);
+    // Only the namesake is on the server's board.
+    assert_eq!(names(&[&tagged(2)], &site, &own(1)), [tagged(2), "Anna".into()]);
+    assert_eq!(names(&["Anna", &tagged(2)], &site, &own(1)), ["Anna".to_string(), tagged(2)]);
+    // The site knows one Anna, and she is not the one here: the plain name would be a lie.
+    assert_eq!(names(&["Anna"], &[anna(2, "Anna", true)], &own(1)), ["Anna".to_string(), tagged(2)]);
+    assert_eq!(names(&["Anna"], &[anna(1, "Anna", true)], &own(1)), ["Anna"]);
+}
+
+#[test]
+fn a_namesake_the_server_does_not_know_keeps_their_own_row() {
+    let me = Own { name: "Boris".into(), ..own(9) };
+    let site = [anna(1, &tagged(1), false), anna(2, &tagged(2), true)];
+    // The server knows one Anna, the one with a match; the other is on the site only.
+    assert_eq!(names(&["Anna"], &site, &me), ["Anna".to_string(), tagged(2)]);
+    assert_eq!(names(&[&tagged(1), &tagged(2)], &site, &me), [tagged(1), tagged(2)]);
+    // Her tag on the server and none on the site, which knows her alone.
+    assert_eq!(names(&[&tagged(1)], &[anna(1, "Anna", true)], &me), [tagged(1)]);
+    assert_eq!(names(&[&tagged(2)], &[anna(1, "Anna", true)], &me), [tagged(2), "Anna".into()]);
+}
+
+#[test]
+fn boards_from_before_the_tags_are_merged_by_name() {
+    let old = |name: &str| SiteRow { name: name.into(), ..board()[1].clone() };
+    for me in [own(1), Own { player_id: None, ..own(1) }] {
+        assert_eq!(names(&["anna"], &[old("Anna")], &me), ["anna"]);
+    }
+    let me = Own { name: "Boris".into(), ..own(9) };
+    assert_eq!(names(&[&tagged(1)], &[old("Anna")], &me), [tagged(1)], "a new server beside an old site");
+    assert_eq!(names(&["Anna"], &[anna(1, "Anna", true)], &me), ["Anna"], "and the other way round");
+    // A plain name may look like a tagged one.
+    assert_eq!(names(&["C#1999"], &[old("C#1999"), old("C#1998")], &me), ["C#1999", "C#1998"]);
+}
+
+#[test]
+fn the_players_of_a_match_are_found_by_id_then_by_name() {
+    let one = |name: &str, n: Option<u32>| SiteMatchPlayer {
+        name: name.into(),
+        player_id: n.and_then(|n| player_id_from_pubkey(&format!("{n:064x}"))),
+        ..SiteMatchPlayer::default()
+    };
+    let of = |players: Vec<SiteMatchPlayer>| SiteMatch { players, ..SiteMatch::default() };
+    let both = of(vec![one(&tagged(1), Some(1)), one(&tagged(2), Some(2))]);
+    let id = |n| player_id_from_pubkey(&format!("{n:064x}"));
+    let found = |m: &SiteMatch, name: &str, n: Option<u32>| m.player(name, n.and_then(id).as_deref()).map(|p| p.name.clone());
+    assert_eq!(found(&both, "Anna", Some(2)), Some(tagged(2)), "the plain name is no hindrance");
+    assert_eq!(found(&both, &tagged(1), None), Some(tagged(1)));
+    assert_eq!(found(&both, "Anna", None), None, "it may be either");
+    let old = of(vec![one("Anna", None), one("Boris", None)]);
+    assert_eq!(found(&old, &tagged(1), Some(1)).as_deref(), Some("Anna"));
+    assert_eq!(found(&old, "boris", None).as_deref(), Some("Boris"));
+}
+
+/// A site from before the tags has never heard of `Anna#1234`, and says nothing of candidates.
+#[test]
+fn an_older_site_is_asked_again_without_the_tag() {
+    const NOBODY: &str = r#"{"name":null,"player":null,"ratings":[],"matches":[],"coh2_boards":[],"coh2_recent_matches":[]}"#;
+    const NOBODY_NOW: &str = r#"{"name":null,"player":null,"ratings":[],"matches":[],"coh2_boards":[],"coh2_recent_matches":[],"candidates":[]}"#;
+    let answer = |mut ask: Ask<Career>| loop {
+        if let Some(answer) = ask.poll() {
+            return answer.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let (origin, asked) = site(|path| if path.contains("%23") { NOBODY } else { CAREER });
+    assert!(answer(ask_career(&origin, "Anna#1234").unwrap()).verified());
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    // One that knows tags is believed: Anna is somebody else.
+    let (origin, asked) = site(|path| if path.contains("%23") { NOBODY_NOW } else { CAREER });
+    assert!(!answer(ask_career(&origin, "Anna#1234").unwrap()).verified());
     assert_eq!(asked.lock().unwrap().len(), 1);
 }

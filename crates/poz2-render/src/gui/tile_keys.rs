@@ -32,6 +32,8 @@ pub(super) fn tile_order(action: GuiAction, kit: &KitCard) -> Option<KeyAction> 
         GuiAction::Grenade => KeyAction::ThrowGrenade,
         GuiAction::AtGrenade => KeyAction::ThrowAtGrenade,
         GuiAction::Oorah => KeyAction::Oorah,
+        GuiAction::RepairVehicle => KeyAction::Repair,
+        GuiAction::HoldFire | GuiAction::ToggleEmplacementHoldFire => KeyAction::HoldFire,
         GuiAction::ActivateKitAbility(i) => {
             let order = ability_order(kit.abilities.get(i)?)?;
             let first = kit.abilities.iter().position(|t| ability_order(t) == Some(order));
@@ -50,6 +52,9 @@ fn ability_order(tile: &KitAbilityTile) -> Option<KeyAction> {
         }
         A::AtGrenade => Some(KeyAction::ThrowAtGrenade),
         A::SpeedBurst => Some(KeyAction::Oorah),
+        _ if crate::input::is_salvage_stem(&tile.view.spec.stem) => Some(KeyAction::Salvage),
+        A::Repair => Some(KeyAction::Repair),
+        A::HoldFire => Some(KeyAction::HoldFire),
         _ => None,
     }
 }
@@ -134,7 +139,8 @@ pub fn sync_upgrade_column_keys(
 }
 
 /// Give every tile the key of the grid position it sits on, in the active layout. An order that
-/// [`KeyAction::keeps_own_key`] has that key instead, unless another tile of the open card has it:
+/// [`KeyAction::keeps_own_key`], or that the player gave a key though it is
+/// [`KeyAction::on_its_tile`], has that key instead, unless another tile of the open card has it:
 /// with tanks and infantry selected in WASD Camera, `U` stays Retreat's. Runs after the systems
 /// that place the tiles.
 #[allow(clippy::type_complexity)]
@@ -150,6 +156,9 @@ pub fn sync_tile_keys(
     let kb = keybinds.as_deref();
     // Only a layout that leaves a grid position without a key falls back on the orders' keys.
     let gaps = kb.is_some_and(|kb| crate::keybinds::COMMAND_GRID.iter().any(|slot| kb.live_chord(*slot).is_none()));
+    // As does one where the player gave an order that is only a tile a key of its own.
+    let chosen = |order: &KeyAction| order.on_its_tile() && kb.is_some_and(|kb| kb.live_chord(*order).is_some());
+    let gaps = gaps || crate::keybinds::UNIT_ORDERS.iter().any(chosen);
     let kit = if gaps { KitCard::of(&sim.world, sim.local_player_id, &ctrl) } else { KitCard::default() };
     let shown = card.shown(|text| letters.get(text).ok()?.0);
     for (tag, letter, mut key, mut text) in &mut tiles {
@@ -160,7 +169,8 @@ pub fn sync_tile_keys(
         let order = if gaps { tile_order(tag.0, &kit) } else { None };
         let (chord, label) = match kb {
             Some(kb) => {
-                let own = own_key(tag.0).filter(|_| letter.0.is_some()).and_then(|order| kb.live_chord(order));
+                let own = own_key(tag.0).or(order.filter(chosen));
+                let own = own.filter(|_| letter.0.is_some()).and_then(|order| kb.live_chord(order));
                 let own = own.filter(|own| {
                     let on_another = |(action, slot): &(GuiAction, Option<usize>)| {
                         *action != tag.0 && kb.tile_chord(*slot, None).is_some_and(|chord| chord.same_chord(own))

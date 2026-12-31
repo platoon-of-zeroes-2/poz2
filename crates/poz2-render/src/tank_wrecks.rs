@@ -19,6 +19,7 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 use poz2_sim::{Faction, TankWreck};
 
+use crate::battlefield_jump::BattleTime;
 use crate::battle_fx::{self, BuildingFireFxAssets, BuildingFireSheet, BuildingFireSprite};
 use crate::engine_helpers::add_shader;
 use crate::graphics_presets::GraphicsQuality;
@@ -689,7 +690,7 @@ fn jet_beat(
 /// only for a viewer who sees the spot.
 pub(crate) fn burn_wrecks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     options: Option<Res<GameOptions>>,
@@ -697,7 +698,7 @@ pub(crate) fn burn_wrecks(
     mut vfx: ResMut<CombatVfxState>,
     mut wrecks: Query<(&mut WreckFire, &GlobalTransform)>,
 ) {
-    let dt = time.delta_secs().clamp(0.001, 0.06);
+    let dt = time.frame_secs(0.06);
     let viewer = crate::pov_team(sim.fog_pov);
     let quality = battle_fx::quality_of(options.as_deref());
     let (flame_beat, smoke_pause) = fire_pace(quality);

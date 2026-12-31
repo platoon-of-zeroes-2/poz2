@@ -8,9 +8,9 @@ use poz2_sim::coop_waves::{CoopDifficulty, CoopStatus, CoopSurvival, VICTORY_WAV
 
 use crate::SimResource;
 use crate::gui::{AiCopilotBanner, ReplayControlsBar};
-use crate::lobby::{LobbyRuleRow, LobbyState, M41LobbyButton, NetMode};
+use crate::lobby::{GOLD, LobbyRuleRow, LobbyState, M41LobbyButton, NetMode, PAPER};
 use crate::observer_hud::{in_match, set_text, spawn_line};
-use crate::ui_chrome::{Chrome, Plate};
+use crate::ui_theme::{DarkGround, HudWindow, Skin};
 
 /// The banner's top edge, under the ticker and its clock.
 const BANNER_TOP: f32 = 66.0;
@@ -18,8 +18,6 @@ const BANNER_W: f32 = 470.0;
 /// Under the pause and surrender banners, over the battlefield's labels.
 const BANNER_Z: i32 = 39;
 
-const GOLD: Color = Color::srgb(0.98, 0.82, 0.32);
-const TEXT: Color = Color::srgb(0.90, 0.92, 0.90);
 const RED: Color = Color::srgb(0.98, 0.45, 0.36);
 
 // ---- the lobby rows ----------------------------------------------------------------------
@@ -165,6 +163,7 @@ fn spawn_wave_banner(mut commands: Commands) {
     commands
         .spawn((
             WaveBanner,
+            (HudWindow, DarkGround, Skin::Room),
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(BANNER_TOP),
@@ -179,16 +178,15 @@ fn spawn_wave_banner(mut commands: Commands) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.90)),
-            BorderColor::all(Color::srgba(0.48, 0.52, 0.58, 0.94)),
-            Chrome::Plate(Plate::Card),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             GlobalZIndex(BANNER_Z),
             FocusPolicy::Pass,
         ))
         .with_children(|banner| {
-            spawn_line(banner, WaveLine::Title, 17.0, GOLD, None);
-            spawn_line(banner, WaveLine::Enemies, 13.0, TEXT, None);
-            spawn_line(banner, WaveLine::Strike, 13.0, RED, None);
+            spawn_line(banner, WaveLine::Title, 19.0, GOLD, None);
+            spawn_line(banner, WaveLine::Enemies, 15.0, PAPER, None);
+            spawn_line(banner, WaveLine::Strike, 15.0, RED, None);
         });
 }
 
@@ -219,7 +217,7 @@ fn paint_wave_banner(
     for (line, mut node, mut text, mut color) in &mut lines {
         let (want, tint) = match line {
             WaveLine::Title => (Some(banner_title(&status)), GOLD),
-            WaveLine::Enemies => (Some(banner_enemies(&status)), TEXT),
+            WaveLine::Enemies => (Some(banner_enemies(&status)), PAPER),
             WaveLine::Strike => (banner_strike(&status), RED),
         };
         let display = if want.is_some() { Display::Flex } else { Display::None };
@@ -331,7 +329,7 @@ mod tests {
     }
 
     /// Hosting takes the sandbox row off the panel, its name too, and going back offline brings
-    /// it back. The other rows close up and stay.
+    /// it back, and so is the fog. The other rows and the window stay where they are.
     #[test]
     fn a_networked_lobby_has_no_sandbox_row() {
         use crate::ui_chrome_tests::lobby_app;
@@ -372,8 +370,12 @@ mod tests {
         for rule in [ExtraRule::CoopWaves, ExtraRule::WavesToWin] {
             assert!(top(&hosted, rule.label()).is_some(), "{rule:?}");
         }
-        let closed_up = sheet_h(&mut app);
-        assert!(closed_up < full, "no hole is left: {closed_up} of {full}");
+        // Both stand at the end of their column, so that nothing is left under a hole.
+        assert_eq!(top(&hosted, "Fog of War (offline)"), None);
+        for (name, rect) in &hosted {
+            assert!(offline.contains(&(name.clone(), *rect)), "{name} moved");
+        }
+        assert_eq!(sheet_h(&mut app), full, "the window stays as it is");
 
         app.world_mut().resource_mut::<LobbyState>().net = NetMode::Offline;
         assert_eq!(labels(&mut app).len(), offline.len());

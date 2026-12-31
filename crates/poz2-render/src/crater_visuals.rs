@@ -6,6 +6,7 @@
 //! the mark of a fire that dug no hole, and the plane that lies in the crater it made. Each of
 //! those belongs to one crater and goes with it: a heavier shell's crater has a new id.
 
+use crate::battlefield_jump::BattleTime;
 use crate::debris_fx::LumpGeometry;
 use crate::ice_surface::SurfaceHeight;
 use crate::{
@@ -33,7 +34,7 @@ pub(crate) enum CraterLook {
 /// What lies on the ground of one crater.
 #[derive(Component)]
 pub(crate) struct ShellCraterVisual {
-    crater: DynamicCrater,
+    pub(crate) crater: DynamicCrater,
     look: CraterLook,
     /// Heights of the ground it was laid on.
     seat: Vec<f32>,
@@ -352,7 +353,7 @@ fn plane_seat(world: &SimWorld, dug: Option<&TerrainCraterDeform>, plane: &Falle
 /// and thin wisps long after.
 pub(crate) fn sync_plane_wrecks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     m43: Res<M43VfxAssets>,
@@ -370,7 +371,7 @@ pub(crate) fn sync_plane_wrecks(
         return;
     }
     let dug = dug.as_deref();
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let craters = world.dynamic_craters();
     let mut planes = fallen_planes(world, &craters);
     if pieces.is_empty() && !planes.is_empty() {

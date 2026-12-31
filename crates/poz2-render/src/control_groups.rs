@@ -1,11 +1,19 @@
-//! Control groups: what Ctrl, Shift and the bare number keys do, and the numbers the HUD shows.
+//! Control groups: what Ctrl, Shift, Alt and the bare number keys do, and the numbers the HUD
+//! shows.
 //!
-//! As in CoH2 a group is either squads or one structure. Ctrl and a number binds what is
-//! selected to it, Shift and the number adds the selected squads to those it has, and the
-//! number alone selects the group again.
+//! Ctrl and a number binds what is selected to it, Shift and the number adds it to what the group
+//! has, Alt and the number moves it there, out of every other group. The selection stays as it
+//! is. With nothing selected Alt and the number empties the group, all that retail's Alt does.
+//!
+//! The number alone selects the group again. Squads and structures cannot be selected together,
+//! and no two structures: of a group that has several of these the first press selects the
+//! squads, and each further one the next structure. The second press of a double tap stays on
+//! what the first one selected and centres the camera on it.
 //!
 //! A squad can be in several groups. The big portrait lists them all; the small cards have room
 //! for one, the first in the order of the keyboard's row, with `0` behind `9`.
+
+use std::collections::HashSet;
 
 use bevy::prelude::*;
 use poz2_sim::{BuildingId, PlayerId, SimWorld, SquadId};
@@ -57,40 +65,77 @@ pub fn assign(world: &SimWorld, pid: PlayerId, ctrl: &mut PlayerControlState, gr
         ctrl.control_groups.insert(group, squads);
     } else if let Some(structure) = GroupedStructure::selected(world, pid, ctrl) {
         ctrl.control_groups.remove(&group);
-        ctrl.structure_groups.insert(group, structure);
+        ctrl.structure_groups.insert(group, vec![structure]);
     }
 }
 
-/// Shift and the number: the selected squads join those of `group`. A structure is a group by
-/// itself, so it takes the number over, as squads do from a structure.
+/// Shift and the number: what is selected joins what `group` has. Nothing is in it twice.
 pub fn add(world: &SimWorld, pid: PlayerId, ctrl: &mut PlayerControlState, group: u8) {
-    let had = ctrl.control_groups.get(&group).cloned().unwrap_or_default();
-    assign(world, pid, ctrl, group);
     if !ctrl.selected.is_empty() {
-        ctrl.control_groups.entry(group).or_default().extend(had);
+        ctrl.control_groups.entry(group).or_default().extend(&ctrl.selected);
+    } else if let Some(structure) = GroupedStructure::selected(world, pid, ctrl) {
+        let structures = ctrl.structure_groups.entry(group).or_default();
+        if !structures.contains(&structure) {
+            structures.push(structure);
+        }
     }
 }
 
-/// The number alone: `group` is selected. Returns its middle, or `None` for an empty one.
-pub fn recall(world: &SimWorld, pid: PlayerId, ctrl: &mut PlayerControlState, group: u8) -> Option<(f32, f32)> {
-    if let Some(structure) = ctrl.structure_groups.get(&group).copied() {
-        let at = structure.place(world, pid)?;
-        match structure {
-            GroupedStructure::Building(id) => select_building(ctrl, id),
-            GroupedStructure::Defense(id) => {
-                clear_structures(ctrl);
-                ctrl.selected.clear();
-                ctrl.selected_defense = Some(id);
-                ctrl.build_submenu = BuildSubmenu::None;
-            }
+/// Alt and the number: `group` is what is selected now, and no other group has any of it. With
+/// nothing selected the group is emptied.
+pub fn steal(world: &SimWorld, pid: PlayerId, ctrl: &mut PlayerControlState, group: u8) {
+    let structure = GroupedStructure::selected(world, pid, ctrl).filter(|_| ctrl.selected.is_empty());
+    if ctrl.selected.is_empty() && structure.is_none() {
+        ctrl.control_groups.remove(&group);
+        ctrl.structure_groups.remove(&group);
+        return;
+    }
+    let taken = &ctrl.selected;
+    ctrl.control_groups.retain(|_, squads| {
+        squads.retain(|id| !taken.contains(id));
+        !squads.is_empty()
+    });
+    ctrl.structure_groups.retain(|_, structures| {
+        structures.retain(|one| Some(*one) != structure);
+        !structures.is_empty()
+    });
+    assign(world, pid, ctrl, group);
+}
+
+/// What one press of a group's number selects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Squads(HashSet<SquadId>),
+    Structure(GroupedStructure),
+}
+
+impl Part {
+    fn is_selected(&self, ctrl: &PlayerControlState) -> bool {
+        match self {
+            Self::Squads(squads) => ctrl.selected == *squads,
+            Self::Structure(GroupedStructure::Building(id)) => ctrl.selected.is_empty() && ctrl.selected_building == Some(*id),
+            Self::Structure(GroupedStructure::Defense(id)) => ctrl.selected.is_empty() && ctrl.selected_defense == Some(*id),
         }
-        // An order armed for the squads that were selected is not one for a building.
-        ctrl.mode = PlacementMode::Normal;
-        ctrl.subselection_focus = None;
-        ctrl.human_playing_team0 = true;
+    }
+}
+
+/// The number alone: `group` is selected, or of one with several parts the next one, unless the
+/// press is the second of a `double` tap. Returns the middle of what is selected, or `None` for
+/// an empty group.
+pub fn recall(world: &SimWorld, pid: PlayerId, ctrl: &mut PlayerControlState, group: u8, double: bool) -> Option<(f32, f32)> {
+    let squads = ctrl.control_groups.get(&group).filter(|squads| !squads.is_empty()).cloned();
+    let structures = ctrl.structure_groups.get(&group).into_iter().flatten().copied();
+    let structures = structures.filter(|structure| structure.place(world, pid).is_some());
+    let parts: Vec<Part> = squads.map(Part::Squads).into_iter().chain(structures.map(Part::Structure)).collect();
+    let now = parts.iter().position(|part| part.is_selected(ctrl));
+    let next = now.map_or(0, |at| if double { at } else { (at + 1) % parts.len() });
+    let part = parts.into_iter().nth(next)?;
+    if let Part::Structure(structure) = part {
+        let at = structure.place(world, pid)?;
+        select_structure(ctrl, structure);
         return Some(at);
     }
-    let squads = ctrl.control_groups.get(&group).filter(|squads| !squads.is_empty())?.clone();
+    let Part::Squads(squads) = part else { return None };
     let middle = crate::input::squads_centroid(world, &squads);
     clear_structures(ctrl);
     ctrl.selected = squads;
@@ -100,7 +145,25 @@ pub fn recall(world: &SimWorld, pid: PlayerId, ctrl: &mut PlayerControlState, gr
     middle
 }
 
-fn clear_structures(ctrl: &mut PlayerControlState) {
+/// Select `structure` alone.
+pub(crate) fn select_structure(ctrl: &mut PlayerControlState, structure: GroupedStructure) {
+    match structure {
+        GroupedStructure::Building(id) => select_building(ctrl, id),
+        GroupedStructure::Defense(id) => {
+            clear_structures(ctrl);
+            ctrl.selected.clear();
+            ctrl.selected_defense = Some(id);
+            ctrl.build_submenu = BuildSubmenu::None;
+        }
+    }
+    // An order armed for the squads that were selected is not one for a building.
+    ctrl.mode = PlacementMode::Normal;
+    ctrl.subselection_focus = None;
+    ctrl.human_playing_team0 = true;
+}
+
+/// Let go of every structure and wreck that is selected.
+pub(crate) fn clear_structures(ctrl: &mut PlayerControlState) {
     ctrl.selected_building = None;
     ctrl.selected_defense = None;
     ctrl.selected_beacon = None;
@@ -126,7 +189,10 @@ pub fn prune(world: &SimWorld, pid: PlayerId, ctrl: &mut PlayerControlState) {
     for squads in ctrl.control_groups.values_mut() {
         squads.retain(|id| world.squads.contains_key(id));
     }
-    ctrl.structure_groups.retain(|_, structure| structure.place(world, pid).is_some());
+    ctrl.structure_groups.retain(|_, structures| {
+        structures.retain(|structure| structure.place(world, pid).is_some());
+        !structures.is_empty()
+    });
 }
 
 /// Where a number stands on the keyboard: `0` counts as ten.
@@ -145,7 +211,7 @@ fn squad_numbers(ctrl: &PlayerControlState, squad: SquadId) -> Vec<u8> {
 /// The same of the structures that `wanted` picks.
 fn structure_numbers(ctrl: &PlayerControlState, wanted: impl Fn(GroupedStructure) -> bool) -> Vec<u8> {
     let mut numbers: Vec<u8> =
-        ctrl.structure_groups.iter().filter(|(_, structure)| wanted(**structure)).map(|(number, _)| *number).collect();
+        ctrl.structure_groups.iter().filter(|(_, structures)| structures.iter().any(|one| wanted(*one))).map(|(number, _)| *number).collect();
     numbers.sort_unstable_by_key(|number| key_order(*number));
     numbers
 }
@@ -208,7 +274,7 @@ fn hang(commands: &mut Commands, parent: Entity, badge: GroupBadge, (right, top)
             ))
             .with_child((
                 Text::new(""),
-                TextFont { font_size: FontSize::Px((height - 2.0).max(9.0)), ..default() },
+                TextFont { font_size: FontSize::Px((height - 1.0).max(12.0)), ..default() },
                 TextLayout::no_wrap(),
                 TextColor(INK),
                 Pickable::IGNORE,

@@ -244,7 +244,7 @@ fn quick_button(parent: &mut ChildSpawner<'_>, kind: impl Bundle, label: &str, n
         ))
         .with_child((
             Text::new(label),
-            TextFont { font_size: FontSize::Px(10.0), ..default() },
+            TextFont { font_size: FontSize::Px(13.0), ..default() },
             TextLayout::no_wrap(),
             TextColor(Color::srgb(0.92, 0.94, 0.96)),
             Pickable::IGNORE,

@@ -350,8 +350,8 @@ mod tests {
     /// BUG-420: SELECT ARMY fits all five armies on one row at their full card width.
     #[test]
     fn bug420_army_picker_holds_five_cards_on_one_row() {
-        use super::super::{FACTION_CARD_W, FACTION_PICKER_MIN_W};
-        assert!(FACTION_PICKER_MIN_W >= 5.0 * FACTION_CARD_W + 4.0 * 8.0);
-        assert!(FACTION_PICKER_MIN_W <= 1280.0 * 0.98, "fits a 1280 px window");
+        use super::super::army_picker::{CARD_W, PICKER};
+        assert!(PICKER.x >= 5.0 * CARD_W + 4.0 * 8.0);
+        assert!(PICKER.x <= 1280.0 * 0.98, "fits a 1280 px window");
     }
 }

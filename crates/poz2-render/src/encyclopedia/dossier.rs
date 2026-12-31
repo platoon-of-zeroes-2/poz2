@@ -9,18 +9,20 @@ use crate::accessibility::Health;
 use crate::gui::VET_STAR_ICON;
 use crate::lobby::widgets::{row, text};
 use crate::lobby::{BRASS, GO_EDGE, MUTED, PAPER};
-use crate::ui_theme::{Face, Ink, Skin, ThemedButton, hairline};
+use crate::ui_theme::{DarkGround, Face, Ink, Skin, ThemedButton, sheet};
 
 use super::catalog::{EntryId, UnitEntry};
 use super::compare::{StatRow, stat_rows};
-use super::loadout::{AbilityState, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, takes_over, takes_pickups, vet_steps};
+use super::loadout::{
+    AbilityState, Cover, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, takes_cover, takes_over, takes_pickups, vet_steps,
+};
 use super::page::Page;
 use super::pieces::{
-    BAR_H, BARRED, LIT, PLAIN, QUIET, bar, clip_words, curve, curve_picture, good, grid, halves, heading, line, line_in, list_line, poor,
+    BAR_H, BARRED, LIT, PLAIN, QUIET, bar, clip_words, curve, curve_picture, good, grid, halves, heading, line, line_in, link, list_line, poor,
     population, press_box, price, subheading, tab, worth, wrapping,
 };
 use super::unit_card::{BANDS, UnitCard, unit_card};
-use super::{ARMIES, BookButton, CardButton, DpsBar, Side, badge, column, crest, number};
+use super::{ARMIES, BookButton, CardButton, DpsBar, PickupLedge, PickupMenu, Side, badge, column, crest, number};
 
 /// One unit of the sheet as it is fitted out.
 pub(super) struct Pane<'a> {
@@ -53,6 +55,12 @@ const FIGURES: [(&str, &[&str]); 2] = [
     ("FIREPOWER", &["WEAPON RANGE", "DAMAGE A HIT", "ACCURACY %", "COOLDOWN", "RELOAD", "PENETRATION", "REINFORCE", "REINFORCE TIME"]),
 ];
 
+/// The thin line between what a unit is set to and what that makes of it.
+fn ledge(card: &mut ChildSpawnerCommands) {
+    let node = Node { width: Val::Percent(100.0), height: Val::Px(1.0), flex_shrink: 0.0, ..default() };
+    card.spawn((Skin::Hairline, PickupLedge, node, BackgroundColor(Color::NONE)));
+}
+
 impl Page<'_> {
     pub(super) fn pane<'a>(&'a self, side: Side, id: EntryId, unit: &'a UnitEntry, load: Loadout) -> Pane<'a> {
         Pane { side, id, unit, load, fielded: field(self.catalog, unit, &load) }
@@ -61,14 +69,15 @@ impl Page<'_> {
     pub(super) fn unit(&self, card: &mut ChildSpawnerCommands, pane: &Pane) {
         let words = unit_card(&pane.unit.unit, &pane.fielded, &self.catalog.targets);
         self.banner(card, pane, &words, false);
-        hairline(card);
+        ledge(card);
         self.figures(card, pane, &words);
-        self.fire(card, &words);
-        spawn_penetration(card, &words);
+        self.fire(card, &words, pane);
+        // What changes the figures stays close to them.
         self.loadout(card, pane, false);
         for note in &pane.fielded.notes {
             text(card, note, 14.0, MUTED, None, Face::Body);
         }
+        spawn_penetration(card, &words);
         self.veterancy(card, pane);
         self.abilities(card, pane, false);
         self.builds(card, pane, false);
@@ -112,6 +121,123 @@ impl Page<'_> {
             if !small {
                 self.picture(r, crest(pane.unit.army), 104.0, 104.0);
             }
+        });
+        self.standing(p, pane, narrow);
+        self.passives(p, pane);
+    }
+
+    /// How the squad stands, in one line: the men left, their cover, and what they picked up.
+    fn standing(&self, p: &mut ChildSpawnerCommands, pane: &Pane, narrow: bool) {
+        let (models, most) = (pane.fielded.models, pane.fielded.max_models);
+        let (covers, picks) = (takes_cover(&pane.unit.unit), takes_pickups(pane.unit));
+        if most <= 1 && !covers && !picks {
+            return;
+        }
+        let tight = narrow || self.book.floats;
+        let gap = if tight { 16.0 } else { 34.0 };
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..row(gap) }).with_children(|r| {
+            if most > 1 {
+                let ends = (LoadChange::FewerModels, models > 1);
+                self.stepper(r, pane, "MEN", 36.0, format!("{models}/{most}"), ends, (LoadChange::MoreModels, models < most));
+            }
+            if covers {
+                r.spawn(Node { width: Val::Auto, ..row(2.0) }).with_children(|r| {
+                    line_in(r, "COVER", 14.0, MUTED, 50.0, Face::Strong);
+                    for cover in Cover::ALL {
+                        tab(r, self.load(pane, LoadChange::Cover(cover)), pane.load.cover == cover, cover.label(), 28.0, 16.0);
+                    }
+                });
+            }
+            if picks {
+                let held = pane.load.picked_up();
+                let node = Node { height: Val::Px(30.0), padding: UiRect::horizontal(Val::Px(8.0)), border: UiRect::bottom(Val::Px(2.0)), ..default() };
+                let look = if held.is_empty() { QUIET } else { LIT };
+                press_box(r, CardButton(BookButton::Pickups(Some(pane.side))), ThemedButton::Pick, look, node, |b| {
+                    line(b, "WEAPON PICKUPS", 16.0, PAPER, Face::Display);
+                    let said = if held.is_empty() { "none".into() } else { clip_words(&held, if tight { 22 } else { 40 }) };
+                    line(b, &said, 15.0, if held.is_empty() { MUTED } else { GO_EDGE }, Face::Strong);
+                });
+            }
+        });
+    }
+
+    /// What its passives do now, and what they would do.
+    fn passives(&self, p: &mut ChildSpawnerCommands, pane: &Pane) {
+        for passive in &pane.fielded.passives {
+            let color = if passive.on { PAPER } else { MUTED };
+            // A match that does not play it yet must not surprise anybody.
+            let unfought = if passive.fought { "" } else { ". Matches here do not play this yet" };
+            let words = format!("{}: {}{unfought}", passive.name, passive.words);
+            text(p, &words, 15.0, color, None, if passive.on { Face::Strong } else { Face::Body });
+        }
+    }
+
+    /// Every weapon that lies on a battlefield, to take and to lay down: under the button that
+    /// lists them and over the left of the sheet, so that the firepower is seen to change.
+    pub(super) fn pickup_menu(&self, p: &mut ChildSpawnerCommands, pane: &Pane, right: bool) {
+        let (unit, load) = (pane.unit, &pane.load);
+        if !takes_pickups(unit) {
+            return;
+        }
+        // A click beside it is enough to be done.
+        let beside = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+        press_box(p, BookButton::Pickups(None), ThemedButton::Bare, QUIET, beside, |_| ());
+        // A little out of the column, whose letters would else show at its edge.
+        let edge = Val::Px(self.size(18.0, 8.0));
+        let node = Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(self.pickup_top),
+            left: if right { Val::Auto } else { edge },
+            right: if right { edge } else { Val::Auto },
+            width: Val::Px(self.size(640.0, 552.0)),
+            max_width: Val::Percent(96.0),
+            ..column(0.0)
+        };
+        sheet(p, Skin::Room, node, (DarkGround, PickupMenu, FocusPolicy::Block), |menu| {
+            let inside = Node { padding: UiRect::axes(Val::Px(self.size(18.0, 12.0)), Val::Px(12.0)), ..column(6.0) };
+            // The page behind it is as dark in two of the themes.
+            let edge = Node { width: Val::Percent(100.0), height: Val::Px(2.0), flex_shrink: 0.0, ..default() };
+            menu.spawn((Skin::Bar(Ink::Accent), edge, BackgroundColor(Color::NONE)));
+            menu.spawn((Skin::Slate, inside, BackgroundColor(Color::NONE))).with_children(|c| {
+                let (held, slots) = load.slots(unit);
+                c.spawn(row(10.0)).with_children(|r| {
+                    line(r, "WEAPON PICKUPS", 21.0, GO_EDGE, Face::Display);
+                    line(r, &format!("{held}/{slots} slots"), 16.0, PAPER, Face::Strong);
+                    r.spawn(Node { flex_grow: 1.0, ..default() });
+                    if load.pickups.iter().any(|n| *n > 0) {
+                        link(r, BookButton::Load(pane.side, LoadChange::ClearPickups), "CLEAR", 28.0, 16.0);
+                    }
+                    link(r, BookButton::Pickups(None), "DONE", 28.0, 16.0);
+                });
+                c.spawn(grid()).with_children(|r| {
+                    for (at, pickup) in PICKUPS.iter().enumerate() {
+                        let Some((_, icon)) = &self.catalog.pickups[at] else { continue };
+                        let n = load.pickups[at];
+                        let open = load.pickup_barred(unit, at, self.catalog).is_none();
+                        let place = Node { width: Val::Percent(48.5), height: Val::Px(36.0), ..row(6.0) };
+                        r.spawn(place).with_children(|r| {
+                            self.icon(r, icon, 28.0);
+                            line(r, pickup.label, 16.0, if n > 0 || open { PAPER } else { MUTED }, Face::Strong);
+                            r.spawn(Node { flex_grow: 1.0, ..default() });
+                            let ends = [("-", LoadChange::DropPickup(at as u8), n > 0), ("+", LoadChange::Pickup(at as u8), open)];
+                            for (sign, change, able) in ends {
+                                if sign == "+" {
+                                    let node = Node { width: Val::Px(18.0), justify_content: JustifyContent::Center, flex_shrink: 0.0, ..default() };
+                                    r.spawn(node).with_children(|c| line(c, &n.to_string(), 17.0, if n > 0 { GO_EDGE } else { MUTED }, Face::Strong));
+                                }
+                                step_button(r, BookButton::Load(pane.side, change), sign, able);
+                            }
+                        });
+                    }
+                });
+                // Why nothing more can be taken; the flamethrower has a reason of its own.
+                let why = (0..PICKUPS.len()).filter_map(|at| load.pickup_barred(unit, at, self.catalog));
+                let mut why: Vec<&str> = why.collect();
+                why.sort_unstable();
+                why.dedup();
+                let words = if why.is_empty() { "Each takes one slot.".into() } else { format!("Greyed out: {}.", why.join("; ")) };
+                text(c, &words, 13.0, MUTED, None, Face::Body);
+            });
         });
     }
 
@@ -173,7 +299,7 @@ impl Page<'_> {
     }
 
     /// Damage a second: the curve over the whole range, and the figures of the three bands.
-    fn fire(&self, card: &mut ChildSpawnerCommands, unit: &UnitCard) {
+    fn fire(&self, card: &mut ChildSpawnerCommands, unit: &UnitCard, pane: &Pane) {
         heading(card, "DAMAGE A SECOND OVER RANGE");
         if let Some(area) = &unit.area {
             text(card, area, 16.0, PAPER, None, Face::Body);
@@ -230,7 +356,13 @@ impl Page<'_> {
                 }
             });
         });
-        text(card, "Everyone who stands fires, at a halt, no cover.", 13.0, MUTED, None, Face::Body);
+        let from = match pane.load.cover {
+            _ if !takes_cover(&pane.unit.unit) => "",
+            Cover::Open => " and in the open",
+            Cover::Light => " and in light cover",
+            Cover::Heavy => " and in heavy cover",
+        };
+        text(card, &format!("Everyone who stands fires, at a halt{from}, at targets without cover."), 13.0, MUTED, None, Face::Body);
     }
 
     // ------------------------------------------------------------------------- comparison
@@ -250,7 +382,7 @@ impl Page<'_> {
         if held.id == shown.id && held.load == shown.load {
             text(card, "Pick the other unit from the list or the search, or fit this one out differently.", 16.0, GO_EDGE, None, Face::Strong);
         }
-        hairline(card);
+        ledge(card);
         card.spawn(Node { flex_shrink: 0.0, padding: UiRect::vertical(Val::Px(6.0)), ..column(3.0) }).with_children(|table| {
             for stat in &stat_rows(&held.fielded, &shown.fielded, &self.catalog.targets) {
                 self.weigh(table, stat);
@@ -316,19 +448,17 @@ impl Page<'_> {
         CardButton(BookButton::Load(pane.side, change))
     }
 
-    /// `label  [-] 3/4 [+]`.
-    fn stepper(&self, p: &mut ChildSpawnerCommands, pane: &Pane, label: &str, value: String, less: (LoadChange, bool), more: (LoadChange, bool)) {
-        p.spawn(row(8.0)).with_children(|r| {
-            line_in(r, label, 14.0, MUTED, 150.0, Face::Strong);
+    /// `label  [-] 3/4 [+]`, the label in a column `wide`.
+    #[allow(clippy::too_many_arguments)]
+    fn stepper(&self, p: &mut ChildSpawnerCommands, pane: &Pane, label: &str, wide: f32, value: String, less: (LoadChange, bool), more: (LoadChange, bool)) {
+        p.spawn(Node { width: Val::Auto, ..row(8.0) }).with_children(|r| {
+            line_in(r, label, 14.0, MUTED, wide, Face::Strong);
             for (sign, (change, open)) in [("-", less), ("+", more)] {
                 if sign == "+" {
                     let node = Node { width: Val::Px(46.0), justify_content: JustifyContent::Center, flex_shrink: 0.0, ..default() };
                     r.spawn(node).with_children(|c| line(c, &value, 18.0, PAPER, Face::Strong));
                 }
-                let node = Node { width: Val::Px(30.0), height: Val::Px(26.0), justify_content: JustifyContent::Center, ..default() };
-                press_box(r, self.load(pane, change), ThemedButton::Chip, if open { PLAIN } else { BARRED }, node, |b| {
-                    line(b, sign, 18.0, PAPER, Face::Display);
-                });
+                step_button(r, self.load(pane, change), sign, open);
             }
         });
     }
@@ -367,16 +497,15 @@ impl Page<'_> {
 
     fn loadout(&self, card: &mut ChildSpawnerCommands, pane: &Pane, narrow: bool) {
         let (unit, load) = (pane.unit, &pane.load);
-        heading(card, "LOADOUT");
-        let (models, most) = (pane.fielded.models, pane.fielded.max_models);
-        if most > 1 {
-            let ends = (LoadChange::FewerModels, models > 1);
-            self.stepper(card, pane, "SOLDIERS STANDING", format!("{models}/{most}"), ends, (LoadChange::MoreModels, models < most));
+        let merges = load.merges(unit, self.catalog);
+        if !merges && !takes_pickups(unit) && unit.options.is_empty() && !unit.unit.role.is_team_weapon() {
+            return;
         }
-        if load.merges(unit, self.catalog) {
+        heading(card, "LOADOUT");
+        if merges {
             let ends = (LoadChange::FewerMerged, load.merged > 0);
-            let room = u32::from(load.merged) + 1 < models;
-            self.stepper(card, pane, "MERGED CONSCRIPTS", load.merged.to_string(), ends, (LoadChange::MoreMerged, room));
+            let room = u32::from(load.merged) + 1 < pane.fielded.models;
+            self.stepper(card, pane, "MERGED CONSCRIPTS", 150.0, load.merged.to_string(), ends, (LoadChange::MoreMerged, room));
         }
         let (held, slots) = load.slots(unit);
         if takes_pickups(unit) {
@@ -406,27 +535,6 @@ impl Page<'_> {
                                 line(r, &format!("{} slot{}", option.takes, if option.takes == 1 { "" } else { "s" }), 14.0, MUTED, Face::Strong);
                             }
                         });
-                    });
-                }
-            });
-        }
-        if takes_pickups(unit) {
-            card.spawn(row(10.0)).with_children(|r| {
-                subheading(r, "WEAPON PICKUPS");
-                line(r, "Click again for a second one", 13.0, MUTED, Face::Body);
-            });
-            card.spawn(grid()).with_children(|r| {
-                for (at, pickup) in PICKUPS.iter().enumerate() {
-                    let Some((_, icon)) = &self.catalog.pickups[at] else { continue };
-                    let n = load.pickups[at];
-                    let why = load.pickup_barred(unit, at, self.catalog).filter(|_| n == 0);
-                    let mark = if n > 0 { format!("\u{d7} {n}") } else { String::new() };
-                    let under = why.unwrap_or("1 slot");
-                    let kind = self.load(pane, LoadChange::Pickup(at as u8));
-                    // Two to a row in half a comparison, where a small window has little room for words.
-                    let (width, px, clip) = if narrow { (Val::Percent(48.5), 26.0, 17) } else { (Val::Percent(32.0), 34.0, 24) };
-                    self.fitting(r, kind, &mark, (icon, px), pickup.label, why.is_some(), width, |c| {
-                        line(c, &clip_words(under, clip), 13.0, MUTED, Face::Body);
                     });
                 }
             });
@@ -515,7 +623,14 @@ impl Page<'_> {
                 let state = ability_state(unit, &pane.load, a);
                 self.way(r, id, &a.icon_name, &a.display_name, state == AbilityState::Ready, width, |c| {
                     let why = match state {
-                        AbilityState::Ready if a.is_passive => "Passive".into(),
+                        AbilityState::Ready if a.is_passive => {
+                            let does = pane.fielded.passives.iter().find(|p| p.ability == a.stem);
+                            does.map_or_else(|| "Passive".into(), |p| match (p.on, p.fought) {
+                                (true, true) => p.words.clone(),
+                                (true, false) => "In force, but not in matches yet".into(),
+                                (false, _) => "Passive, not in force".into(),
+                            })
+                        }
                         AbilityState::Ready => return price(c, self.icons, [a.cost_mp, a.cost_mun, a.cost_fuel], 14.0, MUTED),
                         AbilityState::Vet(rank) => format!("Vet {rank}"),
                         AbilityState::Needs(what) => format!("needs {what}"),
@@ -550,6 +665,12 @@ impl Page<'_> {
             }
         });
     }
+}
+
+/// The end of a stepper: greyed out where there is no further step.
+fn step_button(p: &mut ChildSpawnerCommands, kind: impl Bundle, sign: &str, open: bool) {
+    let node = Node { width: Val::Px(30.0), height: Val::Px(26.0), justify_content: JustifyContent::Center, ..default() };
+    press_box(p, kind, ThemedButton::Chip, if open { PLAIN } else { BARRED }, node, |b| line(b, sign, 18.0, PAPER, Face::Display));
 }
 
 /// The chance to go through each class of armor, at each band.

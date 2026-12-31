@@ -29,13 +29,18 @@ pub(super) const VETO_NOTE: &str = "Soft vetoes (3 per size) \u{2014} never bloc
 
 const MODAL_Z: i32 = WAR_ROOM_Z + 1;
 const MODAL_W: f32 = 1120.0;
-const COLUMNS: usize = 4;
+/// How much of the window's height it takes, however many maps a queue has.
+const MODAL_H: f32 = 84.0;
+/// Maps beside each other: the fewest that show all of a queue at once, else the most.
+const COLUMNS: [usize; 2] = [3, 4];
 const GAP: f32 = 10.0;
 /// The line round a map.
 const TILE_EDGE: f32 = 1.0;
+/// A tile is at least this high. Where all rows fit they share the height.
 const TILE_H: f32 = 184.0;
 const TITLE_H: f32 = 30.0;
-/// Pictures are kept at most this wide: a tile is 262 px, twice that on a 4K screen.
+/// Pictures are kept at most this wide: a tile is 262 px, or 350 in a queue of few maps, and twice
+/// that on a 4K screen.
 const THUMB_PX: u32 = 512;
 /// A struck map on the War Room's way here, px.
 const MINI: Vec2 = Vec2::new(58.0, 36.0);
@@ -108,7 +113,7 @@ pub(super) fn spawn_veto_modal(root: &mut ChildSpawnerCommands<'_>) {
         let node = Node {
             width: Val::Percent(94.0),
             max_width: Val::Px(MODAL_W),
-            max_height: Val::Percent(84.0),
+            height: Val::Percent(MODAL_H),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(12.0),
             padding: UiRect::axes(Val::Px(22.0), Val::Px(16.0)),
@@ -137,7 +142,14 @@ fn spawn_head(head: &mut ChildSpawnerCommands<'_>) {
 
 fn spawn_grid(window: &mut ChildSpawnerCommands<'_>) {
     window
-        .spawn(Node { width: Val::Percent(100.0), min_height: Val::Px(0.0), flex_shrink: 1.0, column_gap: Val::Px(8.0), ..default() })
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_height: Val::Px(0.0),
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
         .with_children(|area| {
             let node = Node {
                 flex_grow: 1.0,
@@ -167,14 +179,27 @@ fn inside() -> Node {
     Node { position_type: PositionType::Absolute, left: near, right: far, top: near, bottom: far, ..default() }
 }
 
+/// How many of `maps` stand beside each other in a grid `seen` px high, and how high each is.
+fn tiling(maps: usize, seen: f32) -> (usize, f32) {
+    let high = |columns: usize| maps.div_ceil(columns).max(1) as f32 * (TILE_H + GAP) - GAP;
+    let columns = if high(COLUMNS[0]) <= seen { COLUMNS[0] } else { COLUMNS[1] };
+    let rows = maps.div_ceil(columns).max(1) as f32;
+    // A pair of maps does not fill the window: at most as high as a tile is wide.
+    (columns, ((seen + GAP) / rows - GAP).floor().clamp(TILE_H, 1.5 * TILE_H))
+}
+
+/// The gaps between the columns are taken off the tiles; a little less, so a row never breaks
+/// early over a rounded pixel.
+fn tile_width(columns: usize) -> Val {
+    Val::Percent(100.0 / columns as f32 - 0.8)
+}
+
 /// One map: its picture, its name on a smoked strip, and what strikes it out.
 fn spawn_tile(grid: &mut ChildSpawnerCommands<'_>, i: u8) {
-    let share = 100.0 / COLUMNS as f32;
+    let (columns, height) = tiling(0, 0.0);
     let node = Node {
-        // The gaps between the columns are taken off the tiles; a little less, so a row never
-        // breaks early over a rounded pixel.
-        width: Val::Percent(share - 0.8),
-        height: Val::Px(TILE_H),
+        width: tile_width(columns),
+        height: Val::Px(height),
         flex_shrink: 0.0,
         border: UiRect::all(Val::Px(TILE_EDGE)),
         justify_content: JustifyContent::Center,
@@ -392,7 +417,7 @@ pub(crate) fn dress_veto_modal(
     mut marks: Query<(&VetoMark, &mut Node), (Without<VetoThumb>, Without<VetoScrollThumb>)>,
     mut crosses: Query<&mut ImageNode, With<VetoCross>>,
     mut grids: Query<(&ComputedNode, &mut ScrollPosition, &Children), With<VetoGrid>>,
-    tiles: Query<&Node, (With<M78Button>, Without<VetoThumb>, Without<VetoMark>, Without<VetoScrollThumb>)>,
+    mut tiles: Query<&mut Node, (With<M78Button>, Without<VetoThumb>, Without<VetoMark>, Without<VetoScrollThumb>)>,
     mut bars: Query<&mut Node, (With<VetoScrollThumb>, Without<VetoThumb>)>,
     mut looked_at: Local<Option<TeamSize>>,
 ) {
@@ -448,14 +473,21 @@ pub(crate) fn dress_veto_modal(
     }
     let Ok((computed, mut scroll, inside)) = grids.single_mut() else { return };
     let k = computed.inverse_scale_factor();
-    let maps = tiles.iter_many(inside).flatten().filter(|node| node.display != Display::None).count();
-    let rows = maps.div_ceil(COLUMNS) as f32;
-    let (whole, seen) = ((rows * (TILE_H + GAP) - GAP).max(0.0), computed.size().y * k);
+    let (maps, seen) = (pool.len().min(VETO_BUTTONS), computed.size().y * k);
+    let (columns, tile_h) = tiling(maps, seen);
+    let size = (tile_width(columns), Val::Px(tile_h));
+    let mut all = tiles.iter_many_mut(inside);
+    while let Some(Ok(mut node)) = all.fetch_next() {
+        if (node.width, node.height) != size {
+            (node.width, node.height) = size;
+        }
+    }
+    let whole = (maps.div_ceil(columns) as f32 * (tile_h + GAP) - GAP).max(0.0);
     let most = (whole - seen).max(0.0);
     let step = keys.map_or(0.0, |keys| {
         let press = |key| if keys.just_pressed(key) { 1.0 } else { 0.0 };
         (press(KeyCode::ArrowDown) - press(KeyCode::ArrowUp)) * SCROLL_LINE
-            + (press(KeyCode::PageDown) - press(KeyCode::PageUp)) * (seen - TILE_H * 0.5).max(TILE_H)
+            + (press(KeyCode::PageDown) - press(KeyCode::PageUp)) * (seen - tile_h * 0.5).max(tile_h)
     });
     // Another size starts at its top.
     let from = if *looked_at == Some(online.veto_tab) { scroll.y } else { 0.0 };

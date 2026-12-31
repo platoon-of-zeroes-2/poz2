@@ -398,3 +398,24 @@ fn a_name_typed_in_options_is_saved_or_discarded_with_the_rest() {
     p.press(OptionsModalBtn::SaveAndClose);
     assert_eq!((p.options_window(), worn(&p)), ((false, false), ("Boris".into(), "Boris".into())));
 }
+
+/// Options, Profile has the name with its tag, for telling friends whom to add.
+#[test]
+fn the_profile_page_has_the_players_tag() {
+    for name in ["Anna", LONG] {
+        let mut app = ui_app(1280.0, 720.0);
+        let mut lobby = state();
+        lobby.identity = Some(std::sync::Arc::new(poz2_net::PlayerIdentity::generate().unwrap()));
+        lobby.player_name = name.into();
+        let tag = poz2_net::discriminator_from_pubkey(&lobby.pubkey_hex().unwrap()).unwrap();
+        app.insert_resource(lobby).init_resource::<OnlineState>();
+        app.add_systems(Update, crate::lobby::own_tag::sync_own_tag);
+        spawn_screen(&mut app, |commands, _| {
+            commands.spawn(Node { width: Val::Px(520.0), ..default() }).with_children(|p| spawn_options_profile(p, |_| {}));
+        });
+        settle(&mut app);
+        let texts: Vec<String> = with::<Text>(&mut app).into_iter().map(|e| app.world().get::<Text>(e).unwrap().0.clone()).collect();
+        assert!(texts.contains(&format!("#{tag}")), "{texts:?}");
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new());
+    }
+}

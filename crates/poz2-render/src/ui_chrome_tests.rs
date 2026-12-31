@@ -121,7 +121,8 @@ fn m71_retail_faces_resolve_in_the_live_install() {
 // Screens
 // =======================================================================================
 
-/// A windowless app with Bevy's layout, the chrome and (with an install) the retail faces.
+/// A windowless app with Bevy's layout, the chrome, the faces of the HUD and (with an install) the
+/// retail ones.
 pub(crate) fn ui_app(w: f32, h: f32) -> App {
     let retail = retail();
     let mut app = App::new();
@@ -162,6 +163,8 @@ pub(crate) fn ui_app(w: f32, h: f32) -> App {
     let bank = UiIconBank::upload(&mut pre, &mut app.world_mut().resource_mut::<Assets<Image>>());
     app.insert_resource(bank);
     app.world_mut().spawn(Camera2d);
+    // As in the client: the HUD is measured in the faces it is set in.
+    set_in_steel(&mut app);
     app
 }
 

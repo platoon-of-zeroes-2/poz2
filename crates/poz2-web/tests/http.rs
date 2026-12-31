@@ -1494,11 +1494,12 @@ mod linking {
         let site = new_site();
         let empty = page(&site.app, "/link").await;
         assert!(empty.contains("<form action=\"/link\" method=\"get\">") && !empty.contains("Sign in through Steam"));
-        for part in ["never touches POZ2", "Reserves your display name", "starting Elo", "lose your local key file"] {
+        for part in ["never touches POZ2", "Shows you as a verified player", "Name#1234", "starting Elo", "lose your local key file"] {
             assert!(empty.contains(part), "{part}");
         }
         let ready = page(&site.app, &format!("/link?pubkey={}&name=Ann+%22%3Cb%3E", key(0).to_uppercase())).await;
         assert!(ready.contains("66687aadf862bd77"), "the player ID to compare");
+        assert!(ready.contains(">#9175</span>"), "and the tag");
         assert!(ready.contains("Ann &quot;&lt;b&gt;") && !ready.contains("<b>"));
         // A plain link: `form-action 'self'` would stop a form on its way to Steam.
         assert!(ready.contains(&format!("href=\"/auth/steam?pubkey={}&amp;name=Ann%20%22%3Cb%3E&amp;use_steam_name=1\">Sign in and use my Steam name</a>", key(0))));
@@ -1544,6 +1545,7 @@ mod linking {
             json(&site.app, &format!("/api/identity/status?pubkey={}", key(1))).await,
             serde_json::json!({
                 "linked": true, "verified": true, "revoked": false, "player_id": id, "display_name": "Ann",
+                "discriminator": poz2_version::discriminator_from_pubkey(&key(1)),
                 "steam_linked": true, "steam_name": "Ann <3", "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0,
             })
         );
@@ -1644,17 +1646,16 @@ mod linking {
     }
 
     #[tokio::test]
-    async fn neither_a_name_nor_a_key_can_be_stolen() {
+    async fn a_key_cannot_be_stolen_and_a_name_taken_twice_harms_nobody() {
         let site = new_site();
         link(&site, &key(1), "Ann", ANN).await;
         *site.fake.relic.lock().unwrap() = standings("Bo", 3);
         let res = link(&site, &key(2), "ANN", BO).await;
         assert_eq!(res.status, StatusCode::OK);
-        assert!(res.body.contains("belongs to another player"));
         let before = file(&site.root);
         assert_eq!(before["players"][key(1)]["display_name"], "Ann");
         assert_eq!(before["players"][key(1)]["revoked"], false);
-        assert_eq!(before["players"][key(2)]["display_name"], "Bo");
+        assert_eq!(before["players"][key(2)]["display_name"], "ANN");
 
         // Public keys are public: signing in as Bo with Ann's key must not take it over.
         let res = link(&site, &key(1), "Bo", BO).await;
@@ -1769,6 +1770,163 @@ mod linking {
         assert_eq!(std::fs::read_to_string(site.root.join("identities.json")).unwrap(), "{ half");
         assert!(page(&site.app, "/ladder").await.contains("href=\"/link\">Link Steam</a>"));
     }
+
+    fn row(name: &str, faction: &str, elo: f64, wins: u32, pubkey: Option<&str>) -> Value {
+        let mut row = serde_json::json!({ "name": name, "faction": faction, "mode": "OneVOne", "elo": elo, "wins": wins, "losses": 1 });
+        if let Some(pubkey) = pubkey {
+            row["pubkey_hex"] = pubkey.into();
+        }
+        row
+    }
+
+    fn write(site: &Site, file: &str, json: &Value) {
+        std::fs::write(site.root.join(file), json.to_string()).unwrap();
+    }
+
+    fn tag(name: &str, n: u8) -> String {
+        poz2_version::format_tag(name, &key(n))
+    }
+
+    fn names(list: &Value) -> Vec<String> {
+        list.as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// `/api/ladder/player` about `name`.
+    async fn profile(site: &Site, name: &str) -> Value {
+        json(&site.app, &format!("/api/ladder/player?name={}", encode(name))).await
+    }
+
+    #[tokio::test]
+    async fn anybody_may_have_a_name_and_the_tag_tells_them_apart() {
+        let site = new_site();
+        // An unlinked key of the server has the name already, which stops nobody.
+        write(&site, "identities.json", &serde_json::json!({ "players": { key(3): { "pubkey_hex": key(3), "display_name": "Ann" } } }));
+        *site.fake.relic.lock().unwrap() = standings("AnnOnSteam", 14);
+        let res = link(&site, &key(1), "Ann", ANN).await;
+        assert!(res.status == StatusCode::OK && res.body.contains(&tag("Ann", 1)), "{}", res.body);
+        assert!(!res.body.contains("belongs to another"), "{}", res.body);
+        // Nor does a linked one.
+        let res = link(&site, &key(2), "ANN", BO).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains("Other players are called ANN too") && res.body.contains(&tag("ANN", 2)), "{}", res.body);
+        assert!(res.body.contains(&format!("href=\"/ladder?player={}\"", tag("ANN", 2).replace('#', "%23"))), "{}", res.body);
+        let book = file(&site.root);
+        for (n, name, linked) in [(1, "Ann", true), (2, "ANN", true), (3, "Ann", false)] {
+            let status = json(&site.app, &format!("/api/identity/status?pubkey={}", key(n))).await;
+            assert_eq!((&status["display_name"], &status["verified"]), (&name.into(), &linked.into()));
+            assert_eq!(status["discriminator"], poz2_version::discriminator_from_pubkey(&key(n)).unwrap());
+            assert_ne!(book["players"][key(n)]["revoked"], true);
+        }
+
+        // Both have CoH2 standings only. The unlinked one is not on the ladder.
+        let board = json(&site.app, "/api/ladder?mode=1v1").await;
+        let mut shown = names(&board["rows"]);
+        shown.sort();
+        let mut both = vec![tag("Ann", 1), tag("ANN", 2)];
+        both.sort();
+        assert_eq!(shown, both);
+        let which = profile(&site, "ann").await;
+        assert_eq!((&which["player"], &which["ratings"], &which["coh2_boards"]), (&Value::Null, &serde_json::json!([]), &serde_json::json!([])));
+        let mut shown = names(&which["candidates"]);
+        shown.sort();
+        assert_eq!(shown, both);
+        for n in [1, 2] {
+            let one = profile(&site, &format!(" {} ", tag("aNN", n).replace('#', " # "))).await;
+            assert_eq!(one["player_id"], poz2_web::identity::player_id(&key(n)).unwrap());
+            assert_eq!((&one["player"]["verified"], &one["candidates"]), (&true.into(), &serde_json::json!([])));
+            // A game that asks with its own key reads its own name as it is.
+            let own = json(&site.app, &format!("/api/ladder/player?pubkey={}", key(n))).await;
+            assert_eq!((&own["name"], &own["player"]["name"]), (&own["display_name"], &own["display_name"]));
+        }
+        // The third can be asked for as well.
+        assert_eq!(profile(&site, &tag("Ann", 3)).await["display_name"], "Ann");
+    }
+
+    #[tokio::test]
+    async fn players_of_one_name_have_their_own_ratings_and_matches() {
+        let site = new_site();
+        write(&site, "ladder.json", &serde_json::json!({ "entries": {
+            "ann|soviet|1v1": row("Ann", "soviet", 1300.0, 5, Some(&key(1))),
+            format!("{}|soviet|1v1", key(2)): row("ann", "soviet", 1100.0, 2, Some(&key(2))),
+            "bo|german|1v1": row("Bo", "german", 1000.0, 1, None),
+        }}));
+        write(&site, "identities.json", &serde_json::json!({ "players": {
+            key(1): { "pubkey_hex": key(1), "display_name": "Ann" }, key(2): { "pubkey_hex": key(2), "display_name": "ann" },
+        }}));
+        let player = |name: &str, team: u8| serde_json::json!({ "name": name, "faction": "soviet", "team": team, "old_elo": 1000.0, "new_elo": 1012.0 });
+        let game = |at: u64, names: [&str; 2], keys: Value| {
+            serde_json::json!({ "mode": "OneVOne", "map": "2p_x", "duration_secs": 9, "winning_team": 0, "ended_unix": at,
+                "players": [player(names[0], 0), player(names[1], 1)], "player_keys": keys })
+        };
+        write(&site, "match_history.json", &serde_json::json!({ "matches": [
+            game(1, ["Ann", "ann"], serde_json::json!([key(1), key(2)])),
+            game(2, ["Bo", "ann"], serde_json::json!([null, key(2)])),
+        ]}));
+
+        let board = json(&site.app, "/api/ladder?mode=1v1").await;
+        assert_eq!(names(&board["rows"]), [tag("Ann", 1), tag("ann", 2), "Bo".into()]);
+        assert_eq!((&board["rows"][0]["display_name"], &board["rows"][0]["global_elo"]), (&"Ann".into(), &1300.0.into()));
+        assert_eq!((&board["rows"][2]["player_id"], &board["rows"][2]["discriminator"]), (&Value::Null, &Value::Null));
+        let found = async |text: &str| names(&json(&site.app, &format!("/api/ladder?search={}", encode(text))).await["rows"]);
+        assert_eq!(found("ANN").await.len(), 2);
+        assert_eq!(found(&tag("ANN", 2)).await, [tag("ann", 2)]);
+        assert_eq!(found(&format!("ann#{}", poz2_web::identity::player_id(&key(1)).unwrap())).await, [tag("Ann", 1)]);
+        let cut = tag("Ann", 2);
+        assert!(found(&cut[..cut.len() - 1]).await.contains(&tag("ann", 2)), "while it is typed");
+        assert!(found("Bo#1234").await.is_empty() && found("#").await.len() == 2);
+
+        let which = profile(&site, "Ann").await;
+        assert_eq!(names(&which["candidates"]), [tag("Ann", 1), tag("ann", 2)], "the best first");
+        for (n, position, matches) in [(1, 1, 1), (2, 2, 2)] {
+            let one = profile(&site, &tag("Ann", n)).await;
+            assert_eq!((one["ratings"].as_array().unwrap().len(), &one["ratings"][0]["position"]), (1, &position.into()));
+            assert_eq!(one["matches"].as_array().unwrap().len(), matches);
+        }
+        assert_eq!(names(&json(&site.app, "/api/matches").await["matches"][1]["players"]), [tag("Ann", 1), tag("ann", 2)]);
+        let matches = async |name: &str| json(&site.app, &format!("/api/matches?name={}", encode(name))).await["matches"].as_array().unwrap().len();
+        assert_eq!((matches("ann").await, matches(&tag("ann", 1)).await, matches("Bo").await), (2, 1, 1));
+        // To the first one, only the other has a tag.
+        let own = json(&site.app, &format!("/api/ladder/player?pubkey={}", key(1))).await;
+        assert_eq!(names(&own["matches"][0]["players"]), ["Ann".to_string(), tag("ann", 2)]);
+
+        // Nothing here tells a key, by which a player could be invited or passed off for.
+        for uri in ["/api/ladder?mode=1v1", "/api/matches", "/api/ladder/player?name=ann", &format!("/api/ladder/player?pubkey={}", key(1))] {
+            assert!(!ask(&site.app, uri, &[]).await.body.contains(&key(1)), "{uri}");
+        }
+        // Somebody whose name looks like a tag of another gets one on top.
+        let mut book = file(&site.root);
+        book["players"][key(2)]["display_name"] = tag("Ann", 1).into();
+        write(&site, "identities.json", &book);
+        assert_eq!(profile(&site, &tag("Ann", 1)).await["player_id"], poz2_web::identity::player_id(&key(1)).unwrap());
+        assert_eq!(names(&json(&site.app, "/api/ladder?mode=1v1").await["rows"])[1], tag(&tag("Ann", 1), 2));
+    }
+
+    /// `ladder.json` and `match_history.json` of v0.98 have no keys. `poz2-server` writes them in
+    /// when it is updated, and until then the site reads them the same way.
+    #[tokio::test]
+    async fn rows_from_before_keys_belong_to_the_first_holder_of_the_name() {
+        let site = new_site();
+        write(&site, "ladder.json", &serde_json::json!({ "entries": { "ann|soviet|1v1": row("Ann", "soviet", 1300.0, 5, None) } }));
+        write(&site, "match_history.json", &serde_json::json!({ "matches": [{
+            "mode": "OneVOne", "map": "2p_x", "duration_secs": 9, "winning_team": 0, "ended_unix": 1,
+            "players": [{ "name": "Ann", "faction": "soviet", "team": 0, "old_elo": 1000.0, "new_elo": 1012.0 }],
+        }]}));
+        assert_eq!(profile(&site, "ann").await["ratings"][0]["wins"], 5, "nobody holds the name");
+        link(&site, &key(1), "Ann", ANN).await;
+        // The clock of the sign-ins counts whole seconds, and equal ones go by the key.
+        link(&site, &key(2), "Ann", BO).await;
+        let first = profile(&site, &tag("Ann", 1)).await;
+        assert_eq!((&first["ratings"][0]["wins"], first["matches"].as_array().unwrap().len()), (&5.into(), 1));
+        let second = profile(&site, &tag("Ann", 2)).await;
+        assert_eq!((&second["ratings"], &second["matches"]), (&serde_json::json!([]), &serde_json::json!([])));
+
+        // The first one moves to a new key: the rows come along, whichever key is in them.
+        write(&site, "ladder.json", &serde_json::json!({ "entries": { "ann|soviet|1v1": row("Ann", "soviet", 1300.0, 5, Some(&key(1))) } }));
+        link(&site, &key(4), "Ann", ANN).await;
+        assert_eq!(profile(&site, &tag("Ann", 4)).await["ratings"][0]["wins"], 5);
+        assert_eq!(profile(&site, &tag("Ann", 1)).await["ratings"], serde_json::json!([]), "the old key is nobody's");
+    }
+
     #[tokio::test]
     async fn linking_brings_the_coh2_boards_and_matches_to_the_ladder() {
         let site = new_site();
@@ -1802,11 +1960,13 @@ mod linking {
         // also to a site started anew on the same folder.
         let store = Store::open(site.root.join("bugs")).unwrap();
         let again = site_with_links(store, AppConfig::default(), None, Some(Ladder::new(&site.root)), None, LinkConfig::default());
+        let id = poz2_web::identity::player_id(&key(1)).unwrap();
+        let tag = poz2_version::discriminator_from_pubkey(&key(1)).unwrap();
         for app in [&site.app, &again] {
             let ann = json(app, "/api/ladder/player?name=ann%20%26%20co").await;
             assert_eq!(
                 ann["player"],
-                serde_json::json!({ "name": "Ann & Co", "verified": true, "country_code": "US", "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0 })
+                serde_json::json!({ "name": "Ann & Co", "display_name": "Ann & Co", "player_id": id, "discriminator": tag, "verified": true, "country_code": "US", "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0 })
             );
             assert_eq!((&ann["ratings"], &ann["matches"]), (&serde_json::json!([]), &serde_json::json!([])));
             assert_eq!((&ann["coh2_boards"], &ann["coh2_recent_matches"]), (&stored["coh2_boards"], &stored["coh2_recent_matches"]));
@@ -1814,7 +1974,7 @@ mod linking {
             assert_eq!(
                 board["rows"],
                 serde_json::json!([{
-                    "position": 1, "name": "Ann & Co", "faction": "german", "army": "Wehrmacht", "mode": "1v1", "elo": 1540,
+                    "position": 1, "name": "Ann & Co", "display_name": "Ann & Co", "player_id": id, "discriminator": tag, "faction": "german", "army": "Wehrmacht", "mode": "1v1", "elo": 1540,
                     "rank": 14, "wins": 0, "losses": 0, "streak": 0, "verified": true, "country_code": "US",
                     "global_elo": 1540.0, "coh2_imported_rank": 14, "coh2_seed": true,
                 }])
@@ -1997,7 +2157,10 @@ mod linking {
         *site.fake.relic_down.lock().unwrap() = true;
         let res = link(&site, &key(2), "Player", ANN).await;
         assert!(res.body.contains("Identity recovered") && res.body.contains("5 CoH2 boards, 4 recent CoH2 matches"), "{}", res.body);
-        assert_eq!(json(&site.app, "/api/ladder/player?name=Ann").await, before);
+        let after = json(&site.app, "/api/ladder/player?name=Ann").await;
+        assert_eq!((&after["display_name"], &after["player"]["coh2_imported_elo"]), (&before["display_name"], &before["player"]["coh2_imported_elo"]));
+        assert_eq!((&after["coh2_boards"], &after["coh2_recent_matches"]), (&before["coh2_boards"], &before["coh2_recent_matches"]));
+        assert_ne!(after["player_id"], before["player_id"], "a new key is a new ID, and a new tag");
         assert_eq!(json(&site.app, "/api/ladder").await["rows"].as_array().unwrap().len(), 1, "not the replaced key too");
     }
 

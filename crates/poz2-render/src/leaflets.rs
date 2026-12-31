@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use crate::battlefield_jump::BattleTime;
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::SimWorld;
@@ -180,7 +181,7 @@ pub(crate) struct LooseTrack {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_loose_shells(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     mut vfx: ResMut<CombatVfxState>,
@@ -275,11 +276,11 @@ fn burst_leaflets(
 /// Flutter the sheets down, let them lie, and clear them away.
 pub(crate) fn flutter_leaflets(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     mut sheets: Query<(Entity, &mut Leaflet, &mut Transform)>,
 ) {
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.06) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.06) };
     if dt <= 0.0 {
         return;
     }

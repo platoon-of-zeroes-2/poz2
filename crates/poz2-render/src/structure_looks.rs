@@ -58,6 +58,11 @@ impl Wear {
         }
     }
 
+    /// How worn a house of the map is.
+    pub fn of_house(b: &poz2_sim::WorldBuilding) -> Self {
+        if b.destroyed { Self::Wrecked } else { Self::of(b.hp, b.max_hp) }
+    }
+
     /// The health an animator is told.
     fn health(self) -> f32 {
         [1.0, 0.5, 0.2, 0.0][self as usize]

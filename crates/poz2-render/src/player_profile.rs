@@ -18,7 +18,9 @@ use crate::lobby::{
     BRASS, GO_EDGE, LobbyState, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, button_hover_style, set_display, unix_now,
 };
 use crate::party_and_ladder::{ago, clock};
-use crate::player_cards::{PlayerCardRegistry, PlayerNameLink, standing_line};
+use crate::player_cards::{PlayerCardRegistry, PlayerNameLink, name_and_tag, standing_line};
+use crate::lobby::own_tag::own_tag;
+use crate::player_names::{clip_name, is_own_name};
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Career, Coh2Match, Rating, SiteMatch};
 use crate::ui_button::{Button, Interaction};
@@ -104,6 +106,9 @@ pub(crate) struct MatchPlayerName;
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProfileText {
     Name,
+    /// The tag behind the name, quieter than it: the player's own, or one the name needs.
+    Tag,
+    Star,
     Standing,
 }
 
@@ -285,12 +290,15 @@ fn signed(change: f64) -> (String, Color) {
     }
 }
 
-fn match_cells(played: &Played, player: &str, now: u64) -> [(String, Color); 8] {
+/// Whose matches they are: the name with its tag, and the public player ID where it is known.
+type Whose<'a> = (&'a str, Option<&'a str>);
+
+fn match_cells(played: &Played, player: Whose, now: u64) -> [(String, Color); 8] {
     let result = |won| if won { ("Won".to_string(), WON) } else { ("Lost".to_string(), LOST) };
     let nothing = || ("-".to_string(), MUTED);
     let (badge, map, army, result, secs, elo) = match played {
         Played::Poz2(m) => {
-            let me = m.player(player);
+            let me = m.player(player.0, player.1);
             let army = me.map_or("-", |p| faction_label(&p.faction));
             let won = me.map_or_else(nothing, |p| result(p.team == m.winning_team));
             let elo = me.map_or_else(nothing, |p| signed(p.elo_change));
@@ -323,7 +331,7 @@ fn spawn_teams(page: &mut ChildSpawnerCommands, m: &SiteMatch) {
                 for p in m.players.iter().filter(|p| p.team == team) {
                     side.spawn(row(8.0)).with_children(|line| {
                         let link = (MatchPlayerName, PlayerNameLink(p.name.clone()), Interaction::default());
-                        text(line, &clip_chars(&p.name, 24), 13.0, PAPER, Some(190.0), link);
+                        text(line, &clip_name(&p.name, 24), 13.0, PAPER, Some(190.0), link);
                         text(line, faction_label(&p.faction), 13.0, MUTED, Some(90.0), ());
                         text(line, &format!("{} ELO", thousands(p.elo)), 13.0, PAPER, Some(82.0), ());
                         let (change, tint) = signed(p.elo_change);
@@ -337,7 +345,7 @@ fn spawn_teams(page: &mut ChildSpawnerCommands, m: &SiteMatch) {
 
 const ASKING: &str = "Asking the community site for their record...";
 
-fn spawn_matches(page: &mut ChildSpawnerCommands, view: &ProfileView, rows: &[Played], asking: bool) {
+fn spawn_matches(page: &mut ChildSpawnerCommands, player: Whose, view: &ProfileView, rows: &[Played], asking: bool) {
     if rows.is_empty() {
         let line = if asking { ASKING } else { "No match of theirs is known here." };
         return text(page, line, 14.0, MUTED, None, ());
@@ -356,7 +364,7 @@ fn spawn_matches(page: &mut ChildSpawnerCommands, view: &ProfileView, rows: &[Pl
             BackgroundColor(ROW_BG),
             BorderColor::all(STEEL_EDGE),
         );
-        let line = |line: &mut ChildSpawnerCommands| cells(line, widths, match_cells(played, &view.player, now));
+        let line = |line: &mut ChildSpawnerCommands| cells(line, widths, match_cells(played, player, now));
         match played {
             Played::Poz2(m) => {
                 page.spawn((Button, ProfileButton::Match(m.ended_unix), frame)).with_children(line);
@@ -398,7 +406,12 @@ pub(crate) fn spawn_profile(screen: &mut ChildSpawnerCommands) {
         .with_children(|sheet| {
             sheet.spawn(row(10.0)).with_children(|head| {
                 head.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..column(2.0) }).with_children(|who| {
-                    text(who, "", 24.0, BRASS, None, ProfileText::Name);
+                    who.spawn(Node { align_items: AlignItems::Baseline, ..row(0.0) }).with_children(|line| {
+                        text(line, "", 24.0, BRASS, None, ProfileText::Name);
+                        text(line, "", 18.0, MUTED, None, ProfileText::Tag);
+                        line.spawn(Node { width: Val::Px(12.0), ..default() });
+                        text(line, "", 20.0, BRASS, None, ProfileText::Star);
+                    });
                     text(who, "", 14.0, PAPER, None, ProfileText::Standing);
                 });
                 button(head, ProfileButton::Back, "Back to Card", (), Val::Px(140.0), 34.0, 14.0, ROW_BG, STEEL_EDGE);
@@ -539,13 +552,18 @@ pub(crate) fn show_profile(
     }
 
     let site = online.as_deref().map(|online| &online.site).zip(lobby.as_deref());
-    let career = site.and_then(|(site, lobby)| site.career_of(&view.player, lobby));
-    let asking = site.is_some_and(|(site, _)| site.is_asking(&view.player));
+    let full = card.full_name();
+    let own_tag = lobby.as_deref().filter(|lobby| is_own_name(&full, lobby)).and_then(own_tag).map(|(_, tag)| tag);
+    let career = site.and_then(|(site, lobby)| site.career_of(&full, lobby));
+    let asking = site.is_some_and(|(site, _)| site.is_asking(&full));
+    let id = card.player_id.clone().or_else(|| career.and_then(|c| c.player_id.clone()));
     let card = registry.inspected_with(career).unwrap_or_else(|| card.clone());
+    let (name, tag) = name_and_tag(&clip_name(&card.name, 32), own_tag.as_deref());
     for (part, mut label) in &mut texts {
         let line = match part {
-            ProfileText::Name if card.verified => format!("{}  \u{2605}", clip_chars(&card.name, 32)),
-            ProfileText::Name => clip_chars(&card.name, 32),
+            ProfileText::Name => name.clone(),
+            ProfileText::Tag => tag.clone(),
+            ProfileText::Star => if card.verified { "\u{2605}".into() } else { String::new() },
             ProfileText::Standing => standing_line(&card),
         };
         set_text(&mut label, line);
@@ -565,8 +583,9 @@ pub(crate) fn show_profile(
         commands.entity(page).despawn_children().with_children(|page| match view.tab {
             Tab::Standings => spawn_standings(page, career, asking),
             Tab::Matches => {
-                let here = site.map_or(&[][..], |(site, lobby)| site.matches_of(&view.player, lobby));
-                spawn_matches(page, &view, &listed(&view, here, career), asking);
+                let here = site.map_or(&[][..], |(site, lobby)| site.matches_of(&full, lobby));
+                let whose = (full.as_str(), id.as_deref());
+                spawn_matches(page, whose, &view, &listed(&view, here, career), asking);
             }
         });
     }

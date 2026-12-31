@@ -32,11 +32,16 @@
 //! uncommitted code, or made without git, has none and is compared by commit as before.
 
 mod link_proof;
+mod player_tag;
 pub mod release;
 #[cfg(test)]
 mod tree_stamp;
 
 pub use link_proof::{LINK_PROOF_MAX_SKEW_SECS, LinkProofError, link_proof_message, sign_link_proof, verify_link_proof};
+pub use player_tag::{
+    MAX_TAG_CHARS, PLAYER_ID_DIGITS, PLAYER_TAG_DIGITS, discriminator_from_player_id, discriminator_from_pubkey, format_tag,
+    player_id_from_pubkey, same_name, split_tag, tag_among, tag_is_of, tell_apart,
+};
 
 /// Milestone 76 (BUG-430): the product's name everywhere a player reads it.
 pub const PRODUCT_NAME: &str = "Platoon of Zeroes 2";

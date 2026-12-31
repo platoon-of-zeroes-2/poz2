@@ -494,7 +494,6 @@ fn m70_systems_have_disjoint_queries() {
         lobby::sync_loading_screen,
         gui::sync_commander_preview_card,
         hud_panels::bevel_hud_panels,
-        hud_panels::embolden_hud_titles,
     ));
     schedule.initialize(&mut world).expect("systems must have disjoint queries");
 }

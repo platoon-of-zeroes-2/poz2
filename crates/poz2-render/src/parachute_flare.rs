@@ -15,6 +15,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::asset::RenderAssetUsages;
 use poz2_sim::SimWorld;
 
+use crate::battlefield_jump::BattleTime;
 use crate::flame_streams::match_secs;
 use crate::fx_canvas::{FxCanvas, FxLight, Sheet, Sprite};
 use crate::graphics_presets::GraphicsQuality;
@@ -352,7 +353,7 @@ fn burning_flares(world: &SimWorld) -> Vec<Burning> {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_parachute_flares(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     interp: Option<Res<SimPoseInterpolation>>,
     options: Option<Res<GameOptions>>,
@@ -366,7 +367,7 @@ pub(crate) fn sync_parachute_flares(
 ) {
     let world = &sim.world;
     let now = match_secs(world, interp.as_deref());
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.1) };
     // Whether this is the frame after the last one, not another match or a jump in a replay.
     let ran_on = watched.replace(now).is_some_and(|was| (-0.2..1.0).contains(&(now - was)));
     let viewer = pov_team(sim.fog_pov);

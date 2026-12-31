@@ -941,3 +941,164 @@ fn a_room_code_that_resolves_late_leaves_the_player_where_they_are() {
         assert!(!online(&app).p2p_status.contains("Reaching"), "{}", online(&app).p2p_status);
     }
 }
+
+/// Where everything stands that a lobby has in every mode, by name.
+fn places(app: &mut App) -> Vec<(String, Rect)> {
+    use crate::lobby::match_pane::{LobbyUtilityBar, ModeSlot};
+    use crate::lobby::rules_card::RulesCard;
+    use crate::main_menu::MenuButton;
+    let mut found: Vec<(String, Entity)> = Vec::new();
+    for e in with::<HostModeButton>(app) {
+        found.push((format!("{:?}", app.world().get::<HostModeButton>(e).unwrap()), e));
+    }
+    for e in with::<LobbyButton>(app) {
+        let kind = *app.world().get::<LobbyButton>(e).unwrap();
+        let name = match kind {
+            // The two ways out share a place, and only a room has a size of its own.
+            LobbyButton::LeaveRoom => "the way out".to_string(),
+            LobbyButton::RoomSize | LobbyButton::RoomSizeDown | LobbyButton::Resume | LobbyButton::StartDraft => continue,
+            // A server knows nothing of the generals.
+            LobbyButton::Archetype(_) => continue,
+            _ => format!("{kind:?}"),
+        };
+        found.push((name, e));
+    }
+    for e in with::<MenuButton>(app).into_iter().filter(|e| app.world().get(*e) == Some(&MenuButton::Home)).collect::<Vec<_>>() {
+        found.push(("the way out".into(), e));
+    }
+    for e in with::<LobbyTextRole>(app) {
+        let role = *app.world().get::<LobbyTextRole>(e).unwrap();
+        if matches!(role, LobbyTextRole::PlayerName(_) | LobbyTextRole::MapTitle | LobbyTextRole::Status) {
+            found.push((format!("{role:?}"), e));
+        }
+    }
+    for e in with::<LobbySlotRow>(app) {
+        found.push((format!("the card of seat {}", app.world().get::<LobbySlotRow>(e).unwrap().0), e));
+    }
+    for e in with::<SeatCrest>(app) {
+        found.push((format!("the crest of seat {}", app.world().get::<SeatCrest>(e).unwrap().0), e));
+    }
+    fn all<T: Component>(app: &mut App, name: &str) -> Vec<(String, Entity)> {
+        with::<T>(app).into_iter().enumerate().map(|(i, e)| (format!("{name} {i}"), e)).collect()
+    }
+    found.extend(all::<LobbyRosterArea>(app, "the rosters"));
+    found.extend(all::<LobbyRosterColumn>(app, "a roster"));
+    found.extend(all::<LobbyUtilityBar>(app, "the bar"));
+    found.extend(all::<LobbySidebar>(app, "the pane"));
+    found.extend(all::<LobbyMapFrame>(app, "a map"));
+    found.extend(all::<RulesCard>(app, "the rules"));
+    found.extend(all::<ModeSlot>(app, "the place over Start"));
+    found.extend(all::<LobbySidebarFooter>(app, "the footer"));
+    let mut places: Vec<(String, Rect)> = found.into_iter().filter_map(|(name, e)| Some((name, rect_of(app.world(), e)?))).collect();
+    // How far a text reaches is its own affair, not where it begins.
+    for (name, rect) in &mut places {
+        if name == "Status" {
+            rect.max = rect.min;
+        }
+        // Nor how many rules the card has to list; what is under it scrolls.
+        if name.starts_with("the rules") {
+            rect.max.y = rect.min.y;
+        }
+    }
+    places.sort_by(|a, b| a.0.cmp(&b.0));
+    places
+}
+
+/// Nothing that is there in all three modes moves or changes its size with them: not while a room
+/// opens, not when its code comes, nor with a long line of news.
+fn the_lobby_stands_still((w, h): (f32, f32)) {
+    use crate::ui_theme::{UiThemeId, UiThemePlugin};
+    const NEWS: &str = "The connection to the server was lost for a moment and is back. Whoever dropped out finds the room \
+                        again under the same code, with their seat, their army and the loadout they had picked for it.";
+    let server = listed(TeamSize::TwoVTwo, "127.0.0.1");
+    let mut app = app(w, h);
+    app.add_plugins(UiThemePlugin);
+    app.add_systems(
+        Update,
+        (
+            (sync_rules_card, sync_lobby_sidebar_width).chain(),
+            sync_start_warning,
+            place_add_cpu,
+            session_view::sync_session_panels,
+            crate::net_status::sync_ping_chip,
+            // As the menu shows its own way out.
+            |state: Res<LobbyState>, mut ways: Query<(&crate::main_menu::MenuButton, &mut Node)>| {
+                for (_, mut node) in ways.iter_mut().filter(|(way, _)| **way == crate::main_menu::MenuButton::Home) {
+                    set_display(&mut node, state.session_view.is_none());
+                }
+            },
+        )
+            .after(show_host_switch)
+            .before(fit_lobby_button_labels),
+    );
+    app.init_resource::<crate::net_status::NetStatus>().init_resource::<GameOptions>();
+    {
+        let mut state = app.world_mut().resource_mut::<LobbyState>();
+        state.ranked.server_addr.clone_from(&server.addr);
+        // One seat of each team a computer's: the room has the same seats.
+        state.lobby.map_sides_randomized = false;
+        state.lobby.swap_map_sides = false;
+        state.match_behind = true;
+    }
+    let id_of = |app: &App| app.world().resource::<GameOptions>().ui_theme;
+    let mut seen: Vec<(UiThemeId, Vec<(String, Rect)>)> = Vec::new();
+    let check = |app: &mut App, what: &str, seen: &mut Vec<(UiThemeId, Vec<(String, Rect)>)>| {
+        for id in UiThemeId::ALL {
+            app.world_mut().resource_mut::<GameOptions>().ui_theme = id;
+            for news in ["", NEWS] {
+                app.world_mut().resource_mut::<LobbyState>().status_text = news.into();
+                settle(app);
+                let now = places(app);
+                assert_eq!(id_of(app), id);
+                assert!(now.len() > 30, "{what}: {}", now.len());
+                let Some((_, before)) = seen.iter().find(|(of, _)| *of == id) else {
+                    seen.push((id, now));
+                    continue;
+                };
+                for (name, place) in before {
+                    let there = now.iter().filter(|(other, _)| other == name).map(|(_, rect)| *rect).collect::<Vec<_>>();
+                    assert!(there.contains(place), "{w}x{h}, {id:?}, {what}: {name} was at {place:?}, now {there:?}");
+                }
+                assert_eq!(cut_texts(app), Vec::<String>::new(), "{w}x{h}, {id:?}, {what}");
+                assert_eq!(flat_boxes(app), Vec::<String>::new(), "{w}x{h}, {id:?}, {what}");
+            }
+        }
+    };
+    let link = |app: &mut App, link| app.world_mut().resource_mut::<crate::net_status::NetStatus>().link = link;
+    check(&mut app, "vs AI", &mut seen);
+
+    press(&mut app, HostMode::Private);
+    link(&mut app, crate::net_status::NetLink::Hosting { guests: 0 });
+    update_until(&mut app, |app| online(app).room_code.is_some());
+    let code = online(&app).room_code.clone();
+    check(&mut app, "private, with its code", &mut seen);
+    let mut whole = OnlineState::default();
+    crate::lobby::online::stage_room_demo(&mut whole);
+    app.world_mut().resource_mut::<OnlineState>().room_code = whole.room_code;
+    check(&mut app, "private, with a code of three lines", &mut seen);
+    app.world_mut().resource_mut::<OnlineState>().room_code = code;
+
+    press(&mut app, HostMode::Public);
+    update_until(&mut app, |app| state(app).session_view.is_some() && online(app).switch.stage.is_none());
+    update_until(&mut app, |app| {
+        let session = &state(app).session_view.as_ref().unwrap().session;
+        session.seats.iter().filter(|seat| seat.ai_difficulty.is_some()).count() == 2
+    });
+    link(&mut app, crate::net_status::NetLink::Remote { ping_ms: Some(42), connected: true });
+    check(&mut app, "public", &mut seen);
+}
+
+#[test]
+fn the_lobby_stands_still_at_1280x720() {
+    the_lobby_stands_still(SIZES[0]);
+}
+
+#[test]
+fn the_lobby_stands_still_at_1920x1080() {
+    the_lobby_stands_still(SIZES[1]);
+}
+
+#[test]
+fn the_lobby_stands_still_at_2560x1440() {
+    the_lobby_stands_still(SIZES[2]);
+}

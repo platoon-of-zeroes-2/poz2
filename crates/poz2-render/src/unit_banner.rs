@@ -80,7 +80,8 @@ pub(crate) fn spawn_retreat_mark(root: &mut ChildSpawnerCommands, id: SquadId) {
     ))
     .with_child((
         Text::new("!"),
-        TextFont { font_size: FontSize::Px(11.0), ..default() },
+        TextFont { font_size: FontSize::Px(13.0), ..default() },
+        crate::ui_theme::Face::Display,
         TextColor(Color::WHITE),
         Pickable::IGNORE,
     ));

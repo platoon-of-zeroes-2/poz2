@@ -73,12 +73,13 @@ pub const HEADING_PX: f32 = 16.0;
 const BUTTON_SEARCH_DEPTH: usize = 3;
 
 /// Give new text its retail face: typewriter on [`PaperText`], the title face on headings
-/// and on every button label. Text that already names a font keeps it.
+/// and on every button label. Text that already names a font keeps it, and so does text a theme
+/// has dressed: its running text stays the body face on a row that is pressed whole.
 #[allow(clippy::type_complexity)]
 pub fn assign_retail_faces(
     title: Option<Res<crate::hud_panels::BoldUiFont>>,
     typewriter: Option<Res<TypewriterFont>>,
-    mut texts: Query<(Entity, &mut TextFont, Has<PaperText>), (Added<TextFont>, Without<BodyText>)>,
+    mut texts: Query<(Entity, &mut TextFont, Has<PaperText>), (Added<TextFont>, Without<BodyText>, Without<crate::ui_theme::Worn>)>,
     parents: Query<&ChildOf>,
     buttons: Query<(), With<Button>>,
 ) {

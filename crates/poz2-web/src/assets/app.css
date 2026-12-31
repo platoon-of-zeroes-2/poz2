@@ -329,6 +329,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .player-row { cursor: pointer; }
 .player-row.seeded .place, .player-row.seeded .elo, .player-row.seeded .rank { opacity: 0.75; }
 .player-link { padding: 0; border: 0; font: inherit; font-weight: 500; text-align: left; color: var(--ink); background: none; cursor: pointer; overflow-wrap: anywhere; }
+.player-tag { margin-left: 2px; font-weight: 400; color: var(--muted); }
 .player-badges { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 0; }
 .tag.verified, .tag.game-poz2 { color: var(--olive-ink); }
 .tag.country { color: var(--text); }

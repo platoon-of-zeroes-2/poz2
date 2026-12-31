@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use poz2_sim::match_play::match_analytics::{COACH_MAX_LINES, CoachHighlight, CoachTopic};
 
 use crate::SimResource;
+use crate::ui_theme::hairline;
 use crate::postgame::{
     COACH_TAB, CRIMSON_INK, GRADE_GOOD, INK, LABEL_INK, PostgameState, handle_postgame_ui,
 };
@@ -85,10 +86,10 @@ fn spawn_label<'a>(
 
 /// The page inside the tab's panel.
 pub(crate) fn spawn_coach_page(panel: &mut ChildSpawnerCommands<'_>) {
-    spawn_label(panel, "Turning Points", 20.0, INK, Node { flex_shrink: 0.0, ..default() });
+    spawn_label(panel, "Turning Points", 22.0, INK, Node { flex_shrink: 0.0, ..default() });
     let margin = UiRect::bottom(Val::Px(10.0));
     let under = Node { flex_shrink: 0.0, margin, ..default() };
-    spawn_label(panel, "What decided this match for you, read from its recorded events.", 13.0, LABEL_INK, under);
+    spawn_label(panel, "What decided this match for you, read from its recorded events.", 15.0, LABEL_INK, under);
     for row in 0..COACH_MAX_LINES {
         panel
             .spawn((
@@ -97,14 +98,15 @@ pub(crate) fn spawn_coach_page(panel: &mut ChildSpawnerCommands<'_>) {
                     width: Val::Percent(100.0),
                     display: Display::None,
                     flex_shrink: 0.0,
-                    column_gap: Val::Px(12.0),
-                    padding: UiRect::vertical(Val::Px(8.0)),
-                    border: UiRect::top(Val::Px(1.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    padding: UiRect::bottom(Val::Px(8.0)),
                     ..default()
                 },
-                BorderColor::all(LABEL_INK.with_alpha(0.45)),
             ))
-            .with_children(|line| {
+            .with_children(|entry| {
+                hairline(entry);
+                entry.spawn(Node { column_gap: Val::Px(12.0), ..default() }).with_children(|line| {
                 let put = |parent: &mut ChildSpawnerCommands<'_>, part, size, ink, width: Option<f32>| {
                     let node = match width {
                         Some(w) => Node { width: Val::Px(w), flex_shrink: 0.0, ..default() },
@@ -112,8 +114,8 @@ pub(crate) fn spawn_coach_page(panel: &mut ChildSpawnerCommands<'_>) {
                     };
                     spawn_label(parent, "", size, ink, node).insert(CoachText { row, part });
                 };
-                put(line, CoachPart::When, 15.0, LABEL_INK, Some(WHEN_W));
-                put(line, CoachPart::Tag, 13.0, INK, Some(TAG_W));
+                put(line, CoachPart::When, 16.0, LABEL_INK, Some(WHEN_W));
+                put(line, CoachPart::Tag, 16.0, INK, Some(TAG_W));
                 line.spawn(Node {
                     flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
@@ -123,8 +125,9 @@ pub(crate) fn spawn_coach_page(panel: &mut ChildSpawnerCommands<'_>) {
                     ..default()
                 })
                 .with_children(|words| {
-                    put(words, CoachPart::Fact, 16.0, INK, None);
-                    put(words, CoachPart::Advice, 14.0, LABEL_INK, None);
+                    put(words, CoachPart::Fact, 17.0, INK, None);
+                    put(words, CoachPart::Advice, 15.0, LABEL_INK, None);
+                });
                 });
             });
     }

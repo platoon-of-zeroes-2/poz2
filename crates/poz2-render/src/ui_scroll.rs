@@ -12,7 +12,7 @@ pub(crate) struct UiScrollPlugin;
 
 impl Plugin for UiScrollPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, stop_at_the_end.after(UiSystems::Layout));
+        app.add_systems(PostUpdate, (stop_at_the_end, move_thumbs).chain().after(UiSystems::Layout));
         #[cfg(any(test, debug_assertions))]
         app.add_systems(PostUpdate, crate::engine_helpers::find_texts_with_a_least_size.before(UiSystems::Layout));
     }
@@ -35,5 +35,54 @@ fn stop_at_the_end(
         if stands != sent.0 {
             sent.0 = stands;
         }
+    }
+}
+
+/// Beside a list that scrolls, as its next sibling: how far, while there is more than fits.
+#[derive(Component)]
+pub(crate) struct ScrollThumb;
+
+/// A longer list has a shorter thumb, but never one too short to see.
+const LEAST_THUMB: f32 = 28.0;
+
+/// Top and height of the thumb of a list `view` high that is `at` its way down `content`.
+fn thumb(view: f32, content: f32, at: f32) -> Option<(f32, f32)> {
+    let hidden = content - view;
+    if view <= 0.0 || hidden <= 1.0 {
+        return None;
+    }
+    let height = (view * view / content).max(LEAST_THUMB).min(view);
+    Some(((view - height) * (at / hidden).clamp(0.0, 1.0), height))
+}
+
+fn move_thumbs(
+    mut thumbs: Query<(&mut Node, &ChildOf), With<ScrollThumb>>,
+    parents: Query<&Children>,
+    lists: Query<&ComputedNode, With<ScrollPosition>>,
+) {
+    for (mut node, parent) in &mut thumbs {
+        let Some(list) = parents.get(parent.parent()).ok().and_then(|all| all.iter().find_map(|e| lists.get(e).ok())) else { continue };
+        let k = list.inverse_scale_factor();
+        let stands = thumb(list.size().y * k, list.content_size().y * k, list.scroll_position.y * k);
+        crate::lobby::set_display(&mut node, stands.is_some());
+        if let Some((top, height)) = stands
+            && (node.top, node.height) != (Val::Px(top), Val::Px(height))
+        {
+            (node.top, node.height) = (Val::Px(top), Val::Px(height));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thumb_is_there_only_while_a_list_is_longer_than_its_room() {
+        assert_eq!(thumb(400.0, 400.0, 0.0), None);
+        assert_eq!(thumb(0.0, 400.0, 0.0), None);
+        assert_eq!(thumb(400.0, 800.0, 0.0), Some((0.0, 200.0)));
+        assert_eq!(thumb(400.0, 800.0, 400.0), Some((200.0, 200.0)), "at the end it touches the end");
+        assert_eq!(thumb(400.0, 1.0e6, 0.0), Some((0.0, LEAST_THUMB)));
     }
 }

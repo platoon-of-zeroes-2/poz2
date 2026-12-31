@@ -245,11 +245,24 @@ struct PlateRect {
 const FRAMED_SHEET: usize = 1024;
 const FRAMED_SHEET_FILL: f32 = 0.75;
 
-/// Painted sheets that show more ground than their map's playable rect, with the metres they
-/// span east to west and north to south. Measured by fitting each sheet to the same map's
-/// `_mm.tga`; the other sheets of the lineup fit the rule within a percent or two.
-const WIDER_SHEETS: &[(&str, (f32, f32))] =
-    &[("8p_lienne_forest", (512.0, 512.0)), ("4p_rails_and_metal", (608.0, 632.0))];
+/// Square painted sheets not drawn to the rule of [`PlateRect::of`], with the metres they span
+/// east to west and north to south. Measured by laying every official sheet on its map's
+/// `_mm.tga` and on the roads and houses of the map itself; all the others keep the rule to
+/// about two metres. Lienne Forest's shows more ground than the playable rect, Road to
+/// Ligneuville's less: the shorter side fills it, and 32 m are cut off in the west and east.
+const SHEET_SPANS: &[(&str, (f32, f32))] =
+    &[("8p_lienne_forest", (512.0, 512.0)), ("2p_road_to_ligneuville", (384.0, 384.0))];
+
+/// Maps whose painted `_mm_high.tga` was exported upside down: south is at its top. Their
+/// `_mm.tga`, and the same picture under any other name, are the right way up.
+const UPSIDE_DOWN_SHEETS: &[&str] =
+    &["2_4_tereklines", "2p_crossing_in_the_woods", "4p_semois_attrition", "6_8_brody", "volga_timber_yard"];
+
+/// The scenario's own name, if it is one of the game's: a mod's map of the same name has a
+/// picture of its own.
+fn official_stem(vfs_base: &str) -> Option<&str> {
+    poz2_map::catalog::is_official_scenario_path(vfs_base).then(|| vfs_base.rsplit('/').next().unwrap_or(vfs_base))
+}
 
 impl PlateRect {
     /// All of a picture.
@@ -262,14 +275,13 @@ impl PlateRect {
     fn of(vfs_base: &str, width: usize, height: usize, pw: f32, ph: f32) -> Self {
         let whole = Self::whole(width, height);
         let centred = |w: f32, h: f32| Self { x0: (whole.w - w) * 0.5, y0: (whole.h - h) * 0.5, w, h };
-        let stem = vfs_base.rsplit('/').next().unwrap_or(vfs_base);
+        let official = official_stem(vfs_base);
         if width == height
-            && let Some(&(_, (across, down))) = WIDER_SHEETS.iter().find(|(name, _)| *name == stem)
+            && let Some(&(_, (across, down))) = SHEET_SPANS.iter().find(|(name, _)| Some(*name) == official)
         {
             return centred(whole.w * pw / across, whole.h * ph / down);
         }
-        let framed =
-            width == FRAMED_SHEET && height == FRAMED_SHEET && poz2_map::catalog::is_official_scenario_path(vfs_base);
+        let framed = width == FRAMED_SHEET && height == FRAMED_SHEET && official.is_some();
         let (across, down) = (whole.w / pw, whole.h / ph);
         // A picture of the rect's own shape, give or take the rounding of its size to texels.
         if !framed && (across / down - 1.0).abs() < 0.02 {
@@ -624,14 +636,20 @@ fn heightfield_plate(map: &ScenarioMap, pw: f32, ph: f32, n: usize) -> PlateSour
     }
 }
 
-/// The retail plate of the map at `vfs_base`, if there is one to use.
+/// The retail plate of the map at `vfs_base`, if there is one to use: north at the top. The
+/// picture is the one [`ScenarioMap::load_minimap_rgba`] prefers, the painted sheet.
 fn retail_plate(vfs_base: &str, minimap_rgba: Option<&RgbaImage>, pw: f32, ph: f32) -> Option<PlateSource> {
     let img = minimap_rgba?;
     let (width, height) = (img.width as usize, img.height as usize);
+    let upside_down = official_stem(vfs_base).is_some_and(|stem| UPSIDE_DOWN_SHEETS.contains(&stem));
     (width > 0 && height > 0 && img.rgba.len() >= width * height * 4).then(|| PlateSource {
         width,
         height,
-        rgba: img.rgba.clone(),
+        rgba: if upside_down {
+            img.rgba[..width * height * 4].chunks_exact(width * 4).rev().flatten().copied().collect()
+        } else {
+            img.rgba.clone()
+        },
         playable: PlateRect::of(vfs_base, width, height, pw, ph),
     })
 }
@@ -658,6 +676,18 @@ fn sample_bilinear(src: &PlateSource, fx: f32, fy: f32) -> [f32; 3] {
     out
 }
 
+/// A texel coordinate past the edge of a picture `size` texels long, mirrored back into it.
+fn mirrored(at: f32, size: usize) -> f32 {
+    let size = size as f32;
+    if at < 0.0 {
+        -at
+    } else if at > size {
+        2.0 * size - at
+    } else {
+        at
+    }
+}
+
 /// Terrain plate for a layout: the source resampled bilinearly into the playable rect,
 /// dark letterbox around it.
 fn build_base(layout: &MapLayout, src: &PlateSource) -> Vec<u8> {
@@ -674,7 +704,11 @@ fn build_base(layout: &MapLayout, src: &PlateSource) -> Vec<u8> {
             let u = (wx + layout.pw * 0.5) / layout.pw;
             let v = (wz + layout.ph * 0.5) / layout.ph;
             let rect = src.playable;
-            let rgb = sample_bilinear(src, rect.x0 + u * rect.w, rect.y0 + v * rect.h);
+            let rgb = sample_bilinear(
+                src,
+                mirrored(rect.x0 + u * rect.w, src.width),
+                mirrored(rect.y0 + v * rect.h, src.height),
+            );
             // Keep the official tactical map crisp and well-lit so roads, buildings and rivers read.
             for c in 0..3 {
                 texel[c] = (rgb[c] * 0.98).round().clamp(0.0, 255.0) as u8;
@@ -1059,9 +1093,10 @@ pub fn spawn_minimap_and_tacmap(
             ov.spawn((
                 Text::new("TACTICAL MAP"),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
+                crate::ui_theme::Face::Strong,
                 TextColor(Color::srgb(0.95, 0.88, 0.52)),
                 crate::tactical_map_orders::TacticalMapHint,
             ));
@@ -4117,6 +4152,10 @@ pub fn cleanup_closed_second_monitor_tacmap(
 #[cfg(test)]
 #[path = "minimap_plate_tests.rs"]
 mod plate_tests;
+
+#[cfg(test)]
+#[path = "minimap_alignment_tests.rs"]
+mod alignment_tests;
 
 #[cfg(test)]
 #[path = "minimap_side_tests.rs"]

@@ -261,13 +261,7 @@ fn draw(plate: Plate, w: u32, h: u32) -> RgbaIcon {
     RgbaIcon { width: tw, height: th, rgba }
 }
 
-/// A pale gold tick on nothing, drawn large for a box of any size.
-pub(super) fn tick() -> RgbaIcon {
-    const BEND: [f32; 2] = [0.40, 0.80];
-    strokes(&[([0.14, 0.54], BEND), (BEND, [0.87, 0.21])])
-}
-
-/// The same pen: an arrow pointing right.
+/// A pale gold arrow on nothing, pointing right, drawn large for a box of any size.
 pub(super) fn arrow() -> RgbaIcon {
     const TIP: [f32; 2] = [0.88, 0.50];
     strokes(&[([0.12, 0.50], TIP), ([0.56, 0.18], TIP), ([0.56, 0.82], TIP)])

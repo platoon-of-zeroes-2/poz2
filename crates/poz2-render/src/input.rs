@@ -95,8 +95,9 @@ pub struct PlayerControlState {
     pub ui_pointer_busy: bool,
     pub selected: HashSet<SquadId>,
     pub control_groups: HashMap<u8, HashSet<SquadId>>,
-    /// The groups that are a building or an emplacement ([`crate::control_groups`]).
-    pub structure_groups: HashMap<u8, crate::control_groups::GroupedStructure>,
+    /// The buildings and emplacements of the groups, in the order they were added
+    /// ([`crate::control_groups`]).
+    pub structure_groups: HashMap<u8, Vec<crate::control_groups::GroupedStructure>>,
     pub drag_start: Option<Vec2>,
     pub drag_current: Option<Vec2>,
     /// Live ground point currently under the cursor (for CoH2-style cover preview dots).
@@ -896,6 +897,8 @@ pub fn update_team_overlay_input(
     let transport_cycle = sim
         .as_deref()
         .is_some_and(|s| transport_of_selection(&s.world, s.local_player_id, &ctrl.selected).is_some());
+    let building_cycle =
+        sim.as_deref().is_some_and(|s| building_tab_next(&s.world, s.local_player_id, &ctrl, true).is_some());
     let tab_down = match keybinds.as_deref() {
         Some(kb) => kb.held(KeyAction::CycleSubSelection, &keys),
         None => keys.pressed(KeyCode::Tab),
@@ -906,7 +909,7 @@ pub fn update_team_overlay_input(
     let frame = TeamOverlayFrame {
         dt: time.map(|t| t.delta_secs()).unwrap_or(0.0),
         tab_down,
-        sub_selection: ctrl.selected.len() > 1 || transport_cycle,
+        sub_selection: ctrl.selected.len() > 1 || transport_cycle || building_cycle,
         blocked,
     };
     let mut state = ctrl.team_overlay;
@@ -1493,6 +1496,46 @@ pub fn select_only_squad(ctrl: &mut PlayerControlState, id: SquadId) {
     ctrl.build_submenu = BuildSubmenu::None;
     ctrl.mode = PlacementMode::Normal;
     ctrl.human_playing_team0 = true;
+}
+
+/// Shift and a click on a squad's card or portrait: it joins the selection, or leaves it.
+pub(crate) fn toggle_squad(ctrl: &mut PlayerControlState, id: SquadId) {
+    if !ctrl.selected.remove(&id) {
+        ctrl.selected.insert(id);
+        crate::control_groups::clear_structures(ctrl);
+    }
+    if ctrl.subselection_focus == Some(id) {
+        ctrl.subselection_focus = None;
+    }
+    // Neither an order armed for the old selection nor its build menu is one of the new.
+    ctrl.mode = PlacementMode::Normal;
+    ctrl.build_submenu = BuildSubmenu::None;
+    ctrl.human_playing_team0 = true;
+}
+
+/// Tab with a building selected: the next one that trains or calls in units, or the one before,
+/// round and round, in the order of the tabs over the card (`F1` to `F5`). `None` where there is
+/// no other.
+pub(crate) fn building_tab_next(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    ctrl: &PlayerControlState,
+    forwards: bool,
+) -> Option<crate::control_groups::GroupedStructure> {
+    use crate::control_groups::GroupedStructure::{Building, Defense};
+    if !ctrl.selected.is_empty() {
+        return None;
+    }
+    let faction = world.players.get(usize::from(pid))?.faction;
+    let tab = |kind: BuildingKind| (0..5).position(|index| crate::gui::base_tab_building(faction, index) == Some(kind));
+    let own = world.buildings.iter().filter(|b| b.owner == pid && b.is_complete() && building_selectable(b));
+    let mut ring: Vec<_> = own.filter_map(|b| Some(((tab(b.kind)?, b.id), Building(b.id)))).collect();
+    ring.sort_unstable_by_key(|(place, _)| *place);
+    let ring: Vec<_> = ring.into_iter().map(|(_, one)| one).chain(forward_bases(world, pid).map(Defense)).collect();
+    let now = ctrl.selected_building.map(Building).or(ctrl.selected_defense.map(Defense))?;
+    let at = ring.iter().position(|one| *one == now)?;
+    let step = if forwards { 1 } else { ring.len() - 1 };
+    Some(ring[(at + step) % ring.len()]).filter(|next| *next != now)
 }
 
 /// #35: a selected squad whose last men went over to crew a gun or a vehicle, or to fill up
@@ -3900,7 +3943,7 @@ pub fn british_he_click(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId, x: 
     })
 }
 
-fn shift_held(keys: &ButtonInput<KeyCode>) -> bool {
+pub(crate) fn shift_held(keys: &ButtonInput<KeyCode>) -> bool {
     keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)
 }
 
@@ -6207,7 +6250,11 @@ pub fn handle_player_rts_input(
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     alerts: Option<Res<crate::gui::UnderAttackAlerts>>,
     pause_menu: Option<Res<crate::gui::PauseMenuState>>,
-    (rack_badges, unit_lib): (Option<Res<crate::usf_rack::RackBadgeRects>>, Option<Res<crate::units::UnitRenderLibrary>>),
+    (rack_badges, unit_lib, options): (
+        Option<Res<crate::usf_rack::RackBadgeRects>>,
+        Option<Res<crate::units::UnitRenderLibrary>>,
+        Option<Res<crate::GameOptions>>,
+    ),
     interp: Option<ResMut<crate::SimPoseInterpolation>>,
 ) {
     let rack_badge_at = |cursor: Option<Vec2>| rack_badges.as_deref().and_then(|b| b.at(cursor));
@@ -6352,7 +6399,7 @@ pub fn handle_player_rts_input(
     let local_pid = sim.local_player_id;
     if keys.just_pressed(KeyCode::KeyP)
         && !ctrl_held(&keys)
-        && !keybinds.key_is_camera_pan(KeyCode::KeyP)
+        && !keybinds.key_is_taken(KeyCode::KeyP)
     {
         ctrl.human_playing_team0 = !ctrl.human_playing_team0;
     }
@@ -6390,9 +6437,11 @@ pub fn handle_player_rts_input(
     }
 
     // [Delete] cancels the selected unfinished building or field defense for a full
-    // refund, or scuttles selected finished sandbags / wire (the HUD Cancel button too).
-    if keys.just_pressed(KeyCode::Delete) && !replay_active && ctrl.selected.is_empty()
-        && let Some(target) =
+    // refund, or scuttles selected finished sandbags / wire (the HUD Cancel button too). In a
+    // finished building it takes the unit that was queued last out of the queue.
+    if keybinds.just_pressed(KeyAction::CancelProduction, &keys) && !replay_active && ctrl.selected.is_empty() {
+        let queued = ctrl.selected_building.and_then(|id| last_queued(&sim.world, local_pid, id));
+        if let Some(target) =
             m26_cancel_target(&sim.world, local_pid, ctrl.selected_building, ctrl.selected_defense)
         {
             sim.issue_player_commands(&[target.command()]);
@@ -6400,14 +6449,13 @@ pub fn handle_player_rts_input(
             ctrl.selected_defense = None;
             ctrl.selected_beacon = None;
             sfx.write(GameSfx::UiClick);
+        // M68b (BUG-259): on a selected own beacon it starts (or cancels) its scuttle.
+        } else if let Some(cmd) =
+            queued.or_else(|| crate::radio_beacons::beacon_delete_key_command(&sim.world, local_pid, ctrl.selected_beacon))
+        {
+            sim.issue_player_commands(&[cmd]);
+            sfx.write(GameSfx::UiClick);
         }
-
-    // M68b (BUG-259): [Delete] on a selected own beacon starts (or cancels) its scuttle.
-    if keys.just_pressed(KeyCode::Delete) && !replay_active && ctrl.selected.is_empty()
-        && let Some(cmd) = crate::radio_beacons::beacon_delete_key_command(&sim.world, local_pid, ctrl.selected_beacon)
-    {
-        sim.issue_player_commands(&[cmd]);
-        sfx.write(GameSfx::UiClick);
     }
 
     // Toggle Tactical Map (` or Numpad 0 by default)
@@ -6420,12 +6468,16 @@ pub fn handle_player_rts_input(
     // BUG-089: Tab with a lone transport (or one of its passengers) selected steps
     // through the transport and the squads riding in it.
     let tab = keybinds.just_pressed(KeyAction::CycleSubSelection, &keys);
+    let back = keybinds.cycles_focus_back(&keys);
     if tab && let Some(next) = transport_tab_next(&sim.world, local_pid, &ctrl.selected) {
         select_only_squad(&mut ctrl, next);
         sfx.write(GameSfx::UiClick);
-    } else if (tab || keybinds.cycles_focus_back(&keys)) && ctrl.selected.len() > 1 {
+    } else if (tab || back) && ctrl.selected.len() > 1 {
         // From the squad the card shows to the next one of the group, or back with Shift.
         ctrl.cycle_focus(tab);
+        sfx.write(GameSfx::UiClick);
+    } else if (tab || back) && let Some(next) = building_tab_next(&sim.world, local_pid, &ctrl, tab) {
+        crate::control_groups::select_structure(&mut ctrl, next);
         sfx.write(GameSfx::UiClick);
     }
 
@@ -6501,7 +6553,7 @@ pub fn handle_player_rts_input(
             .map(|s| s.id)
             .collect();
         ctrl.subselection_focus = None;
-        ctrl.selected_building = None;
+        crate::control_groups::clear_structures(&mut ctrl);
         ctrl.human_playing_team0 = true;
     }
     if keybinds.just_pressed(KeyAction::AllInfantry, &keys) {
@@ -6518,21 +6570,14 @@ pub fn handle_player_rts_input(
             .map(|s| s.id)
             .collect();
         ctrl.subselection_focus = None;
-        ctrl.selected_building = None;
+        crate::control_groups::clear_structures(&mut ctrl);
         ctrl.human_playing_team0 = true;
     }
 
     // [Space] Jump camera straight to the newest local-team battlefield event, or to the
     // squad of the newest "[!] <Squad> under attack!" alert when that is newer (retail
     // "Jump to Last Event").
-    let any_mod = keys.pressed(KeyCode::ControlLeft)
-        || keys.pressed(KeyCode::ControlRight)
-        || keys.pressed(KeyCode::AltLeft)
-        || keys.pressed(KeyCode::AltRight)
-        || keys.pressed(KeyCode::ShiftLeft)
-        || keys.pressed(KeyCode::ShiftRight);
-    if !any_mod && keys.just_pressed(KeyCode::Space) && !keybinds.key_is_camera_pan(KeyCode::Space)
-    {
+    if keybinds.just_pressed(KeyAction::JumpToEvent, &keys) {
         let local_team = sim
             .world
             .players
@@ -6705,6 +6750,17 @@ pub fn handle_player_rts_input(
                 sim.issue_player_commands(&cmds);
             }
         }
+        // The stance chip's click, on a key.
+        if !hotkey_used && keybinds.just_pressed(KeyAction::CycleStance, &keys) {
+            hotkey_used = true;
+            let squads = crate::attack_stance::stance_selection(&sim.world, local_pid, &ctrl.selected);
+            let cmds = crate::attack_stance::stance_cycle_commands(&sim.world, &squads);
+            if !cmds.is_empty() {
+                ctrl.human_playing_team0 = true;
+                sfx.write(GameSfx::UiClick);
+                sim.issue_player_commands(&cmds);
+            }
+        }
         // Retail CoH2: D unloads infantry riding in the selected transport.
         if !hotkey_used && keybinds.just_pressed(KeyAction::UnloadTransport, &keys) {
             let local_team = sim
@@ -6727,16 +6783,24 @@ pub fn handle_player_rts_input(
         }
     }
 
-    // Control groups 0..9 (Ctrl+0..9 assigns, Shift+0..9 adds, 0..9 selects, double-tap 0..9 centers camera!)
+    // Control groups 0..9: Ctrl assigns, Shift adds, Alt moves, the number alone selects, and
+    // tapped twice it glides the camera there.
     if let Some((gnum, is_assign)) = keybinds.control_group_just_pressed(&keys) {
         if is_assign {
-            crate::control_groups::assign(&sim.world, sim.local_player_id, &mut ctrl, gnum);
-        } else if let Some(middle) = crate::control_groups::recall(&sim.world, sim.local_player_id, &mut ctrl, gnum)
-            && keybinds.control_group_is_double_tap(gnum, time.elapsed_secs_f64()) {
-                pan_to = Some(middle);
+            crate::control_groups::assign(&sim.world, local_pid, &mut ctrl, gnum);
+        } else {
+            let double = keybinds.control_group_is_double_tap(gnum, time.elapsed_secs_f64());
+            let middle = crate::control_groups::recall(&sim.world, local_pid, &mut ctrl, gnum, double);
+            if let Some((x, z)) = middle.filter(|_| double) {
+                ctrl.camera_glide = Some(CameraGlide::to(x, z));
             }
+        }
     } else if let Some(gnum) = keybinds.control_group_added_to(&keys) {
-        crate::control_groups::add(&sim.world, sim.local_player_id, &mut ctrl, gnum);
+        crate::control_groups::add(&sim.world, local_pid, &mut ctrl, gnum);
+    } else if options.is_some_and(|o| o.distinct_tactical_pings) && ping_selector_hotkey(&keys).is_some() {
+        // With that option on, `Alt+1..4` choose the kind of ping and are no group's.
+    } else if let Some(gnum) = keybinds.control_group_moved_to(&keys) {
+        crate::control_groups::steal(&sim.world, local_pid, &mut ctrl, gnum);
     }
 
     let Ok(window) = windows.single() else {
@@ -8509,6 +8573,13 @@ impl M26CancelTarget {
             M26CancelTarget::Scuttle(_) => "Destroy / Scuttle",
         }
     }
+}
+
+/// The order that takes the unit queued last in `pid`'s building `id` out of the queue again.
+fn last_queued(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId, id: BuildingId) -> Option<SimCommand> {
+    let building = world.buildings.iter().find(|b| b.id == id && b.owner == pid)?;
+    let queue_index = building.production_queue.len().checked_sub(1)?;
+    Some(SimCommand::CancelProduction { building_id: id, queue_index })
 }
 
 /// The cancel or scuttle the selected building (`selected_building`) or field defense

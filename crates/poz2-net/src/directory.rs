@@ -236,11 +236,14 @@ pub enum DirectoryMsg {
         faction: Option<String>,
         limit: u32,
     },
-    /// C→S. Every ladder row of `name`.
+    /// C→S. Every ladder row of `name`, which may have a tag (`Ann#1234`). A bare name that
+    /// several players on the ladder share brings the rows of them all, each with its tag.
     Standings { name: String },
-    /// C→S. Players on `mode`'s board whose name contains `name`.
+    /// C→S. Players on `mode`'s board whose name contains `name`; with a whole tag (`Ann#1234`)
+    /// that player only.
     LadderSearch { mode: TeamSize, name: String, limit: u32 },
-    /// C→S. The latest results, newest first: everyone's, or those `name` played in.
+    /// C→S. The latest results, newest first: everyone's, or those `name` played in, understood
+    /// as in [`DirectoryMsg::Standings`].
     MatchHistory {
         #[serde(default)]
         name: Option<String>,
@@ -271,7 +274,7 @@ pub enum DirectoryMsg {
     PartyLeave,
     /// C→S. Leader: close the party.
     PartyDisband,
-    /// C→S. Leader: send a member away.
+    /// C→S. Leader: send a member away, by the name the [`PartyView`] has for them.
     PartyKick { name: String },
     /// C→S. Leader: which queue the party is for.
     PartyMode { mode: TeamSize },
@@ -353,7 +356,10 @@ pub enum DirectoryMsg {
     },
     /// S→C, to the party's leader.
     PartyInviteDeclined { from_name: String },
-    /// C→S. Ask the verified player who holds `target_name` (case does not matter) to be friends.
+    /// C→S. Ask the verified player called `target_name` (case does not matter) to be friends.
+    /// `Ann#1234` ([`poz2_version::format_tag`]) always works. A bare name works while only one
+    /// player other than the sender has it; otherwise the answer is a [`DirectoryMsg::Error`]
+    /// that lists them with their tags, and nobody is asked.
     /// Whoever has asked the sender already is a friend at once. Answered with a
     /// [`DirectoryMsg::FriendsList`]. This and the other friend messages need a key the
     /// connection has proved ([`DirectoryMsg::AuthProof`]).
@@ -448,7 +454,9 @@ pub enum DirectoryMsg {
         global_elo: f64,
         message: String,
     },
-    /// C→S. The card of one player in `mode`, with one army or (`None`) all of them.
+    /// C→S. The card of one player in `mode`, with one army or (`None`) all of them. `name` may
+    /// have a tag (`Ann#1234`). When a bare name can mean several players the card says who else
+    /// ([`PlayerCard::namesakes`]).
     GetPlayerCard {
         name: String,
         mode: TeamSize,
@@ -496,7 +504,8 @@ pub enum DirectoryMsg {
         port: u16,
         team: u8,
         /// `(name, faction)` per team. Every faction leaves the server as
-        /// [`HIDDEN_FACTION`]: armies stay secret until the match starts.
+        /// [`HIDDEN_FACTION`]: armies stay secret until the match starts. The receiver is in it
+        /// under their own name; another player of the same name has a tag (`Ann#1234`).
         #[serde(serialize_with = "roster_without_armies")]
         roster: [Vec<(String, String)>; 2],
         /// Each team's mean ladder Elo when matched.

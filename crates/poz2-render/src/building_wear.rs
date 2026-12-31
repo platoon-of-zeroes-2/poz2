@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use poz2_sim::{SimWorld, WorldBuilding};
 
+use crate::battlefield_jump::{BattleTime, Jumped};
 use crate::house_walls::HouseWallMaterial;
 use crate::props::{self, MapPropVisual};
 use crate::scouted::Known;
@@ -31,7 +32,7 @@ pub(crate) struct BuildingWearPlugin;
 impl Plugin for BuildingWearPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BuildingWear>()
-            .add_systems(Update, (note_wear, wear_houses).chain())
+            .add_systems(Update, (note_wear, wear_houses).chain().after(crate::battlefield_jump::keep_razed_props))
             .add_systems(
                 PostUpdate,
                 wear_structures.after(crate::structure_looks::keep_up).before(bevy::asset::AssetEventSystems),
@@ -149,24 +150,35 @@ fn throw_wisp(commands: &mut Commands, shared: &SharedAssets, vfx: &mut CombatVf
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn note_wear(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Option<Res<SharedAssets>>,
     bounds: Option<Res<props::PropMeshBounds>>,
     mut vfx: ResMut<CombatVfxState>,
     mut seen: ResMut<BuildingWear>,
     structures: Query<(&Dressed, &GlobalTransform)>,
+    mut jumped: Jumped,
 ) {
     let Some(shared) = shared else { return };
     let world = &sim.world;
     let viewer = pov_team(sim.fog_pov);
     let known = Known::of(&sim);
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.1) };
     let BuildingWear { last, wisps, redraw } = &mut *seen;
+    if jumped.take() {
+        // Another moment of the match: every house as worn as it is then, and none of it news.
+        last.clear();
+        wisps.clear();
+        for b in &world.world_buildings {
+            let wear = Wear::of_house(b);
+            last.insert(Watched::House(b.id), wear);
+            redraw.insert(b.entity_id, wear);
+        }
+    }
 
     let mut now: Vec<(Watched, Wear, Hull)> = Vec::new();
     for b in &world.world_buildings {
-        let wear = if b.destroyed { Wear::Wrecked } else { Wear::of(b.hp, b.max_hp) };
+        let wear = Wear::of_house(b);
         let key = Watched::House(b.id);
         // Most houses of a map are never touched.
         if (wear == Wear::Whole && last.get(&key).is_none_or(|w| *w == wear)) || !sees(world, viewer, b.x, b.z) {
@@ -222,6 +234,12 @@ pub(crate) fn note_wear(
 /// What a part was drawn with before it was worn.
 #[derive(Component, Clone)]
 pub(crate) struct Unworn<M: Asset>(Handle<M>);
+
+impl<M: Asset> Unworn<M> {
+    pub(crate) fn whole(&self) -> &Handle<M> {
+        &self.0
+    }
+}
 
 /// The worn copies of the materials in use, by the whole one and the wear. The parts drawn
 /// with a copy keep it; it goes with the last of them.

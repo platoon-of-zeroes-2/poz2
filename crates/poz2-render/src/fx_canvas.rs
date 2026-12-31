@@ -15,6 +15,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::camera::visibility::NoFrustumCulling;
 
+use crate::battlefield_jump::BattleTime;
 use crate::graphics_presets::GraphicsQuality;
 use crate::units::{FxSheetLayout, detect_fx_sheet_layout, fx_sprite_coverage};
 use crate::{GameOptions, RtsCamera, VfsResource, battle_fx};
@@ -501,13 +502,13 @@ const LIGHT_UP_SECS: f32 = 0.10;
 const LIGHT_OUT_SECS: f32 = 0.22;
 
 pub(crate) fn show_canvas_lights(
-    time: Res<Time>,
+    time: BattleTime,
     canvas: Res<FxCanvas>,
     options: Option<Res<GameOptions>>,
     cameras: Query<&RtsCamera>,
     mut slots: Query<(&mut CanvasLight, &mut PointLight, &mut Transform, &mut Visibility)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let focus = cameras.single().map_or(canvas.eye, |c| c.focus);
     let lit: Vec<u64> = slots.iter().filter_map(|(s, ..)| s.key).collect();
     let mut wanted = pick_lights(&canvas.lights, &lit, focus, battle_fx::quality_of(options.as_deref()));

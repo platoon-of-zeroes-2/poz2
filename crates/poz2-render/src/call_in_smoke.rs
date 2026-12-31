@@ -15,6 +15,7 @@
 use std::collections::HashSet;
 use std::f32::consts::TAU;
 
+use crate::battlefield_jump::BattleTime;
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::commanders::offmap_screens::OffmapScreen;
@@ -568,7 +569,7 @@ fn plume_puff(tone: SignalTone, k: u32, strength: f32, r: [f32; 4]) -> PuffSpec 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn sync_call_signals(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     mut vfx: ResMut<CombatVfxState>,
@@ -580,7 +581,7 @@ pub(crate) fn sync_call_signals(
     let world = &sim.world;
     let viewer = pov_team(sim.fog_pov);
     // A paused match holds its smoke; it does not burn on.
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.06) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.06) };
     for call in signals.update(world) {
         let turn = vfx.next_f32();
         for (k, (x, z)) in signal_triangle(call.x, call.z, turn).into_iter().enumerate() {

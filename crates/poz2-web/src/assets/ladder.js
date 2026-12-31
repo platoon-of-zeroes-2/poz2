@@ -74,6 +74,29 @@
     return b;
   }
 
+  // A profile's heading: the name with the tag beside it, quietly where nobody shares the name.
+  function showName(name, plain, tag) {
+    var head = $("player-name");
+    var mark = tag ? "#" + tag : "";
+    // A name with the long form of the tag stays as it is.
+    var short = mark && (name === plain || name === plain + mark);
+    head.textContent = short ? plain : name;
+    if (short) {
+      var after = el("span", "player-tag", mark);
+      after.title = "Tells this player apart from others of the same name";
+      head.appendChild(after);
+    }
+  }
+
+  // Several players have the name asked for. Whoever has no tag cannot be asked for alone.
+  function candidateCard(who) {
+    var card = el("div", "card player-badges");
+    card.appendChild(who.player_id ? playerButton(who.name) : el("span", null, who.name));
+    badges(who).forEach(function (b) { card.appendChild(b); });
+    card.appendChild(el("span", "elo", who.global_elo == null ? "No automatch yet" : "Global Elo " + globalElo(who)));
+    return card;
+  }
+
   // What is known about a player beyond the rating. Older servers send none of it.
   function badges(row) {
     var list = [];
@@ -250,7 +273,7 @@
       }, status);
       return;
     }
-    $("player-name").textContent = view.player;
+    showName(view.player);
     clear($("player-badges"));
     clear($("player-ratings"));
     showCoh2([]);
@@ -259,6 +282,14 @@
       clear(box);
       var about = $("player-badges");
       clear(about);
+      if (data.candidates && data.candidates.length) {
+        about.appendChild(el("span", null, "Several players have this name. Which one do you mean?"));
+        data.candidates.forEach(function (who) { box.appendChild(candidateCard(who)); });
+        showCoh2([]);
+        showMatches([], "Choose a player to see their matches.");
+        return;
+      }
+      showName(data.name || view.player, data.display_name, data.discriminator);
       if (data.best_position) {
         about.appendChild(place(data.best_position.position));
         about.appendChild(el("span", null, "in " + data.best_position.mode + " " + data.best_position.army));

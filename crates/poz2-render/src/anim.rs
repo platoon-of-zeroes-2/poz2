@@ -6,6 +6,7 @@ use poz2_art::{RgaArchive, RgaChannel, RgaClip};
 use poz2_sim::{CoverLevel, OrderKind, SquadId, SuppressionState, VAULT_COVER_SECS};
 use poz2_vfs::Vfs;
 
+use crate::battlefield_jump::BattleTime;
 use crate::SimResource;
 use crate::units::{HeldJoint, UnitArtKind, UnitRenderLibrary};
 
@@ -1917,7 +1918,7 @@ pub(crate) fn mark_drawn_muzzles(
 
 /// Drive every visible infantry soldier's real CoH2 `.rga` skeletal animation at 60+ FPS!
 pub fn animate_soldier_skeletons(
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     unit_lib: Res<UnitRenderLibrary>,
     anim_bank: Res<SoldierAnimBank>,
@@ -1929,7 +1930,7 @@ pub fn animate_soldier_skeletons(
     if anim_bank.clips.is_empty() {
         return;
     }
-    let dt = time.delta_secs().clamp(0.001, 0.08);
+    let dt = time.frame_secs(0.08);
     let interp = interp.as_deref();
     let pace = interp.and_then(|i| i.pace).unwrap_or(1.0);
     let sim_tick = sim.world.tick;
@@ -2490,7 +2491,7 @@ pub fn animate_soldier_skeletons(
         let corpse = &mut *corpse;
         let skel = unit_lib.skeletons.get(&corpse.art_kind);
         // M85: a man shot on his lines comes down under his canopy, in the match's own time.
-        let dt = if corpse.clip_id.is_jump() { dt * pace } else { dt };
+        let dt = if corpse.clip_id.is_jump() { time.wall_secs(0.08) * pace } else { dt };
         if let Some((jump, from)) = corpse.hangs.as_mut() {
             jump.left -= dt;
             if jump.hangs() {

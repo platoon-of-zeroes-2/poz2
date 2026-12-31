@@ -448,3 +448,85 @@ fn m72_replay_bar_fits_the_match_hud() {
         }
     }
 }
+
+/// A figure stands under the heading of its column, right edge under right edge, and a nought is
+/// quieter than a number.
+#[test]
+fn the_figures_of_the_report_line_up_under_their_headings() {
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+        for (tab, heading, headings) in [(1u8, "Dealt", 2), (3, "Built", 2)] {
+            let mut app = postgame_app(w, h, fought_4v4());
+            let mut state = app.world_mut().resource_mut::<PostgameState>();
+            (state.stats_open, state.active_tab) = (true, tab);
+            (0..5).for_each(|_| app.update());
+            let mut query = app.world_mut().query::<(Entity, &Text, &TextColor)>();
+            let shown: Vec<(String, Color, Rect)> = query
+                .iter(app.world())
+                .filter_map(|(e, t, color)| Some((t.0.clone(), color.0, rect_of(app.world(), e)?)))
+                .collect();
+            let heads: Vec<Rect> = shown.iter().filter(|(t, ..)| t == heading).map(|(.., r)| *r).collect();
+            assert_eq!(heads.len(), headings, "{w}x{h} tab {tab}");
+            let under: Vec<_> = shown
+                .iter()
+                .filter(|(t, ..)| t == heading || t == "—" || t.parse::<f32>().is_ok())
+                .filter(|(.., r)| heads.iter().any(|head| r.min.y > head.max.y && r.min.x < head.max.x && r.max.x > head.min.x))
+                .collect();
+            assert!(under.len() >= 6, "{w}x{h} tab {tab}: {} figures", under.len());
+            for (text, color, rect) in under {
+                assert!(rect.width() > 1.0 && rect.width() < 60.0, "as wide as what is written: {text:?} {rect:?}");
+                assert!(heads.iter().any(|head| (head.max.x - rect.max.x).abs() < 0.6), "{text:?} {rect:?}");
+                let quiet = !text.contains(|c: char| ('1'..='9').contains(&c));
+                let ink = if quiet { crate::postgame::LABEL_INK } else { crate::postgame::INK };
+                assert_eq!(*color, ink, "{text:?}");
+            }
+        }
+    }
+}
+
+/// The tab that is open is lit in every theme, and no other is.
+#[test]
+fn the_open_tab_of_the_report_is_lit_in_every_theme() {
+    use crate::postgame::TAB_NAMES;
+    for id in crate::ui_theme::UiThemeId::ALL {
+        let mut app = postgame_app(1920.0, 1080.0, fought_4v4());
+        app.insert_resource(crate::lobby::GameOptions { ui_theme: id, ..default() }).add_plugins(crate::ui_theme::UiThemePlugin);
+        let mut state = app.world_mut().resource_mut::<PostgameState>();
+        (state.stats_open, state.active_tab) = (true, 3);
+        (0..6).for_each(|_| app.update());
+        let mut query = app.world_mut().query::<(&Text, &TextColor, &ChildOf)>();
+        let inks: Vec<(String, Color)> = query
+            .iter(app.world())
+            .filter(|(text, _, on)| TAB_NAMES.contains(&text.0.as_str()) && app.world().get::<crate::ui_button::Button>(on.parent()).is_some())
+            .map(|(text, ink, _)| (text.0.clone(), ink.0))
+            .collect();
+        let open = inks.iter().find(|(name, _)| name == TAB_NAMES[3]).expect("the open tab").1;
+        assert_eq!(inks.len(), TAB_NAMES.len(), "{id:?}: {inks:?}");
+        assert!(inks.iter().all(|(name, ink)| (name == TAB_NAMES[3]) == (*ink == open)), "{id:?}: {inks:?}");
+    }
+}
+
+/// The longest name there is makes a row of the event feed longer, never two lines high.
+#[test]
+fn a_long_name_stays_on_one_line_of_the_event_feed() {
+    for (w, h) in SIZES {
+        let mut app = ui_app(w, h);
+        app.init_resource::<PlayerControlState>();
+        let mut world = crate::m20_replay_tests::flat_world(72);
+        let label = "M1910 Maxim Heavy Machine Gun READY";
+        let (id, tick, kind) = (1, world.tick, poz2_sim::SimEventKind::SquadReady);
+        world.events.push(poz2_sim::SimEvent { id, tick, team: 0, kind, label: label.into(), x: 0.0, z: 0.0 });
+        app.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(world));
+        app.add_systems(Update, crate::gui::sync_battlefield_event_feed);
+        spawn_screen(&mut app, |commands, icons| {
+            crate::spawn_hud(commands, icons);
+            crate::gui::spawn_coh2_bottom_and_commander_hud(commands, icons, Faction::Soviet);
+        });
+        (0..4).for_each(|_| app.update());
+        let shown = texts(&mut app);
+        let (_, line) = shown.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("{w}x{h}: {shown:?}"));
+        assert!(line.height() < 26.0, "{w}x{h}: {line:?}");
+        let mut rows = app.world_mut().query_filtered::<Entity, With<crate::gui::EventFeedEntryUi>>();
+        let row = rows.iter(app.world()).next().and_then(|e| rect_of(app.world(), e)).expect("its row");
+        assert!(row.min.x <= line.min.x && line.max.x <= row.max.x, "{w}x{h}: {line:?} in {row:?}");
+    }
+}

@@ -585,8 +585,8 @@ fn spawn_standby(root: &mut ChildSpawnerCommands, in_match: bool) {
         panel.spawn((line("Waiting for the next match", 16.0, Color::srgb(0.78, 0.76, 0.66)), StandbyLine));
         panel.spawn(line(
             "Drag this window to your second monitor. It stays open and shows the map as soon as a match begins.",
-            12.0,
-            Color::srgb(0.58, 0.60, 0.62),
+            14.0,
+            Color::srgb(0.70, 0.72, 0.74),
         ));
     });
 }

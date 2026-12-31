@@ -25,25 +25,30 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_map::MapCatalogEntry;
 use poz2_net::{
-    DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_DIRECT_MESSAGE_CHARS, MAX_PARTY, MatchRecord, PARTY_CODE_LEN, PartyMember,
-    PartyView, SearchOptions, TeamSize, faction_label, normalize_party_code, position_label, session_addr_on,
+    DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_DIRECT_MESSAGE_CHARS, MAX_PARTY, MatchKind, MatchListing, MatchPlayer,
+    MatchRecord, MatchStatus, PARTY_CODE_LEN, PartyMember, PartyView, SearchOptions, TeamSize, faction_label, normalize_party_code,
+    position_label, session_addr_on, split_tag,
 };
+use poz2_version::{MAX_TAG_CHARS, same_name};
 
 use crate::lobby::online::{
-    BrowserRow, M78Button, M78Text, OnlineState, VETO_BUTTONS, ask_own_card, chosen, ensure_matchmaker, keep_matchmaker, look_up_card,
-    map_title, refresh_browser, request_session, search_begins, send_mm, spawn_ai_level_row, spawn_launch_now,
-    check_button, spawn_link_steam, spawn_opponents,
+    AI_PRESETS, AiLevelRow, BAD, BrowserRow, GOOD, M78Button, M78Text, OFF_BG, OnlineState, STOP_BG, VETO_BUTTONS, ask_own_card, chosen,
+    ensure_matchmaker, keep_matchmaker, look_up_card, map_title, refresh_browser, request_session, search_begins, send_mm,
 };
+use crate::lobby::war_room::segment;
 use crate::lobby::friends_ui::{self, Covers, DrawerTab, FriendsState, leave_other_fields};
 use crate::lobby::widgets::{button, row, set_color, set_text, text};
 use crate::lobby::{
-    BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE,
-    button_hover_style, handle_lobby_ui_and_network, set_display, spawn_paper_header, unix_now,
+    BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, PAPER, ROW_BG, ROW_ON, STEEL_EDGE, apply_icon_symbol, button_hover_style,
+    faction_crest_symbol, handle_lobby_ui_and_network, set_display, unix_now,
 };
+use crate::gui::UiIconBank;
+use crate::player_names::{clip_name, is_own_name};
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Coh2Match, merged, record_label};
 use crate::ui_button::{Button, Interaction};
 use crate::ui_chrome::Side;
+use crate::ui_theme::{Face, Skin, ThemeRoot, ThemedButton, hairline};
 
 /// Players the leaderboard shows.
 const BOARD_ROWS: usize = 10;
@@ -59,12 +64,6 @@ const SHEET_OVER: i32 = SHEET_Z + 1;
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);
 /// The party queues.
 const PARTY_MODES: [TeamSize; 3] = [TeamSize::TwoVTwo, TeamSize::ThreeVThree, TeamSize::FourVFour];
-
-const SCRIM: Color = Color::srgba(0.02, 0.02, 0.025, 0.72);
-const STOP_BG: Color = Color::srgb(0.42, 0.12, 0.10);
-const OFF_BG: Color = Color::srgb(0.10, 0.10, 0.10);
-const GOOD: Color = Color::srgb(0.45, 0.86, 0.40);
-const LIVE_RED: Color = Color::srgb(0.97, 0.34, 0.27);
 
 // ---------------------------------------------------------------------------------------
 // State
@@ -252,6 +251,29 @@ fn join_party(online: &mut OnlineState, lobby: &mut LobbyState, text: Option<&st
     online.social.typing = None;
 }
 
+/// Somebody in `of` who is not in `from`. A member gets a tag when a namesake joins and loses it when
+/// they leave: that is still the same member. The second value says that the name had to be
+/// matched in that way, so it may be the namesake's.
+fn missing(from: &PartyView, of: &PartyView) -> Option<(String, bool)> {
+    fn bare(name: &str) -> &str {
+        split_tag(name).map_or(name, |(bare, _)| bare)
+    }
+    let mut known: Vec<&str> = from.members.iter().map(|m| m.name.as_str()).collect();
+    let mut take = |fits: &dyn Fn(&str) -> bool| known.iter().position(|name| fits(name)).map(|at| known.remove(at)).is_some();
+    let mut open: Vec<&str> = of.members.iter().map(|m| m.name.as_str()).collect();
+    open.retain(|name| !take(&|other| other == *name));
+    let mut renamed = Vec::new();
+    open.retain(|name| {
+        let one_has_none = |other: &str| split_tag(name).is_none() || split_tag(other).is_none();
+        let same = take(&|other| same_name(bare(other), bare(name)) && one_has_none(other));
+        if same {
+            renamed.push(bare(name).to_lowercase());
+        }
+        !same
+    });
+    open.first().map(|name| (name.to_string(), renamed.contains(&bare(name).to_lowercase())))
+}
+
 /// Who came and who went between two looks at the party.
 fn party_news(before: Option<&PartyView>, now: &PartyView) -> Option<String> {
     let Some(before) = before.filter(|b| b.code == now.code) else {
@@ -260,13 +282,12 @@ fn party_news(before: Option<&PartyView>, now: &PartyView) -> Option<String> {
             false => format!("You are in {}'s party.", now.members.first()?.name),
         });
     };
-    let missing = |from: &PartyView, of: &PartyView| {
-        of.members.iter().map(|m| &m.name).find(|name| !from.members.iter().any(|m| m.name == **name)).cloned()
-    };
-    if let Some(name) = missing(before, now) {
+    if let Some((name, _)) = missing(before, now) {
         return Some(format!("{name} joined."));
     }
-    let name = missing(now, before)?;
+    let (name, unsure) = missing(now, before)?;
+    // Of two who had the name one is left, and nothing says which.
+    let name = split_tag(&name).filter(|_| unsure).map_or(name.as_str(), |(bare, _)| bare);
     Some(if now.is_leader() && !before.is_leader() {
         format!("{name} left. You lead the party now.")
     } else {
@@ -413,7 +434,7 @@ fn ask_board(online: &mut OnlineState) {
 /// List what the server and the community site have answered so far.
 pub(crate) fn merge_board(online: &mut OnlineState) {
     let social = &mut online.social;
-    social.board = merged(&social.server_board, &online.site.board.rows, social.board_mode, BOARD_ROWS);
+    social.board = merged(&social.server_board, &online.site.board.rows, social.board_mode, BOARD_ROWS, &online.site.me);
 }
 
 /// This player's own CoH2 matches, listed while there are no others.
@@ -543,7 +564,7 @@ pub(crate) fn ago(then: u64, now: u64) -> String {
 fn match_side(record: &MatchRecord, team: u8) -> String {
     let side = record.players.iter().filter(|p| p.team == team);
     let names = side.map(|p| {
-        format!("{} ({}) {:+.0}", clip_chars(&p.name, 14), faction_label(&p.faction), p.new_elo - p.old_elo)
+        format!("{} ({}) {:+.0}", clip_name(&p.name, 14), faction_label(&p.faction), p.new_elo - p.old_elo)
     });
     names.collect::<Vec<_>>().join(", ")
 }
@@ -554,7 +575,7 @@ fn live_side(live: &LiveMatch, team: usize) -> String {
         .iter()
         .map(|(name, faction)| match name.as_str() {
             "" => "Open seat".into(),
-            name => format!("{} ({})", clip_chars(name, 12), faction_label(faction)),
+            name => format!("{} ({})", clip_name(name, 10), faction_label(faction)),
         })
         .collect();
     names.chunks(2).map(|pair| pair.join(", ")).collect::<Vec<_>>().join("\n")
@@ -575,6 +596,8 @@ pub(crate) enum SocialText {
     MemberArmy(u8),
     MemberReady(u8),
     PartyStatus,
+    /// What a member may do about the search, or the leader while one runs.
+    SearchNote,
     ReadyLabel,
     Search,
     BoardCell(u8, u8),
@@ -596,21 +619,18 @@ fn field_text(value: &str, typing: bool, hint: &str) -> (String, Color) {
     }
 }
 
-/// `Code WMQ8KW \u{b7} Ann leads \u{b7} Ben is ready \u{b7} Cid is not ready`.
+/// `Code WMQ8KW \u{b7} Ann leads \u{b7} Ben, Cid ready \u{b7} Dan not ready`.
 fn members_line(online: &OnlineState) -> (String, Color) {
     let social = &online.social;
     let Some(party) = &social.party else { return (social.party_status.clone(), PAPER) };
-    let most = if party.members.len() > 2 { 12 } else { 20 };
-    let of = |(i, m): (usize, &PartyMember)| {
-        let name = clip_chars(&m.name, most);
-        match (i, m.ready) {
-            (0, _) => format!("{name} leads"),
-            (_, true) => format!("{name} ready"),
-            (_, false) => format!("{name} not ready"),
-        }
-    };
-    let everybody = party.members.iter().enumerate().map(of);
-    (std::iter::once(format!("Code {}", party.code)).chain(everybody).collect::<Vec<_>>().join(" \u{b7} "), PAPER)
+    // On one line of the rail, however many they are and however long their names.
+    let most = [20, 20, 20, 12, 8][party.members.len().min(4)];
+    let names = |of: &[&PartyMember]| of.iter().map(|m| clip_name(&m.name, most)).collect::<Vec<_>>().join(", ");
+    let (leader, others) = party.members.split_at(party.members.len().min(1));
+    let (ready, waited_for): (Vec<_>, Vec<_>) = others.iter().partition(|m| m.ready);
+    let groups = [(leader.iter().collect(), "leads"), (ready, "ready"), (waited_for, "not ready")];
+    let said = groups.iter().filter(|(of, _)| !of.is_empty()).map(|(of, what)| format!("{} {what}", names(of)));
+    (std::iter::once(format!("Code {}", party.code)).chain(said).collect::<Vec<_>>().join(" \u{b7} "), PAPER)
 }
 
 pub(crate) fn party_line(online: &OnlineState) -> (String, Color) {
@@ -630,7 +650,7 @@ pub(crate) fn party_line(online: &OnlineState) -> (String, Color) {
 fn board_cell(row: &LadderStanding, col: u8) -> String {
     match col {
         0 => position_label(row.position),
-        1 => clip_chars(&row.name, 22),
+        1 => clip_name(&row.name, 22),
         2 => format!("{:.0}", row.elo),
         3 => row.rank.to_string(),
         4 => record_label(row),
@@ -641,12 +661,12 @@ fn board_cell(row: &LadderStanding, col: u8) -> String {
 
 fn watch_cell(row: &BrowserRow, catalog: &[MapCatalogEntry], live: &LiveMatch, col: u8) -> (String, Color) {
     match col {
-        0 => (format!("{}\n{} ms", clip_chars(&row.server_name, 18), row.ping_ms), PAPER),
+        0 => (format!("{}\n{} ms", clip_chars(&row.server_name, 16), row.ping_ms), PAPER),
         1 => (format!("{}\n{}", row.listing.mode, clip_chars(&map_title(catalog, &row.listing.map), 24)), BRASS),
         2 => (live_side(live, 0), PAPER),
         3 => (live_side(live, 1), PAPER),
         4 => match live.starts_in_secs() {
-            0 => (format!("{}\n-{}", clock(live.elapsed_secs), min_sec(u64::from(live.delay_secs))), LIVE_RED),
+            0 => (format!("{}\n-{}", clock(live.elapsed_secs), min_sec(u64::from(live.delay_secs))), BAD),
             wait => (format!("{}\nin {}", clock(live.elapsed_secs), min_sec(u64::from(wait))), MUTED),
         },
         _ => {
@@ -675,7 +695,7 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
             field_text(&social.code, social.typing == Some(Field::PartyCode), "Type a code...")
         }
         SocialText::MemberName(i) => member(i).map_or_else(nothing, |(party, m)| {
-            let mut name = clip_chars(&m.name, 24);
+            let mut name = clip_name(&m.name, 24);
             if i == 0 {
                 name.push_str("  [Leader]");
             }
@@ -695,12 +715,20 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
             member(i).map_or_else(nothing, |(_, m)| if m.ready { ("READY".into(), GOOD) } else { ("NOT READY".into(), MUTED) })
         }
         SocialText::PartyStatus => party_line(online),
+        SocialText::SearchNote => {
+            let note = match (social.leads(), social.queued()) {
+                (true, _) => "What is searched for can be changed once the search is cancelled.",
+                (false, true) => "The leader started the search. All of you are sent to the match together.",
+                (false, false) => "The leader picks the queue, the sides and the maps, and starts the search when everybody is ready.",
+            };
+            (note.into(), MUTED)
+        }
         SocialText::ReadyLabel => {
             (if social.me().is_some_and(|m| m.ready) { "NOT READY" } else { "READY" }.into(), PAPER)
         }
         SocialText::Search => field_text(&social.search, social.typing == Some(Field::PlayerName), "Find a player..."),
         SocialText::BoardCell(i, col) => social.board.get(usize::from(i)).map_or_else(nothing, |row| {
-            let me = row.name.eq_ignore_ascii_case(lobby.player_name.trim());
+            let me = is_own_name(&row.name, lobby);
             (board_cell(row, col), if me { BRASS } else { PAPER })
         }),
         SocialText::BoardStatus => {
@@ -811,20 +839,29 @@ pub(crate) enum SocialBlock {
     InParty,
     Member(u8),
     Vetoes,
+    /// In the place of the vetoes, for who cannot set them now.
+    NoVetoes,
     Match(u8),
     Watch(u8),
 }
 
 const BOARD_COLS: [(&str, f32); 6] =
-    [("Pos", 52.0), ("Player", 180.0), ("ELO", 50.0), ("Level", 42.0), ("W-L", 90.0), ("Streak", 50.0)];
+    [("Pos", 54.0), ("Player", 190.0), ("Elo", 54.0), ("Level", 46.0), ("W-L", 96.0), ("Streak", 50.0)];
 const WATCH_COLS: [(&str, f32); 6] = [
-    ("Server", 126.0),
+    ("Server", 112.0),
     ("Match", 150.0),
-    ("Team 1", 304.0),
-    ("Team 2", 304.0),
-    ("Live", 86.0),
-    ("Watching", 64.0),
+    ("Team 1", 288.0),
+    ("Team 2", 288.0),
+    ("Live", 80.0),
+    ("Watching", 60.0),
 ];
+/// Between two columns of a list.
+const COL_GAP: f32 = 8.0;
+
+/// The three panels are one window with other things in it: they have the same frame, whatever
+/// is in it.
+const SHEET_SIZE: Vec2 = Vec2::new(1200.0, 748.0);
+const BODY_GAP: f32 = 48.0;
 
 fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), ..default() }
@@ -834,14 +871,24 @@ fn grow() -> Node {
     Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() }
 }
 
-fn plain(p: &mut ChildSpawnerCommands<'_>, kind: SocialButton, label: &str, width: f32, height: f32, size: f32) {
-    button(p, kind, label, (), Val::Px(width), height, size, ROW_BG, STEEL_EDGE);
+/// Letters that do something, on a small plate where there is steel.
+fn quiet(p: &mut ChildSpawnerCommands<'_>, kind: impl Bundle, label: &str, width: f32) {
+    button(p, (kind, ThemedButton::Tool), label, (), Val::Px(width), 36.0, 17.0, ROW_BG, STEEL_EDGE);
 }
 
-fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
+fn heading(p: &mut ChildSpawnerCommands<'_>, words: &str) {
+    text(p, words, 15.0, BRASS, None, Face::Display);
+}
+
+type Part = fn(&mut ChildSpawnerCommands<'_>);
+
+/// A panel: its title with what belongs beside it, what it is about, and the ways out of it.
+fn sheet(commands: &mut Commands, which: Sheet, title: &str, [head, body, foot]: [Part; 3]) {
     commands
         .spawn((
             which,
+            ThemeRoot,
+            Skin::Shade,
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -851,30 +898,32 @@ fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: i
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(SCRIM),
+            BackgroundColor(Color::NONE),
             GlobalZIndex(SHEET_Z),
             ZIndex(SHEET_OVER),
             FocusPolicy::Block,
         ))
-        .with_children(|scrim| {
-            scrim
-                .spawn((
-                    Node {
-                        width: Val::Px(width),
-                        max_width: Val::Percent(96.0),
-                        max_height: Val::Percent(94.0),
-                        padding: UiRect::all(Val::Px(14.0)),
-                        border: UiRect::all(Val::Px(2.0)),
-                        overflow: Overflow::clip(),
-                        ..column(8.0)
-                    },
-                    BackgroundColor(PANEL_BG),
-                    BorderColor::all(STEEL_EDGE),
-                ))
-                .with_children(|panel| {
-                    spawn_paper_header(panel, title);
-                    body(panel);
+        .with_children(|shade| {
+            let node = Node {
+                width: Val::Px(SHEET_SIZE.x),
+                height: Val::Px(SHEET_SIZE.y),
+                max_width: Val::Percent(97.0),
+                max_height: Val::Percent(96.0),
+                padding: UiRect::axes(Val::Px(28.0), Val::Px(18.0)),
+                ..column(10.0)
+            };
+            crate::ui_theme::sheet(shade, Skin::Window, node, (), |panel| {
+                panel.spawn(Node { height: Val::Px(44.0), ..row(8.0) }).with_children(|r| {
+                    text(r, title, 30.0, PAPER, None, ());
+                    r.spawn(Node { width: Val::Px(14.0), ..default() });
+                    head(r);
                 });
+                hairline(panel);
+                let node = Node { flex_direction: FlexDirection::Column, min_height: Val::Px(0.0), overflow: Overflow::clip(), ..grow() };
+                panel.spawn(node).with_children(body);
+                hairline(panel);
+                panel.spawn(Node { height: Val::Px(44.0), ..row(10.0) }).with_children(foot);
+            });
         });
 }
 
@@ -888,7 +937,7 @@ fn text_field(p: &mut ChildSpawnerCommands<'_>, kind: SocialButton, role: Social
             height: Val::Px(height),
             flex_shrink: 0.0,
             align_items: AlignItems::Center,
-            padding: UiRect::horizontal(Val::Px(8.0)),
+            padding: UiRect::horizontal(Val::Px(10.0)),
             border: UiRect::all(Val::Px(1.0)),
             overflow: Overflow::clip(),
             ..default()
@@ -896,224 +945,311 @@ fn text_field(p: &mut ChildSpawnerCommands<'_>, kind: SocialButton, role: Social
         BackgroundColor(FIELD_BG),
         BorderColor::all(STEEL_EDGE),
     ))
-    .with_children(|field| text(field, "", 14.0, MUTED, None, role));
+    .with_children(|field| text(field, "", 16.0, MUTED, None, (role, Face::Body)));
 }
 
+/// A line of a list, `height` high.
 fn list_row(height: f32) -> Node {
-    Node {
-        min_height: Val::Px(height),
-        padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
-        border: UiRect::all(Val::Px(1.0)),
-        ..row(6.0)
-    }
+    Node { height: Val::Px(height), padding: UiRect::horizontal(Val::Px(6.0)), ..row(COL_GAP) }
 }
 
-/// Column names over a list whose rows are [`list_row`]s.
+/// Column names over a list whose lines are [`list_row`]s.
 fn list_head(p: &mut ChildSpawnerCommands<'_>, cols: &[(&str, f32)]) {
-    p.spawn(Node { padding: UiRect::horizontal(Val::Px(7.0)), ..row(6.0) }).with_children(|head| {
+    p.spawn(list_row(24.0)).with_children(|head| {
         for (label, width) in cols {
-            text(head, label, 11.0, MUTED, Some(*width), ());
+            text(head, label, 13.0, MUTED, Some(*width), ());
         }
     });
+    hairline(p);
 }
 
+/// The crest over the name of army `0`, an index into [`LADDER_FACTIONS`]. Without the game's
+/// pictures it takes no room.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct PartyCrest(u8);
+
 fn army_buttons(p: &mut ChildSpawnerCommands<'_>) {
-    p.spawn(row(6.0)).with_children(|r| {
+    p.spawn(row(4.0)).with_children(|r| {
         for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
-            plain(r, SocialButton::PartyArmy(i as u8), faction_label(code), 116.0, 34.0, 13.0);
+            let node = Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                min_height: Val::Px(40.0),
+                padding: UiRect::vertical(Val::Px(5.0)),
+                border: UiRect::bottom(Val::Px(3.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                ..grow()
+            };
+            let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
+            r.spawn((Button, SocialButton::PartyArmy(i as u8), ThemedButton::Crest, node, flat)).with_children(|army| {
+                let node = Node { width: Val::Px(58.0), height: Val::Px(58.0), flex_shrink: 0.0, display: Display::None, ..default() };
+                army.spawn((PartyCrest(i as u8), ImageNode::default(), node, FocusPolicy::Pass, Pickable::IGNORE));
+                text(army, faction_label(code), 15.0, PAPER, None, Face::Strong);
+            });
         }
     });
 }
 
 fn mode_buttons(r: &mut ChildSpawnerCommands<'_>) {
     for (i, mode) in PARTY_MODES.into_iter().enumerate() {
-        plain(r, SocialButton::PartyMode(i as u8), mode.label(), 90.0, 34.0, 15.0);
+        segment(r, SocialButton::PartyMode(i as u8), mode.label(), Val::Px(68.0), 42.0, 25.0);
     }
 }
 
-fn spawn_party_sheet(m: &mut ChildSpawnerCommands<'_>) {
-    m.spawn((column(10.0), SocialBlock::NoParty)).with_children(|p| {
-        text(p, "Queue for automatch with friends. A party always plays on one team.", 14.0, PAPER, None, ());
-        text(p, "YOUR ARMY", 13.0, BRASS, None, ());
-        army_buttons(p);
-        text(p, "OPEN A PARTY", 13.0, BRASS, None, ());
-        p.spawn(row(6.0)).with_children(|r| {
-            mode_buttons(r);
-            button(r, SocialButton::PartyCreate, "CREATE PARTY", (), Val::Px(220.0), 44.0, 17.0, GO, GO_EDGE);
-        });
-        text(p, "JOIN A PARTY", 13.0, BRASS, None, ());
-        p.spawn(row(6.0)).with_children(|r| {
-            button(r, SocialButton::PartyPaste, "PASTE CODE & JOIN", (), Val::Px(282.0), 44.0, 17.0, GO, GO_EDGE);
-            text_field(r, SocialButton::PartyType, SocialText::TypedCode, 220.0, 44.0);
-            button(r, SocialButton::PartyJoin, "JOIN", (), Val::Px(120.0), 44.0, 17.0, ROW_BG, BRASS);
-        });
-    });
-    m.spawn((column(8.0), SocialBlock::InParty)).with_children(|p| {
-        p.spawn(row(10.0)).with_children(|r| {
-            text(r, "PARTY CODE", 13.0, BRASS, None, ());
-            text(r, "", 30.0, GO_EDGE, None, SocialText::PartyCode);
-            button(r, SocialButton::PartyCopy, "COPY CODE", (), Val::Px(150.0), 40.0, 15.0, ROW_BG, BRASS);
-            r.spawn(grow());
-            mode_buttons(r);
-        });
-        for i in 0..MAX_PARTY as u8 {
-            p.spawn((list_row(38.0), BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), SocialBlock::Member(i)))
-                .with_children(|line| {
-                    text(line, "", 15.0, PAPER, Some(360.0), SocialText::MemberName(i));
-                    text(line, "", 14.0, PAPER, Some(190.0), SocialText::MemberArmy(i));
-                    text(line, "", 13.0, MUTED, Some(110.0), SocialText::MemberReady(i));
-                    line.spawn(grow());
-                    plain(line, SocialButton::PartyKick(i), "Remove", 90.0, 28.0, 12.0);
-                });
-        }
-        text(p, "YOUR ARMY", 13.0, BRASS, None, ());
-        army_buttons(p);
-        p.spawn((column(4.0), SocialBlock::Vetoes)).with_children(|v| {
-            v.spawn(row(4.0)).with_children(|r| {
-                spawn_opponents(r);
-                spawn_ai_level_row(r);
-            });
-            // The leader's: the sides to search for, and the larger queues to wait in as well.
-            v.spawn(row(4.0)).with_children(|r| {
-                for (side, label) in [(Side::Allies, "As Allies"), (Side::Axis, "As Axis")] {
-                    check_button(r, M78Button::AmSide(side), label, Val::Px(134.0), 32.0, 14.0);
-                }
-                for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
-                    let label = format!("Also {}", mode.label());
-                    check_button(r, M78Button::AmAlso(i as u8), &label, Val::Px(134.0), 32.0, 14.0);
-                }
-            });
-            v.spawn(row(4.0)).with_children(|r| {
-                text(r, "MAP VETOES", 13.0, BRASS, Some(90.0), ());
-                text(r, "", 13.0, BRASS, Some(96.0), M78Text::AmVetoTitle);
-                for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
-                    let tab = M78Button::AmVetoTab(i as u8);
-                    button(r, tab, mode.label(), (), Val::Px(70.0), 26.0, 13.0, ROW_BG, STEEL_EDGE);
-                }
-            });
-            v.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(4.0), row_gap: Val::Px(4.0), ..default() })
-                .with_children(|grid| {
-                    for i in 0..VETO_BUTTONS as u8 {
-                        let label = M78Text::PartyVeto(i);
-                        button(grid, M78Button::AmVeto(i), "", label, Val::Px(213.0), 26.0, 11.0, ROW_BG, STEEL_EDGE);
-                    }
-                });
-        });
-        text(p, "", 20.0, GO_EDGE, None, M78Text::AmTimer);
-    });
-    text(m, "", 14.0, GO_EDGE, None, M78Text::AmNotice);
-    text(m, "", 14.0, PAPER, None, SocialText::PartyStatus);
-    m.spawn(row(8.0)).with_children(|r| {
-        button(r, SocialButton::PartyFind, "FIND MATCH", (), Val::Px(200.0), 44.0, 17.0, GO, GO_EDGE);
-        button(r, SocialButton::PartyCancel, "CANCEL SEARCH", (), Val::Px(200.0), 44.0, 17.0, STOP_BG, GO_EDGE);
-        spawn_launch_now(r);
-        let ready = SocialText::ReadyLabel;
-        button(r, SocialButton::PartyReady, "READY", ready, Val::Px(200.0), 44.0, 17.0, GO, GO_EDGE);
-        plain(r, SocialButton::PartyLeave, "Leave Party", 130.0, 36.0, 14.0);
-        plain(r, SocialButton::PartyDisband, "Disband", 110.0, 36.0, 14.0);
+fn party_head(r: &mut ChildSpawnerCommands<'_>) {
+    r.spawn((Node { align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..grow() }, SocialBlock::InParty)).with_children(|r| {
+        text(r, "CODE", 15.0, MUTED, None, Face::Display);
+        text(r, "", 26.0, GO_EDGE, None, SocialText::PartyCode);
+        quiet(r, SocialButton::PartyCopy, "COPY CODE", 104.0);
         r.spawn(grow());
-        button(r, SocialButton::Open(Sheet::Friends), "Friends", (), Val::Px(110.0), 36.0, 14.0, ROW_BG, BRASS);
-        plain(r, SocialButton::Close, "Close", 120.0, 36.0, 14.0);
+        mode_buttons(r);
     });
-    text(m, "", 12.0, MUTED, None, M78Text::AmServer);
 }
 
-fn spawn_ladder_sheet(m: &mut ChildSpawnerCommands<'_>) {
-    m.spawn(row(6.0)).with_children(|r| {
-        for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
-            plain(r, SocialButton::BoardMode(i as u8), mode.label(), 80.0, 34.0, 15.0);
-        }
-        text_field(r, SocialButton::BoardSearch, SocialText::Search, 270.0, 34.0);
-        plain(r, SocialButton::BoardRefresh, "Refresh", 110.0, 34.0, 13.0);
-        r.spawn(grow());
-        spawn_link_steam(r);
+fn party_body(m: &mut ChildSpawnerCommands<'_>) {
+    let halves = || Node { align_items: AlignItems::FlexStart, ..row(BODY_GAP) };
+    let half = || Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..grow() };
+    m.spawn((halves(), SocialBlock::NoParty)).with_children(|p| {
+        p.spawn(half()).with_children(|open| {
+            heading(open, "OPEN A PARTY");
+            text(open, "Queue for automatch with friends. A party always plays on one team.", 15.0, PAPER, None, ());
+            open.spawn(row(4.0)).with_children(mode_buttons);
+            open.spawn(Node { height: Val::Px(8.0), ..default() });
+            heading(open, "YOUR ARMY");
+            army_buttons(open);
+        });
+        p.spawn(half()).with_children(|join| {
+            heading(join, "JOIN A PARTY");
+            text(join, "Copy the code a friend sent you, or type it in.", 15.0, PAPER, None, ());
+            let paste = (SocialButton::PartyPaste, ThemedButton::Chip);
+            button(join, paste, "PASTE CODE & JOIN", (), Val::Px(230.0), 42.0, 19.0, ROW_BG, BRASS);
+            join.spawn(row(8.0)).with_children(|r| {
+                text_field(r, SocialButton::PartyType, SocialText::TypedCode, 230.0, 38.0);
+                quiet(r, SocialButton::PartyJoin, "JOIN", 72.0);
+            });
+        });
     });
-    text(m, "", 13.0, MUTED, None, M78Text::AmIdentity);
-    let body = Node { align_items: AlignItems::FlexStart, ..row(14.0) };
-    m.spawn(body).with_children(|cols| {
-        cols.spawn(Node { width: Val::Px(530.0), flex_shrink: 0.0, ..column(3.0) }).with_children(|left| {
+    m.spawn((halves(), SocialBlock::InParty)).with_children(|p| {
+        p.spawn(half()).with_children(|squad| {
+            heading(squad, "THE PARTY");
+            squad.spawn(column(0.0)).with_children(|list| {
+                for i in 0..MAX_PARTY as u8 {
+                    list.spawn((column(0.0), SocialBlock::Member(i))).with_children(|member| spawn_member(member, i));
+                }
+            });
+            squad.spawn(Node { height: Val::Px(4.0), ..default() });
+            heading(squad, "YOUR ARMY");
+            army_buttons(squad);
+        });
+        p.spawn(half()).with_children(|search| {
+            search.spawn((column(8.0), SocialBlock::Vetoes)).with_children(spawn_party_search);
+            search.spawn((column(8.0), SocialBlock::NoVetoes)).with_children(|note| {
+                heading(note, "THE SEARCH");
+                text(note, "", 15.0, MUTED, None, SocialText::SearchNote);
+            });
+        });
+    });
+    m.spawn(grow());
+    // What the panel has to say stands at its foot, whoever is in the party.
+    m.spawn(Node { flex_shrink: 0.0, ..column(3.0) }).with_children(|news| {
+        news.spawn(row(10.0)).with_children(|r| {
+            r.spawn((SocialBlock::InParty, Node::default())).with_children(|r| text(r, "", 20.0, GO_EDGE, None, M78Text::AmTimer));
+            r.spawn(grow());
+            text(r, "", 13.0, MUTED, None, M78Text::AmServer);
+        });
+        text(news, "", 14.0, GO_EDGE, None, M78Text::AmNotice);
+        text(news, "", 15.0, PAPER, None, SocialText::PartyStatus);
+    });
+}
+
+/// Who it is and what they bring, whether they are ready, and the way out the leader has for them.
+fn spawn_member(member: &mut ChildSpawnerCommands<'_>, i: u8) {
+    member.spawn(Node { height: Val::Px(45.0), ..row(10.0) }).with_children(|line| {
+        line.spawn(Node { flex_direction: FlexDirection::Column, ..grow() }).with_children(|who| {
+            text(who, "", 16.0, PAPER, None, (SocialText::MemberName(i), Face::Strong));
+            text(who, "", 13.0, MUTED, None, SocialText::MemberArmy(i));
+        });
+        button(line, (SocialButton::PartyKick(i), ThemedButton::Link), "REMOVE", (), Val::Px(70.0), 28.0, 15.0, ROW_BG, STEEL_EDGE);
+        let end = Node { width: Val::Px(84.0), flex_shrink: 0.0, justify_content: JustifyContent::FlexEnd, ..default() };
+        line.spawn(end).with_children(|end| text(end, "", 16.0, MUTED, None, SocialText::MemberReady(i)));
+    });
+    hairline(member);
+}
+
+/// The leader's: against whom, on which sides, the larger queues to wait in as well, and the maps
+/// not to play.
+fn spawn_party_search(v: &mut ChildSpawnerCommands<'_>) {
+    heading(v, "WHAT TO SEARCH FOR");
+    v.spawn(row(4.0)).with_children(|r| {
+        for (vs_ai, label, width) in [(false, "PLAYERS", 100.0), (true, "VS AI", 80.0)] {
+            segment(r, M78Button::AmOpponents(vs_ai), label, Val::Px(width), 34.0, 20.0);
+        }
+        r.spawn(grow());
+        r.spawn((AiLevelRow, Node { display: Display::None, ..default() }))
+            .with_children(|level| text(level, "", 15.0, MUTED, None, (M78Text::AmAiLevel, Face::Strong)));
+    });
+    v.spawn((AiLevelRow, Node { display: Display::None, ..row(2.0) })).with_children(|r| {
+        for (i, (label, _)) in AI_PRESETS.into_iter().enumerate() {
+            segment(r, M78Button::AmAiPreset(i as u8), label, Val::Auto, 28.0, 15.0);
+        }
+        segment(r, M78Button::AmAiLower, "-", Val::Px(28.0), 28.0, 18.0);
+        segment(r, M78Button::AmAiHigher, "+", Val::Px(28.0), 28.0, 18.0);
+    });
+    v.spawn(row(4.0)).with_children(|r| {
+        for (side, label, width) in [(Side::Allies, "ALLIES", 84.0), (Side::Axis, "AXIS", 64.0)] {
+            segment(r, M78Button::AmSide(side), label, Val::Px(width), 34.0, 20.0);
+        }
+        r.spawn(grow());
+        for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
+            segment(r, M78Button::AmAlso(i as u8), &format!("ALSO {}", mode.label()), Val::Px(84.0), 34.0, 17.0);
+        }
+    });
+    v.spawn(Node { padding: UiRect::top(Val::Px(4.0)), ..row(4.0) }).with_children(|r| {
+        heading(r, "MAP VETOES");
+        r.spawn(Node { width: Val::Px(8.0), ..default() });
+        text(r, "", 15.0, GO_EDGE, None, (M78Text::AmVetoTitle, Face::Strong));
+        r.spawn(grow());
+        for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
+            segment(r, M78Button::AmVetoTab(i as u8), mode.label(), Val::Px(50.0), 28.0, 17.0);
+        }
+    });
+    // A hair under a half each: rounded up to whole pixels, two halves are more than a line.
+    let node = Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Percent(2.0), row_gap: Val::Px(1.0), ..default() };
+    v.spawn(node).with_children(|maps| {
+        for i in 0..VETO_BUTTONS as u8 {
+            let node = Node {
+                width: Val::Percent(48.8),
+                height: Val::Px(25.0),
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(Val::Px(8.0)),
+                border: UiRect::left(Val::Px(2.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            };
+            let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
+            maps.spawn((Button, M78Button::AmVeto(i), ThemedButton::Line, node, flat)).with_children(|map| {
+                text(map, "", 14.0, PAPER, None, (M78Text::PartyVeto(i), Face::Strong));
+            });
+        }
+    });
+}
+
+fn party_foot(r: &mut ChildSpawnerCommands<'_>) {
+    quiet(r, SocialButton::PartyLeave, "LEAVE PARTY", 118.0);
+    quiet(r, SocialButton::PartyDisband, "DISBAND", 90.0);
+    r.spawn(grow());
+    quiet(r, SocialButton::Open(Sheet::Friends), "FRIENDS", 90.0);
+    quiet(r, SocialButton::Close, "CLOSE", 76.0);
+    button(r, (M78Button::AmLaunchNow, ThemedButton::Chip), "LAUNCH NOW WITH AI", (), Val::Px(200.0), 40.0, 19.0, ROW_BG, BRASS);
+    let mut main = |kind: SocialButton, label: &str, role: Option<SocialText>, fill: Color| {
+        let primary = (kind, ThemedButton::Cta);
+        match role {
+            Some(role) => button(r, primary, label, role, Val::Px(210.0), 44.0, 22.0, fill, GO_EDGE),
+            None => button(r, primary, label, (), Val::Px(210.0), 44.0, 22.0, fill, GO_EDGE),
+        }
+    };
+    main(SocialButton::PartyCreate, "CREATE PARTY", None, GO);
+    main(SocialButton::PartyFind, "FIND MATCH", None, GO);
+    main(SocialButton::PartyCancel, "CANCEL SEARCH", None, STOP_BG);
+    main(SocialButton::PartyReady, "READY", Some(SocialText::ReadyLabel), GO);
+}
+
+fn ladder_head(r: &mut ChildSpawnerCommands<'_>) {
+    for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
+        segment(r, SocialButton::BoardMode(i as u8), mode.label(), Val::Px(68.0), 42.0, 25.0);
+    }
+    r.spawn(grow());
+    text_field(r, SocialButton::BoardSearch, SocialText::Search, 276.0, 34.0);
+    quiet(r, SocialButton::BoardRefresh, "REFRESH", 84.0);
+}
+
+fn ladder_body(m: &mut ChildSpawnerCommands<'_>) {
+    m.spawn(Node { align_items: AlignItems::FlexStart, ..row(BODY_GAP) }).with_children(|cols| {
+        cols.spawn(Node { width: Val::Px(546.0), flex_shrink: 0.0, ..column(0.0) }).with_children(|left| {
             list_head(left, &BOARD_COLS);
             for i in 0..BOARD_ROWS as u8 {
-                left.spawn((
-                    Button,
-                    SocialButton::BoardRow(i),
-                    list_row(32.0),
-                    BackgroundColor(ROW_BG),
-                    BorderColor::all(STEEL_EDGE),
-                ))
-                .with_children(|line| {
+                let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
+                // A gap, so that two of them never share a line of a small screen.
+                let gap = UiRect::bottom(Val::Px(2.0));
+                let node = Node { border: UiRect::left(Val::Px(2.0)), margin: gap, ..list_row(36.0) };
+                left.spawn((Button, SocialButton::BoardRow(i), ThemedButton::Line, node, flat)).with_children(|line| {
                     for (col, (_, width)) in BOARD_COLS.into_iter().enumerate() {
-                        text(line, "", 13.0, PAPER, Some(width), SocialText::BoardCell(i, col as u8));
+                        let face = if col == 1 { Face::Strong } else { Face::Body };
+                        text(line, "", 15.0, PAPER, Some(width), (SocialText::BoardCell(i, col as u8), face));
                     }
                 });
             }
-            text(left, "", 13.0, MUTED, None, SocialText::BoardStatus);
+            let note = Node { padding: UiRect::top(Val::Px(10.0)), ..column(8.0) };
+            left.spawn(note).with_children(|note| {
+                text(note, "", 14.0, MUTED, None, SocialText::BoardStatus);
+                text(note, "Click a player for their card, their record and their matches. Positions count every army; the level is 1 to 20.", 13.0, MUTED, None, ());
+            });
         });
-        cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..grow() }).with_children(|right| {
-            right.spawn(Node { min_height: Val::Px(26.0), ..row(8.0) }).with_children(|head| {
-                text(head, "", 14.0, BRASS, None, SocialText::MatchesTitle);
+        cols.spawn(Node { flex_direction: FlexDirection::Column, ..grow() }).with_children(|right| {
+            right.spawn(Node { height: Val::Px(24.0), ..row(0.0) }).with_children(|r| {
+                text(r, "", 15.0, BRASS, None, (SocialText::MatchesTitle, Face::Display));
             });
             for i in 0..MATCH_ROWS as u8 {
-                right
-                    .spawn((
-                        Node {
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..column(1.0)
-                        },
-                        BackgroundColor(ROW_BG),
-                        BorderColor::all(STEEL_EDGE),
-                        SocialBlock::Match(i),
-                    ))
-                    .with_children(|card| {
-                        text(card, "", 12.0, BRASS, None, SocialText::MatchHead(i));
-                        text(card, "", 12.0, GOOD, None, SocialText::MatchWinners(i));
-                        text(card, "", 12.0, MUTED, None, SocialText::MatchLosers(i));
+                right.spawn((column(0.0), SocialBlock::Match(i))).with_children(|played| {
+                    hairline(played);
+                    played.spawn(Node { padding: UiRect::vertical(Val::Px(6.0)), ..column(2.0) }).with_children(|lines| {
+                        text(lines, "", 14.0, PAPER, None, (SocialText::MatchHead(i), Face::Strong));
+                        text(lines, "", 13.0, GOOD, None, SocialText::MatchWinners(i));
+                        text(lines, "", 13.0, MUTED, None, SocialText::MatchLosers(i));
                     });
+                });
             }
-            text(right, "", 13.0, MUTED, None, SocialText::MatchesStatus);
+            text(right, "", 14.0, MUTED, None, SocialText::MatchesStatus);
         });
-    });
-    m.spawn(row(6.0)).with_children(|r| {
-        text(r, "Click a player for their card, their record and their matches. Positions count every army; the level is 1 to 20.", 12.0, MUTED, None, ());
-        r.spawn(grow());
-        plain(r, SocialButton::Close, "Close", 120.0, 36.0, 14.0);
     });
 }
 
-fn spawn_watch_sheet(m: &mut ChildSpawnerCommands<'_>) {
-    text(
-        m,
-        "Spectators see a match late, so nobody can pass on what they see. The caster overlay opens by itself (O hides it).",
-        13.0,
-        PAPER,
-        None,
-        (),
-    );
+fn ladder_foot(r: &mut ChildSpawnerCommands<'_>) {
+    r.spawn(grow()).with_children(|who| text(who, "", 14.0, MUTED, None, M78Text::AmIdentity));
+    quiet(r, M78Button::LinkSteam, "LINK STEAM / IMPORT RANK", 210.0);
+    close_button(r);
+}
+
+/// The way out of a panel with nothing to confirm.
+fn close_button(r: &mut ChildSpawnerCommands<'_>) {
+    button(r, (SocialButton::Close, ThemedButton::Chip), "CLOSE", (), Val::Px(120.0), 38.0, 18.0, ROW_BG, BRASS);
+}
+
+fn watch_head(r: &mut ChildSpawnerCommands<'_>) {
+    let node = Node { padding: UiRect::top(Val::Px(8.0)), ..grow() };
+    r.spawn(node).with_children(|note| {
+        let words = "You see a match late, so that nobody can pass on what you see. The caster overlay opens by itself (O hides it).";
+        text(note, words, 14.0, MUTED, None, ());
+    });
+    quiet(r, SocialButton::WatchRefresh, "REFRESH", 84.0);
+}
+
+fn watch_body(m: &mut ChildSpawnerCommands<'_>) {
     list_head(m, &WATCH_COLS);
     for i in 0..WATCH_ROWS as u8 {
-        m.spawn((list_row(42.0), BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), SocialBlock::Watch(i))).with_children(
-            |line| {
+        m.spawn((column(0.0), SocialBlock::Watch(i))).with_children(|game| {
+            game.spawn(list_row(58.0)).with_children(|line| {
                 for (col, (_, width)) in WATCH_COLS.into_iter().enumerate() {
-                    text(line, "", 12.0, PAPER, Some(width), SocialText::WatchCell(i, col as u8));
+                    text(line, "", 13.0, PAPER, Some(width), SocialText::WatchCell(i, col as u8));
                 }
                 line.spawn(grow());
-                button(line, SocialButton::Watch(i), "WATCH", (), Val::Px(84.0), 30.0, 13.0, GO, GO_EDGE);
-            },
-        );
+                button(line, (SocialButton::Watch(i), ThemedButton::Chip), "WATCH", (), Val::Px(80.0), 34.0, 17.0, GO, GO_EDGE);
+            });
+            hairline(game);
+        });
     }
-    text(m, "", 13.0, MUTED, None, SocialText::WatchStatus);
-    m.spawn(row(6.0)).with_children(|r| {
-        plain(r, SocialButton::WatchRefresh, "Refresh", 120.0, 36.0, 14.0);
-        r.spawn(grow());
-        plain(r, SocialButton::Close, "Close", 120.0, 36.0, 14.0);
-    });
+}
+
+fn watch_foot(r: &mut ChildSpawnerCommands<'_>) {
+    r.spawn(grow()).with_children(|news| text(news, "", 14.0, MUTED, None, SocialText::WatchStatus));
+    close_button(r);
 }
 
 fn spawn_sheets(mut commands: Commands) {
-    sheet(&mut commands, Sheet::Party, "PARTY", 900.0, spawn_party_sheet);
-    sheet(&mut commands, Sheet::Ladder, "LEADERBOARDS & MATCH HISTORY", 1180.0, spawn_ladder_sheet);
-    sheet(&mut commands, Sheet::Watch, "WATCH LIVE", 1240.0, spawn_watch_sheet);
+    sheet(&mut commands, Sheet::Party, "PARTY", [party_head, party_body, party_foot]);
+    sheet(&mut commands, Sheet::Ladder, "LEADERBOARDS", [ladder_head, ladder_body, ladder_foot]);
+    sheet(&mut commands, Sheet::Watch, "WATCH LIVE", [watch_head, watch_body, watch_foot]);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1251,8 +1387,9 @@ fn type_into_sheets(
     let mut enter = false;
     let (value, most) = match field {
         Field::PartyCode => (&mut online.social.code, PARTY_CODE_LEN + 1),
-        Field::PlayerName => (&mut online.social.search, 32),
-        Field::FriendName => (&mut online.social.friends.typed, 32),
+        // A name and the tag behind it.
+        Field::PlayerName => (&mut online.social.search, 32 + MAX_TAG_CHARS),
+        Field::FriendName => (&mut online.social.friends.typed, 32 + MAX_TAG_CHARS),
         Field::Message => (&mut online.social.friends.mail.typed, MAX_DIRECT_MESSAGE_CHARS),
     };
     let before = value.clone();
@@ -1350,6 +1487,7 @@ fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: Soci
     let social = &online.social;
     let (queued, leads) = (social.queued(), social.leads());
     let pick = |on: bool, shown: bool| if on { (GO, GO_EDGE, shown) } else { (ROW_BG, STEEL_EDGE, shown) };
+    let army = |on: bool| if on { (ROW_ON, BRASS, true) } else { (ROW_BG, STEEL_EDGE, true) };
     let go = |can: bool, shown: bool| if can { (GO, GO_EDGE, shown) } else { (OFF_BG, STEEL_EDGE, shown) };
     let waiting = online.dialing();
     match b {
@@ -1362,11 +1500,10 @@ fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: Soci
             pick(on, on || social.party.is_none() || leads && !queued)
         }
         // A party that searches for both sides has an army for each.
-        SocialButton::PartyArmy(i) if social.party.is_some() => pick(chosen(online, M78Button::AmFaction(i)), true),
-        SocialButton::PartyArmy(i) => pick(usize::from(i) == online.am_faction, true),
-        SocialButton::PartyCreate | SocialButton::PartyPaste => {
-            (if waiting { BRASS_DIM } else { GO }, GO_EDGE, social.party.is_none())
-        }
+        SocialButton::PartyArmy(i) if social.party.is_some() => army(chosen(online, M78Button::AmFaction(i))),
+        SocialButton::PartyArmy(i) => army(usize::from(i) == online.am_faction),
+        SocialButton::PartyCreate => (if waiting { BRASS_DIM } else { GO }, GO_EDGE, social.party.is_none()),
+        SocialButton::PartyPaste => (if waiting { BRASS_DIM } else { ROW_BG }, BRASS, social.party.is_none()),
         SocialButton::PartyJoin => (ROW_BG, BRASS, social.party.is_none()),
         SocialButton::PartyType => {
             let edge = if social.typing == Some(Field::PartyCode) { BRASS } else { STEEL_EDGE };
@@ -1424,6 +1561,7 @@ pub(crate) fn sync_sheets(
             SocialBlock::InParty => social.party.is_some(),
             SocialBlock::Member(i) => usize::from(i) < members,
             SocialBlock::Vetoes => social.leads() && !social.queued(),
+            SocialBlock::NoVetoes => !social.leads() || social.queued(),
             SocialBlock::Match(i) => usize::from(i) < social.matches.len() + coh2_matches(&online).len(),
             SocialBlock::Watch(i) => usize::from(i) < live.len(),
         };
@@ -1436,13 +1574,134 @@ pub(crate) fn sync_sheets(
     }
 }
 
+/// The armies on the party panel wear their crests, dimmed where they are not picked.
+fn dress_party_crests(
+    online: Res<OnlineState>,
+    icons: Option<Res<UiIconBank>>,
+    mut crests: Query<(&PartyCrest, &mut ImageNode, &mut Node)>,
+) {
+    let Some(icons) = icons.filter(|_| online.social.open == Some(Sheet::Party)) else { return };
+    for (PartyCrest(i), mut image, mut node) in &mut crests {
+        let symbol = faction_crest_symbol(LADDER_FACTIONS[usize::from(*i)], false);
+        set_display(&mut node, icons.get(symbol).is_some());
+        apply_icon_symbol(&mut image, &icons, Some(symbol));
+        let picked = button_look(&online, &[], SocialButton::PartyArmy(*i)).0 == ROW_ON;
+        let tint = Color::WHITE.with_alpha(if picked { 1.0 } else { 0.38 });
+        if image.color != tint {
+            image.color = tint;
+        }
+    }
+}
+
+/// Sample players and matches for the captured panels, over the War Room.
+pub(crate) fn stage_sheet_demo(online: &mut OnlineState, sheet: Sheet) {
+    let names = ["Ivanova", "Kowalski", "Player", "Baker", "Reyes", "Hartmann", "Lindqvist", "Moreau"];
+    let social = &mut online.social;
+    social.open = Some(sheet);
+    social.board_mode = TeamSize::TwoVTwo;
+    social.board = (0u32..8)
+        .map(|i| LadderStanding {
+            position: i + 1,
+            name: names[i as usize].into(),
+            faction: "aef".into(),
+            mode: TeamSize::TwoVTwo,
+            elo: 1_712.0 - 93.0 * f64::from(i),
+            rank: 16 - i as u8,
+            wins: 41 - 4 * i,
+            losses: 12 + i,
+            streak: 3 - i as i32,
+        })
+        .collect();
+    let army = |i: usize| ["soviet", "aef", "german", "west_german"][i % 4].to_string();
+    let played = |n: usize| MatchRecord {
+        id: format!("{n:016x}"),
+        mode: TeamSize::TwoVTwo,
+        map: "4p_rails_and_metal".into(),
+        duration_secs: 1_500 + 311 * n as u32,
+        winning_team: (n % 2) as u8,
+        ended_unix: unix_now() - 5_000 * (n as u64 + 1),
+        players: (0..4)
+            .map(|i| MatchPlayer {
+                name: names[(i + n) % names.len()].into(),
+                faction: army(i),
+                team: u8::from(i > 1),
+                old_elo: 1_200.0,
+                new_elo: if i / 2 == n % 2 { 1_212.0 } else { 1_188.0 },
+                party: false,
+            })
+            .collect(),
+    };
+    social.matches = (0..MATCH_ROWS).map(played).collect();
+    let wire = poz2_version::wire_version();
+    let running = |i: usize, server: &str, map: &str, size: TeamSize| BrowserRow {
+        server_name: server.into(),
+        matchmaker: "203.0.113.20:7778".into(),
+        ping_ms: 38 + 27 * i as u32,
+        listing: MatchListing {
+            room_id: format!("{i:016x}"),
+            title: "Automatch".into(),
+            host_name: String::new(),
+            map: map.into(),
+            mode: size.label().into(),
+            filled: 2 * size.per_team() as u32,
+            max: 2 * size.per_team() as u32,
+            spectators: 3 * i as u32,
+            version: wire.clone(),
+            status: MatchStatus::InGame,
+            kind: MatchKind::Automatch,
+            port: 7_801,
+            live: Some(LiveMatch {
+                teams: [0, 2].map(|side| (0..size.per_team()).map(|n| (names[(n + side + i) % names.len()].into(), army(side + n % 2))).collect()),
+                elapsed_secs: 75 + 620 * i as u32,
+                delay_secs: 120,
+                max_spectators: 16,
+                open: true,
+            }),
+        },
+    };
+    if sheet == Sheet::Watch {
+        online.rows = vec![
+            running(0, "Community EU", "4p_semois", TeamSize::OneVOne),
+            running(1, "Community EU", "4p_rails_and_metal", TeamSize::TwoVTwo),
+            running(2, "Community US", "8p_la_gleize", TeamSize::FourVFour),
+        ];
+        online.browser_status = "3 match(es) from 2 of 2 server(s).".into();
+    }
+}
+
+/// A sample party of three in the captured panel, its leader or a member looking on.
+pub(crate) fn stage_party_demo(online: &mut OnlineState, you: usize) {
+    let member = |(name, faction, ready): (&str, &str, bool)| PartyMember {
+        name: name.into(),
+        faction: faction.into(),
+        alt_faction: None,
+        ready,
+    };
+    let mut members: Vec<PartyMember> =
+        [("Ivanova", "soviet", true), ("Kowalski", "british", true), ("Baker", "aef", false)].map(member).into();
+    members[you].name = "Player".into();
+    let waiting = members[2].name.clone();
+    let pool = poz2_net::ranked_map_pool(TeamSize::ThreeVThree);
+    online.am_vetoes.insert(TeamSize::ThreeVThree, pool.into_iter().take(2).collect());
+    online.am_vs_ai = you == 0;
+    party_changed(online, PartyView {
+        code: "WMQ8KW".into(),
+        mode: TeamSize::ThreeVThree,
+        both_sides: false,
+        members,
+        you,
+        queued: false,
+        blocked: Some(format!("Waiting for {waiting} to be ready.")),
+    });
+}
+
 pub(crate) struct PartyAndLadderPlugin;
 
 impl Plugin for PartyAndLadderPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_sheets).add_systems(
             Update,
-            (handle_social_buttons, type_into_sheets, sync_sheets)
+            (handle_social_buttons, type_into_sheets, sync_sheets, dress_party_crests)
                 .chain()
                 .after(handle_lobby_ui_and_network)
                 .after(crate::lobby::online::poll_online)
@@ -1458,8 +1717,8 @@ pub(crate) mod tests {
     use crate::ui_button::{Button, Interaction};
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, ui_app, with};
     use poz2_net::{
-        AutomatchRequest, DirectoryClient, GamePeer, GameServer, MatchKind, MatchListing, MatchPlayer, MatchStatus,
-        MatchmakerConfig, MatchmakerServer, PeerConfig, PrivateEloStore, SessionConfig,
+        AutomatchRequest, DirectoryClient, GamePeer, GameServer, MatchmakerConfig, MatchmakerServer, PeerConfig, PrivateEloStore,
+        SessionConfig,
     };
 
     pub(crate) const SIZES: [(f32, f32); 4] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
@@ -1482,6 +1741,39 @@ pub(crate) mod tests {
         );
         settle(&mut app);
         app
+    }
+
+    /// The same, painted by its theme.
+    fn themed_app(w: f32, h: f32) -> App {
+        let mut app = sheet_app(w, h);
+        app.insert_resource(crate::lobby::GameOptions::default()).add_plugins(crate::ui_theme::UiThemePlugin);
+        app.add_systems(Update, dress_party_crests.after(sync_sheets));
+        app
+    }
+
+    /// The open panel fits in every theme, with one button in brass at most. Its size.
+    fn fits_in_every_theme(app: &mut App, what: &str) -> Vec2 {
+        let mut size = Vec2::ZERO;
+        for id in crate::ui_theme::UiThemeId::ALL {
+            crate::lobby::online::search_tests::wear(app, id);
+            check_layout(app, &format!("{what}, {id:?}"));
+            let on_screen = |app: &App, e: &Entity| rect_of(app.world(), *e);
+            let windows = with::<Skin>(app);
+            let window = windows.iter().find(|e| app.world().get(**e) == Some(&Skin::Window) && on_screen(app, e).is_some()).unwrap();
+            size = on_screen(app, window).unwrap().size();
+            let edges = on_screen(app, window).unwrap();
+            for button in with::<SocialButton>(app) {
+                let Some(rect) = on_screen(app, &button) else { continue };
+                let k = app.world().get::<ComputedNode>(button).unwrap().inverse_scale_factor();
+                let clip = app.world().get::<bevy::ui::CalculatedClip>(button).map(crate::engine_helpers::clip_box);
+                let room = clip.map_or(edges, |clip| edges.intersect(Rect { min: clip.min * k, max: clip.max * k }));
+                assert!(room.inflate(0.5).contains(rect.min) && room.inflate(0.5).contains(rect.max), "{what}, {id:?}: {rect:?} cut by {room:?}");
+            }
+            let brass = with::<ThemedButton>(app);
+            let brass = brass.iter().filter(|e| app.world().get(**e) == Some(&ThemedButton::Cta) && on_screen(app, e).is_some()).count();
+            assert!(brass <= 1, "{what}, {id:?}: {brass} buttons in brass");
+        }
+        size
     }
 
     pub(crate) fn settle(app: &mut App) {
@@ -1672,10 +1964,11 @@ pub(crate) mod tests {
     #[test]
     fn the_panels_fit_every_window() {
         for (w, h) in SIZES {
-            let mut app = sheet_app(w, h);
+            let mut app = themed_app(w, h);
+            let mut sizes = Vec::new();
             for sheet in [Sheet::Party, Sheet::Ladder, Sheet::Watch] {
                 online(&mut app).social.open = Some(sheet);
-                check_layout(&mut app, &format!("{w}x{h} empty {sheet:?}"));
+                sizes.push(fits_in_every_theme(&mut app, &format!("{w}x{h} empty {sheet:?}")));
             }
             online(&mut app).social.open = Some(Sheet::Party);
             for (what, view) in [
@@ -1697,7 +1990,7 @@ pub(crate) mod tests {
                     format!("Match aborted ({LONG} left) \u{2014} returned to priority queue, 0 Elo lost"),
                     true,
                 ));
-                check_layout(&mut app, &format!("{w}x{h} party, {what}"));
+                sizes.push(fits_in_every_theme(&mut app, &format!("{w}x{h} party, {what}")));
             }
             let mut state = online(&mut app);
             state.social.party = None;
@@ -1705,17 +1998,18 @@ pub(crate) mod tests {
             state.social.board = (0..BOARD_ROWS as u32).map(standing).collect();
             state.social.matches = (0..MATCH_ROWS as u64).map(record).collect();
             state.social.search = LONG.into();
-            check_layout(&mut app, &format!("{w}x{h} full ladder"));
+            sizes.push(fits_in_every_theme(&mut app, &format!("{w}x{h} full ladder")));
 
             link_lost(&mut online(&mut app), "No server answered.");
-            check_layout(&mut app, &format!("{w}x{h} ladder without a server"));
+            sizes.push(fits_in_every_theme(&mut app, &format!("{w}x{h} ladder without a server")));
 
             let wire = poz2_version::wire_version();
             let mut state = online(&mut app);
             state.social.open = Some(Sheet::Watch);
             state.rows = (0..WATCH_ROWS as u32).map(|i| live_row(TeamSize::FourVFour, i * 700, i, &wire)).collect();
             state.browser_status = "8 match(es) from 3 of 3 server(s).".into();
-            check_layout(&mut app, &format!("{w}x{h} full watch list"));
+            sizes.push(fits_in_every_theme(&mut app, &format!("{w}x{h} full watch list")));
+            assert!(sizes.iter().all(|size| (*size - sizes[0]).length() < 1.0), "{w}x{h}: one frame for all: {sizes:?}");
         }
     }
 
@@ -1805,6 +2099,24 @@ pub(crate) mod tests {
         assert_eq!(party_news(Some(&before), &before), None);
         before.code = "AAAAAA".into();
         assert!(party_news(Some(&before), &now).unwrap().starts_with("You are in "));
+    }
+
+    /// The server tags the members while two of them have one name.
+    #[test]
+    fn a_member_who_gets_a_tag_has_not_left() {
+        let of = |names: &[&str]| {
+            let mut party = party(names.len(), 0, false);
+            party.members.iter_mut().zip(names).for_each(|(member, name)| member.name = (*name).into());
+            party
+        };
+        let (two, three) = (of(&["Boris", "Anna"]), of(&["Boris", "Anna#0011", "Anna#0022"]));
+        assert!(party_news(Some(&two), &three).unwrap().starts_with("Anna#00"));
+        assert!(party_news(Some(&two), &three).unwrap().ends_with(" joined."));
+        // Nothing says which of the two is gone.
+        assert_eq!(party_news(Some(&three), &two).as_deref(), Some("Anna left."));
+        assert_eq!(party_news(Some(&three), &of(&["Anna#0011", "Anna#0022"])).as_deref(), Some("Boris left."));
+        assert_eq!(party_news(Some(&of(&["Boris", "Anna"])), &of(&["Boris", "Anna#0011"])), None);
+        assert_eq!(party_news(Some(&of(&["Boris", "Anna#0011"])), &of(&["Boris", "Anna#0022"])).as_deref(), Some("Anna#0022 joined."));
     }
 
     #[track_caller]

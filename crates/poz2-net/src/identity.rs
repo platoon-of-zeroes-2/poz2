@@ -2,9 +2,11 @@
 //!
 //! A client keeps its secret key in `player_identity.key` ([`PlayerIdentity`]). The matchmaker
 //! sends every connection a random challenge; a client that signs it
-//! ([`PlayerIdentity::sign_challenge`]) is *verified* and holds its display name: nobody without
-//! that key can queue under it any more. A client that does not answer plays on as before,
-//! under any name that is not taken.
+//! ([`PlayerIdentity::sign_challenge`]) is *verified* and holds its display name. Any number of
+//! verified players may hold one name: they are told apart by their keys, and in front of people
+//! by the tag made from it (`Ann#1234`, [`poz2_version::format_tag`]). A client that proves no key
+//! plays on as before, under any name that no verified player holds: it has no tag, so nothing
+//! would tell it from the player who does.
 //!
 //! The book is `identities.json` in the server's data folder ([`IdentityStore`]). `poz2-web`
 //! writes the same file when somebody links Steam or moves their name to a new key, so the
@@ -20,7 +22,7 @@ use std::time::SystemTime;
 use anyhow::{Context, anyhow, bail};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use poz2_version::release::{hex, sha256};
-use poz2_version::{DEFAULT_PLAYER_NAME, is_default_player_name};
+use poz2_version::{DEFAULT_PLAYER_NAME, is_default_player_name, split_tag, tag_is_of};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -71,7 +73,7 @@ fn auth_message(nonce_hex: &str, display_name: &str) -> Vec<u8> {
 
 /// The short public id of a key: the first 8 bytes of its SHA-256, in hex.
 pub fn player_id_of(pubkey_hex: &str) -> Option<String> {
-    Some(hex(&sha256(&from_hex::<32>(pubkey_hex)?)[..8]))
+    poz2_version::player_id_from_pubkey(pubkey_hex)
 }
 
 /// A public key the way the book writes it (64 lower-case hex digits), or `None` when it is no
@@ -325,7 +327,7 @@ fn stamp(path: &Path) -> anyhow::Result<Option<Stamp>> {
 }
 
 /// How names are compared: without case and outer blanks.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -334,8 +336,10 @@ fn name_key(name: &str) -> String {
 pub struct IdentityStore {
     path: Option<PathBuf>,
     players: BTreeMap<String, IdentityRecord>,
-    /// Whose name is whose: [`name_key`] to public key.
-    names: BTreeMap<String, String>,
+    /// Who holds a name: [`name_key`] to public keys, in the order of [`IdentityStore::holders_of`].
+    names: BTreeMap<String, Vec<String>>,
+    /// Fields of the file itself that this build does not know.
+    extra: BTreeMap<String, serde_json::Value>,
     stamp: Option<Stamp>,
 }
 
@@ -373,8 +377,8 @@ impl IdentityStore {
         if now == self.stamp {
             return Ok(false);
         }
-        self.players = match now {
-            None => BTreeMap::new(),
+        (self.players, self.extra) = match now {
+            None => Default::default(),
             Some(_) => {
                 let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
                 let file: IdentityFile =
@@ -382,7 +386,8 @@ impl IdentityStore {
                 if !file.schema.is_empty() && file.schema != IDENTITIES_SCHEMA {
                     bail!("{} has the schema {}, not {IDENTITIES_SCHEMA}", path.display(), file.schema);
                 }
-                file.players.into_iter().map(|(key, record)| (key.to_ascii_lowercase(), record)).collect()
+                let players = file.players.into_iter().map(|(key, record)| (key.to_ascii_lowercase(), record));
+                (players.collect(), file.extra)
             }
         };
         self.stamp = now;
@@ -392,14 +397,18 @@ impl IdentityStore {
 
     fn index(&mut self) {
         self.names.clear();
-        // Should two players hold one name, the one with a Steam account behind it has it.
-        for linked in [true, false] {
-            for (key, record) in &self.players {
-                let name = name_key(record.claimed_name());
-                if !record.revoked && record.steam_linked() == linked && !name.is_empty() {
-                    self.names.entry(name).or_insert_with(|| key.clone());
-                }
+        for (key, record) in self.players.iter().filter(|(_, record)| !record.revoked) {
+            let name = name_key(record.claimed_name());
+            if !name.is_empty() {
+                self.names.entry(name).or_default().push(key.clone());
             }
+        }
+        for holders in self.names.values_mut().filter(|holders| holders.len() > 1) {
+            // By key already, and the sort is stable.
+            holders.sort_by_key(|key| {
+                let record = &self.players[key];
+                (!record.steam_linked(), record.linked_at_epoch_secs)
+            });
         }
     }
 
@@ -407,30 +416,57 @@ impl IdentityStore {
         self.players.get(&pubkey_hex.trim().to_ascii_lowercase())
     }
 
-    /// The verified player who holds `name`.
-    pub fn owner_of(&self, name: &str) -> Option<&IdentityRecord> {
-        self.players.get(self.names.get(&name_key(name))?)
+    /// The verified players who hold `name`: those with a Steam account first, whoever linked it
+    /// earliest before the others.
+    pub fn holders_of(&self, name: &str) -> impl Iterator<Item = &IdentityRecord> {
+        self.names.get(&name_key(name)).into_iter().flatten().filter_map(|key| self.players.get(key))
     }
 
-    /// Whether the holder of `pubkey_hex` (`None`: somebody who proved no key) may play as
-    /// `name`. `Err` is what to tell them.
+    /// The verified player who holds `name`, if nobody else does.
+    pub fn owner_of(&self, name: &str) -> Option<&IdentityRecord> {
+        let mut holders = self.holders_of(name);
+        holders.next().filter(|_| holders.next().is_none())
+    }
+
+    /// The verified players `text` can mean: with a tag (`Ann#1234`) the one it belongs to, else
+    /// everybody who holds the name. A `#` that begins no tag of a known player is part of the name.
+    pub fn find(&self, text: &str) -> Vec<&IdentityRecord> {
+        if let Some((name, tag)) = split_tag(text) {
+            let tagged: Vec<_> = self.holders_of(name).filter(|record| tag_is_of(&tag, &record.pubkey_hex)).collect();
+            if !tagged.is_empty() {
+                return tagged;
+            }
+        }
+        self.holders_of(text).collect()
+    }
+
+    /// The active key of the player whose key `pubkey_hex` was replaced by a newer one: that of the
+    /// same Steam account. `None` for a key that is still good.
+    pub fn successor_of(&self, pubkey_hex: &str) -> Option<&str> {
+        let old = self.get(pubkey_hex).filter(|record| record.revoked)?;
+        let account = old.steam_id.as_ref()?;
+        let mut active = self.players.iter().filter(|(_, record)| !record.revoked && record.steam_id.as_ref() == Some(account));
+        active.next().map(|(key, _)| key.as_str())
+    }
+
+    /// Whether whoever proved `pubkey_hex` (`None`: somebody who proved no key) may play as `name`.
+    /// Everybody with a good key may, whoever else has the name; without one, only under a name
+    /// that no verified player holds or could be taken for by its tag. `Err` is what to tell them.
     pub fn check_name(&self, name: &str, pubkey_hex: Option<&str>) -> Result<(), String> {
-        let Some(owner) = self.names.get(&name_key(name)) else {
-            return Ok(());
-        };
-        if pubkey_hex.is_some_and(|key| key.trim().eq_ignore_ascii_case(owner)) {
+        let good = |key: &str| self.get(key).is_none_or(|record| !record.revoked);
+        if pubkey_hex.is_some_and(good) || self.find(name).is_empty() {
             return Ok(());
         }
         Err(format!(
-            "The name \"{}\" is claimed by a verified player. Pick another name, or play from the installation that \
-             holds its key.",
+            "The name \"{}\" is claimed by a verified player, and your game has not proved a player key. Pick another \
+             name, or connect to the server again.",
             name.trim()
         ))
     }
 
-    /// Give `display_name` to the holder of `pubkey_hex`, who proved the key, and save. The
-    /// name they held before is free again. The outer error is trouble with the file, the inner
-    /// one what to tell the player.
+    /// Give `display_name` to the holder of `pubkey_hex`, who proved the key, and save. It does not
+    /// matter who else holds it. The outer error is trouble with the file, the inner one what to
+    /// tell the player.
     pub fn claim(
         &mut self,
         pubkey_hex: &str,
@@ -453,9 +489,6 @@ impl IdentityStore {
             return Ok(Err(format!(
                 "\"{DEFAULT_PLAYER_NAME}\" is the name everybody starts with, so nobody can register it. Pick a name of your own."
             )));
-        }
-        if let Err(why) = self.check_name(display_name, Some(&key)) {
-            return Ok(Err(why));
         }
         if old.is_none() && self.players.len() >= MAX_IDENTITIES {
             return Ok(Err("This server cannot register more players.".into()));
@@ -488,7 +521,7 @@ impl IdentityStore {
         let file = IdentityFile {
             schema: IDENTITIES_SCHEMA.into(),
             players: self.players.clone(),
-            extra: BTreeMap::new(),
+            extra: self.extra.clone(),
         };
         let tmp = path.with_extension(format!("json.server-{}.tmp", std::process::id()));
         write_atomic_through(path, &tmp, &serde_json::to_vec_pretty(&file)?)?;
@@ -547,24 +580,91 @@ mod tests {
     }
 
     #[test]
-    fn a_claimed_name_belongs_to_its_key() {
+    fn a_claimed_name_is_for_everybody_with_a_key() {
         let mut book = IdentityStore::in_memory();
-        let [ann, eve] = [(); 2].map(|()| PlayerIdentity::generate().unwrap().pubkey_hex());
+        let [ann, eve, cid] = [(); 3].map(|()| PlayerIdentity::generate().unwrap().pubkey_hex());
         assert_eq!(book.check_name("Ann", None), Ok(()));
         let record = book.claim(&ann, " Ann ", Some("DE")).unwrap().unwrap();
         assert_eq!((record.display_name.as_str(), record.country_code.as_deref()), ("Ann", Some("DE")));
         assert!(!record.steam_linked());
+        assert_eq!(book.owner_of("ANN").unwrap().pubkey_hex, ann);
+        // Without a key nothing would tell them from Ann.
         assert!(book.check_name("aNN ", None).unwrap_err().contains("claimed by a verified player"));
-        assert!(book.check_name("ann", Some(&eve)).is_err());
+        assert!(book.check_name(&poz2_version::format_tag("Ann", &ann), None).is_err(), "nor from her tag");
         assert_eq!(book.check_name("ann", Some(&ann.to_uppercase())), Ok(()));
-        assert!(book.claim(&eve, "ANN", None).unwrap().is_err());
-        assert_eq!(book.len(), 1);
-        // A new name frees the old one.
+        assert_eq!(book.check_name("ann", Some(&eve)), Ok(()));
+
+        // Two unlinked players with one name.
+        book.claim(&eve, "ANN", None).unwrap().unwrap();
+        assert_eq!((book.len(), book.holders_of("ann").count()), (2, 2));
+        assert_eq!(book.get(&ann).unwrap().display_name, "Ann", "nothing happened to the first");
+        assert!(book.owner_of("ann").is_none(), "neither is the only one");
+        // And two linked ones, who come first, the earliest before the others.
+        book.claim(&cid, "Ann", None).unwrap().unwrap();
+        for (key, at) in [(&eve, 20), (&cid, 10)] {
+            let record = book.players.get_mut(key).unwrap();
+            (record.steam_id, record.linked_at_epoch_secs) = (Some(at.to_string()), at);
+        }
+        book.index();
+        let holders: Vec<&str> = book.holders_of("Ann").map(|record| record.pubkey_hex.as_str()).collect();
+        assert_eq!(holders, [&cid, &eve, &ann]);
+
+        // A new name leaves the others alone.
         book.claim(&ann, "Anna", None).unwrap().unwrap();
         assert_eq!(book.owner_of("anna").unwrap().country_code.as_deref(), Some("DE"));
-        book.claim(&eve, "Ann", None).unwrap().unwrap();
+        assert_eq!(book.holders_of("ann").count(), 2);
         assert!(book.claim("nonsense", "X", None).unwrap().is_err());
         assert!(book.claim(&eve, "  ", None).unwrap().is_err());
+    }
+
+    #[test]
+    fn a_tag_finds_one_of_several() {
+        let mut book = IdentityStore::in_memory();
+        let [ann, eve, odd] = [1u8, 2, 3].map(|n| PlayerIdentity { key: SigningKey::from_bytes(&[n; 32]) }.pubkey_hex());
+        let tag = |name: &str, key: &str| poz2_version::format_tag(name, key);
+        book.claim(&ann, "Ann", None).unwrap().unwrap();
+        let found = |book: &IdentityStore, text: &str| -> Vec<String> {
+            book.find(text).into_iter().map(|record| record.pubkey_hex.clone()).collect()
+        };
+        assert_eq!(found(&book, " ann "), std::slice::from_ref(&ann), "a name nobody shares needs no tag");
+        assert_eq!(found(&book, &tag("aNN", &ann)), std::slice::from_ref(&ann), "and takes one");
+        book.claim(&eve, "ann", None).unwrap().unwrap();
+        assert_eq!(found(&book, "Ann").len(), 2);
+        assert_eq!(found(&book, &tag("ANN ", &eve)), std::slice::from_ref(&eve));
+        assert_eq!(found(&book, &format!(" Ann # {} ", player_id_of(&ann).unwrap().to_uppercase())), std::slice::from_ref(&ann));
+        for nobody in ["Ann#", "Ann#12", "Ann#abcd", "Bob", &tag("Bob", &ann), &tag("Ann", &odd)] {
+            assert!(found(&book, nobody).is_empty(), "{nobody}");
+        }
+        // Names with a # in them, one of them made to look like Ann's tag.
+        let fake = tag("Ann", &ann);
+        for name in ["C#dev", "#1 Fan", "Odd#0000", &fake] {
+            book.claim(&odd, name, None).unwrap().unwrap();
+            assert_eq!(found(&book, &tag(name, &odd)), std::slice::from_ref(&odd), "{name}");
+            let bare = if name == fake { &ann } else { &odd };
+            assert_eq!(found(&book, name), std::slice::from_ref(bare), "{name}");
+        }
+    }
+
+    /// As `poz2-server` v0.98 and `poz2-web` left it, without any newer field.
+    #[test]
+    fn a_book_of_before_shared_names_loads_and_keeps_everything() {
+        let dir = temp_dir("old-book");
+        fs::create_dir_all(&dir).unwrap();
+        let [ann, bob, eve] = [(); 3].map(|()| PlayerIdentity::generate().unwrap().pubkey_hex());
+        let file = serde_json::json!({ "schema": IDENTITIES_SCHEMA, "note": 7, "players": {
+            &ann: { "pubkey_hex": ann, "display_name": "Ann", "steam_id": "1", "coh2_boards": [1, 2] },
+            &bob: { "pubkey_hex": bob, "display_name": "Bob" },
+        }});
+        let path = dir.join(IDENTITIES_FILE);
+        fs::write(&path, file.to_string()).unwrap();
+        let mut book = IdentityStore::load_in(&dir).unwrap();
+        assert!(book.owner_of("ann").unwrap().steam_linked() && book.owner_of("bob").is_some());
+        assert_eq!(fs::read_to_string(&path).unwrap(), file.to_string(), "reading changes nothing");
+        book.claim(&eve, "Ann", None).unwrap().unwrap();
+        let after: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!((&after["note"], &after["players"][&ann]["coh2_boards"]), (&7.into(), &serde_json::json!([1, 2])));
+        assert_eq!(after["players"].as_object().unwrap().len(), 3, "every key is still there");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -583,7 +683,7 @@ mod tests {
         let record = book.players.get_mut(&ann).unwrap();
         record.display_name = "Commander".into();
         book.index();
-        assert!(book.owner_of("Commander").is_none() && book.get(&ann).unwrap().claimed_name().is_empty());
+        assert!(book.holders_of("Commander").next().is_none() && book.get(&ann).unwrap().claimed_name().is_empty());
         assert_eq!(book.check_name("Commander", Some(&eve)), Ok(()));
         let record = book.players.get_mut(&ann).unwrap();
         (record.steam_id, record.steam_name) = (Some("1".into()), Some("anna_94".into()));
@@ -662,6 +762,8 @@ mod tests {
         assert_eq!(book.owner_of("ann").unwrap().pubkey_hex, new);
         assert_eq!(book.owner_of("ann").unwrap().coh2_imported_elo, Some(1280.0));
         assert!(book.claim(&old, "Ann", None).unwrap().unwrap_err().contains("replaced"));
+        assert!(book.check_name("Ann", Some(&old)).is_err(), "a withdrawn key is no key");
+        assert_eq!((book.successor_of(&old), book.successor_of(&new)), (None, None), "no Steam account names the owner");
         let back = IdentityStore::load_in(&dir).unwrap();
         assert_eq!(back.players, book.players);
         assert_eq!(back.len(), 3);

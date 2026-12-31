@@ -18,12 +18,14 @@ use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use poz2_net::split_tag;
 use poz2_sim::{SimCommand, TacticalPingKind};
 
 use crate::SimResource;
 use crate::audio::GameSfx;
 use crate::hud_scale::MinimapPlace;
 use crate::input::{PingKeyPresses, PlacementMode, PlayerControlState};
+use crate::player_names::ChatSender;
 
 const VISIBLE_MESSAGES: usize = 8;
 const MESSAGE_LIFE_SECS: f32 = 24.0;
@@ -82,6 +84,16 @@ fn is_system_sender(sender: &str) -> bool {
     sender.eq_ignore_ascii_case("System")
 }
 
+/// Whether `entry` of the mute list can be about `name`: the same name, and no other tag.
+fn is_entry_of(entry: &str, name: &str) -> bool {
+    let name = mute_key(name);
+    match (split_tag(entry), split_tag(&name)) {
+        (Some(_), Some(_)) | (None, None) => entry == name,
+        (Some((bare, _)), None) => bare == name,
+        (None, Some((bare, _))) => entry == bare || entry == name,
+    }
+}
+
 impl ChatModeration {
     /// The settings of somebody who never changed any.
     pub fn untouched() -> &'static Self {
@@ -90,8 +102,11 @@ impl ChatModeration {
         &UNTOUCHED
     }
 
+    /// `name` with the tag where it is known: `Ann#1234` is somebody else than `Ann#5678`. An
+    /// entry without a tag, from `/mute Ann` or an older list, is about every Ann; an Ann whose
+    /// tag nobody knows may be any of those muted.
     pub fn is_muted(&self, name: &str) -> bool {
-        !is_local_sender(name.trim()) && self.muted_players.contains(&mute_key(name))
+        !is_local_sender(name.trim()) && self.muted_players.iter().any(|entry| is_entry_of(entry, name))
     }
 
     /// Hide `name`'s lines from now on. `false` when they already were, or for a name that is
@@ -101,9 +116,11 @@ impl ChatModeration {
         !key.is_empty() && !is_local_sender(&key) && self.muted_players.insert(key)
     }
 
-    /// `false` when `name` was not muted.
+    /// Hear `name` again, whichever entry hid them. `false` when `name` was not muted.
     pub fn unmute(&mut self, name: &str) -> bool {
-        self.muted_players.remove(&mute_key(name))
+        let before = self.muted_players.len();
+        self.muted_players.retain(|entry| !is_entry_of(entry, name));
+        self.muted_players.len() < before
     }
 
     /// The settings in `path`. A missing or damaged file gives the defaults.
@@ -342,9 +359,13 @@ impl ChatState {
         team_only: bool,
         moderation: &ChatModeration,
     ) {
-        if !moderation.is_muted(&sender) {
-            let text = filter_chat_text(&text, moderation.profanity_filter);
-            self.push_incoming(sender, text, team_only);
+        self.push_incoming_from(ChatSender { full: sender.clone(), name: sender }, &text, team_only, moderation);
+    }
+
+    /// [`Self::push_incoming_moderated`] for a sender the match knows more of than the name.
+    pub(crate) fn push_incoming_from(&mut self, sender: ChatSender, text: &str, team_only: bool, moderation: &ChatModeration) {
+        if !moderation.is_muted(&sender.full) {
+            self.push_incoming(sender.name, filter_chat_text(text, moderation.profanity_filter), team_only);
         }
     }
 
@@ -654,7 +675,7 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                     BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.0)),
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(13.0),
+                        font_size: FontSize::Px(14.0),
                         ..default()
                     },
                     TextColor(Color::srgba(0.95, 0.95, 0.92, 0.0)),
@@ -1326,6 +1347,26 @@ mod moderation_tests {
         say(&mut chat, "You", &moderation);
         say(&mut chat, "SYSTEM", &moderation);
         assert_eq!(chat.messages.len(), 5);
+    }
+
+    /// A tag says which of two players of one name is meant. Entries of before the tags are about
+    /// the name.
+    #[test]
+    fn muting_one_player_leaves_their_namesake_audible() {
+        let mut moderation = ChatModeration::default();
+        assert!(moderation.mute("Ivan#0011"));
+        assert!(moderation.is_muted("ivan#0011") && !moderation.is_muted("Ivan#0022") && !moderation.is_muted("Anna#0011"));
+        let mut chat = ChatState::default();
+        for tag in ["0011", "0022"] {
+            let sender = ChatSender { name: "Ivan".into(), full: format!("Ivan#{tag}") };
+            chat.push_incoming_from(sender, tag, true, &moderation);
+        }
+        assert_eq!(chat.messages.iter().map(|m| (m.sender.as_str(), m.text.as_str())).collect::<Vec<_>>(), [("Ivan", "0022")]);
+        assert!(!moderation.unmute("Ivan#0022") && moderation.unmute("Ivan#0011"));
+
+        moderation.mute("Ivan");
+        assert!(moderation.is_muted("Ivan#0011") && moderation.is_muted("Ivan#0022"));
+        assert!(moderation.unmute("Ivan#0022") && !moderation.is_muted("Ivan"));
     }
 
     #[test]

@@ -459,6 +459,24 @@ fn it_opens_by_itself_in_a_replay_and_never_for_a_player() {
     assert_eq!(*roster.single(app.world()).unwrap(), Visibility::Inherited, "the unit cards are back");
 }
 
+/// Classic has an order on `O`, Salvage, which a viewer cannot give. Another action a player puts
+/// there does keep the key.
+#[test]
+fn an_order_on_the_casters_key_does_not_take_it_from_a_viewer() {
+    use crate::keybinds::{HotkeyPreset, KeyAction, KeyChord, KeybindConfig};
+    let mut app = caster_app(1920.0, 1080.0, four_v_four());
+    let mut keys = KeybindConfig::default();
+    keys.set_preset(HotkeyPreset::Classic);
+    assert_eq!(keys.label(KeyAction::Salvage), "O");
+    app.insert_resource(keys);
+    press(&mut app, &[CASTER_KEY]);
+    assert!(!caster_shown(&mut app));
+    let o = KeyChord { key: "KeyO".into(), ctrl: false, shift: false, alt: false };
+    app.world_mut().resource_mut::<KeybindConfig>().rebind(KeyAction::PauseGame, o);
+    press(&mut app, &[CASTER_KEY]);
+    assert!(!caster_shown(&mut app), "the key pauses now");
+}
+
 /// Whoever plays has no chip in the corner, and opens and closes the loadouts with `L` all the
 /// same. Whoever watches a replay has both.
 #[test]

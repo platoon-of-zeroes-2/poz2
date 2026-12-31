@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use poz2_sim::commanders::directional_air_strikes::AircraftKind;
 use poz2_sim::{Faction, ReconReveal, SimWorld, SquadId};
 
+use crate::battlefield_jump::BattleTime;
 use crate::battle_fx::{self, ExplosionFxAssets};
 use crate::aircraft_flight::{self, ANSWER_SECS, Flight, Flown, Skyline, Trim, dir, smooth};
 use crate::soldier_pose::damp;
@@ -289,7 +290,7 @@ impl ReconPlaneVisual {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_recon_calls(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
@@ -309,7 +310,7 @@ pub(crate) fn sync_recon_calls(
     flown.retain(alive);
     flares.retain(|k, _| alive(k));
     let lead = interp.map_or(0.0, |i| i.ordnance_lead);
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.1) };
 
     for (ent, mut v, mut tf) in &mut planes {
         let (t, over) = match calls.iter().find(|c| c.key == v.key) {

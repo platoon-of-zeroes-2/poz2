@@ -1,7 +1,7 @@
 //! The right side of the Match Lobby, which never moves: the map with its start pins under its
 //! name and *Change Map*, the card of the match rules with the way to the whole sheet
-//! ([`super::rules_card`]), and Start at the foot. What there is to tell (a room code, the
-//! status line, the chat) scrolls between them. Under the teams lies the utility bar.
+//! ([`super::rules_card`]), and Start at the foot with the room code over it. What there is to
+//! tell (the status line, the chat) scrolls between them. Under the teams lies the utility bar.
 
 use super::hints::Hint;
 use super::*;
@@ -13,30 +13,39 @@ use crate::main_menu::MenuButton;
 const PANE_EXTRA_W: f32 = 2.0 * (MAP_FRAME_PAD + LOBBY_PANEL_PAD + LOBBY_PANEL_BORDER);
 /// Height the pane needs besides the map: its title, the card of standard rules, the footer,
 /// and what a few lines between them take.
-const PANE_EXTRA_H: f32 = 464.0;
+const PANE_EXTRA_H: f32 = 496.0;
 const MAP_MIN_PX: f32 = 170.0;
 const MAP_MAX_PX: f32 = 400.0;
-/// The map gives way to the changed rules down to this, and to a few of them further.
-const MAP_GOOD_PX: f32 = 300.0;
+/// The row over the map, as high with *Change Map* as without.
+const TITLE_ROW_H: f32 = 34.0;
+const CHANGE_MAP_W: f32 = 134.0;
 const UTILITY_H: f32 = 44.0;
 /// The one thing to press here.
 pub(super) const START_H: f32 = 62.0;
 const START_FONT: f32 = 32.0;
 
-/// Edge of the map preview in a sidebar `sidebar_w` wide in a window `logical_h` high: as big as
-/// the pane has room for, beside the chat of a server's lobby and `rules_h` of changed rules.
-pub(super) fn map_size(sidebar_w: f32, logical_h: f32, chat: bool, rules_h: f32) -> f32 {
-    let taken = PANE_EXTRA_H + rules_h + if chat { session_view::CHAT_BLOCK_H } else { 0.0 };
-    (sidebar_w - PANE_EXTRA_W).min(logical_h * 0.94 - taken).clamp(MAP_MIN_PX, MAP_MAX_PX)
+/// Edge of the map preview in a sidebar `sidebar_w` wide in a window `logical_h` high. Nothing but
+/// the window decides it: neither the changed rules nor a server's chat, which scrolls, makes the
+/// map jump.
+pub(super) fn map_size(sidebar_w: f32, logical_h: f32) -> f32 {
+    (sidebar_w - PANE_EXTRA_W).min(logical_h * 0.94 - PANE_EXTRA_H).clamp(MAP_MIN_PX, MAP_MAX_PX)
 }
 
-/// How many changed rules the card can list in such a pane ([`map_size`]).
-pub(super) fn rule_lines(sidebar_w: f32, logical_h: f32, chat: bool) -> usize {
-    let taken = PANE_EXTRA_H + if chat { session_view::CHAT_BLOCK_H } else { 0.0 };
-    let spare = logical_h * 0.94 - taken - MAP_GOOD_PX.min(sidebar_w - PANE_EXTRA_W);
-    // One line is for what holds for the rest.
-    ((spare / rules_card::LINE_H) as usize).saturating_sub(1).clamp(rules_card::FEWEST_LINES, rules_card::MOST_LINES)
+/// How many changed rules the card can list in such a pane under its map ([`map_size`]).
+pub(super) fn rule_lines(sidebar_w: f32, logical_h: f32) -> usize {
+    let spare = logical_h * 0.94 - PANE_EXTRA_H - map_size(sidebar_w, logical_h);
+    // The messages between the card and the footer give a little.
+    ((spare / rules_card::LINE_H) as usize + 1).clamp(rules_card::FEWEST_LINES, rules_card::MOST_LINES)
 }
+
+/// The place over Start for what only one kind of match has: a room's code, the way back into a
+/// match against the AI, the captains' draft. It is kept while there is none of them, so
+/// VS AI, PRIVATE and PUBLIC all have the same pane round it.
+#[derive(Component)]
+pub(crate) struct ModeSlot;
+
+/// Three lines of a room's code, or one with the draft under it.
+const MODE_SLOT_H: f32 = 68.0;
 
 /// The warning over Start; it shows while [`start_blocker`] has one.
 #[derive(Component)]
@@ -45,7 +54,7 @@ pub struct LobbyStartWarning;
 pub(super) fn spawn_match_pane(body: &mut ChildSpawnerCommands<'_>) {
     let frame = SteelBox::plated(Chrome::Plate(Plate::RivetedFrame));
     body.spawn((LobbySidebar, center_column_node(), frame, BackgroundColor(PANEL_BG), BorderColor::all(STEEL_EDGE))).with_children(|col| {
-        col.spawn(Node { flex_shrink: 0.0, ..row_node(6.0) }).with_children(|line| {
+        col.spawn(Node { flex_shrink: 0.0, min_height: Val::Px(TITLE_ROW_H), ..row_node(6.0) }).with_children(|line| {
             line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), overflow: Overflow::clip(), ..default() })
                 .with_children(|title| {
                     // Steel has a strip of paper for it.
@@ -57,14 +66,19 @@ pub(super) fn spawn_match_pane(body: &mut ChildSpawnerCommands<'_>) {
                         .with_children(|name| plain_text(name, "", 26.0, PAPER, LobbyTextRole::MapTitle));
                 });
             let change = (LobbyButton::OpenMap, ThemedButton::Tool);
-            spawn_button_at(line, change, "CHANGE MAP", None, Val::Px(134.0), 34.0, 16.0, ROW_BG, BRASS, JustifyContent::FlexEnd);
+            // Its place is kept where only the host changes the map.
+            line.spawn(Node { width: Val::Px(CHANGE_MAP_W), flex_shrink: 0.0, ..default() }).with_children(|place| {
+                let full = Val::Percent(100.0);
+                spawn_button_at(place, change, "CHANGE MAP", None, full, TITLE_ROW_H, 16.0, ROW_BG, BRASS, JustifyContent::FlexEnd);
+            });
         });
         spawn_minimap_with(col, false, MAP_MAX_PX, true);
         rules_card::spawn_rules_card(col);
         // BUG-269: only this part scrolls, so no message ever pushes Start out of the window.
         col.spawn((ListScroll::Sidebar, ScrollPosition::default(), sidebar_scroll_node())).with_children(|col| {
-            online::spawn_lobby_room_code(col);
             plain_text(col, "", 14.0, PAPER, LobbyTextRole::Status);
+            online::spawn_room_status(col);
+            session_view::spawn_session_odds(col);
             session_view::spawn_session_chat(col);
             spawn_panel_scroll_tail(col);
         });
@@ -89,9 +103,21 @@ fn spawn_footer(col: &mut ChildSpawnerCommands<'_>) {
         BorderColor::all(WARNING_EDGE),
     ))
     .with_children(|plate| plain_text(plate, "", 13.0, PAPER, LobbyTextRole::Blocker));
-    for (button, label) in [(LobbyButton::Resume, "Resume Match"), (LobbyButton::StartDraft, "Draft Teams & Map")] {
-        spawn_button(col, button, label, None, Val::Percent(100.0), 36.0, 17.0, ROW_BG, BRASS);
-    }
+    let slot = Node {
+        width: Val::Percent(100.0),
+        min_height: Val::Px(MODE_SLOT_H),
+        flex_shrink: 0.0,
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::FlexEnd,
+        row_gap: Val::Px(4.0),
+        ..default()
+    };
+    col.spawn((ModeSlot, slot)).with_children(|slot| {
+        online::spawn_lobby_room_code(slot);
+        for (button, label) in [(LobbyButton::Resume, "Resume Match"), (LobbyButton::StartDraft, "Draft Teams & Map")] {
+            spawn_button(slot, button, label, None, Val::Percent(100.0), 36.0, 17.0, ROW_BG, BRASS);
+        }
+    });
     col.spawn((
         Button,
         LobbyButton::Start,
@@ -136,9 +162,9 @@ pub(super) fn spawn_utility_bar(left: &mut ChildSpawnerCommands<'_>) {
         Node { flex_shrink: 0.0, height: Val::Px(UTILITY_H), align_items: AlignItems::Stretch, ..row_node(8.0) },
     ))
     .with_children(|bar| {
-        // In a server's room the way out of it stands in the place of the main menu's.
-        utility(bar, MenuButton::Home, "MAIN MENU", (), 120.0);
-        utility(bar, LobbyButton::LeaveRoom, "LEAVE", (), 90.0);
+        // In a server's room the way out of it stands in the place of the main menu's, as wide.
+        utility(bar, MenuButton::Home, "MAIN MENU", (), WAY_OUT_W);
+        utility(bar, LobbyButton::LeaveRoom, "LEAVE", (), WAY_OUT_W);
         utility(bar, OptionsOpenButton, "OPTIONS", (), 104.0);
         utility(bar, KeybindOpenButton, "HOTKEYS", (), 104.0);
         utility(bar, LobbyButton::OpenMods, "MODS", LobbyTextRole::ModsButton, 116.0);
@@ -151,6 +177,7 @@ pub(super) fn spawn_utility_bar(left: &mut ChildSpawnerCommands<'_>) {
     });
 }
 
+const WAY_OUT_W: f32 = 120.0;
 /// The button beside the room's size.
 const SMALLER_W: f32 = 40.0;
 

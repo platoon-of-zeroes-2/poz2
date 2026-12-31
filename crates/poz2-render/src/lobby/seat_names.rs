@@ -14,6 +14,7 @@ use super::widgets::{set_color, set_text, text};
 use super::*;
 use crate::ui_button::Interaction;
 use crate::player_cards::{PlayerCardRegistry, PlayerCardView, PlayerNameLink};
+use crate::player_names::is_own_name;
 
 /// Around the name of a seat.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,9 @@ pub(crate) enum SeatRank {
     /// Between the rank and what the seat is doing, while both are there.
     Dot(u8),
 }
+
+/// Height of the line under a name.
+const SEAT_LINE_H: f32 = 16.0;
 
 /// A player's name, and under it their rank and what the seat is doing. Each line is as wide as
 /// the card allows: a line sized by its own text comes out too low where the text has to wrap,
@@ -47,10 +51,13 @@ pub(super) fn spawn_seat_name(info: &mut ChildSpawnerCommands<'_>, slot: u8) {
             Interaction::default(),
         ));
     });
-    info.spawn(line()).with_children(|line| {
+    // As high without a word in it: a room says something of every seat, a match of one's own
+    // of none, and the name stands where it stood.
+    info.spawn(Node { min_height: Val::Px(SEAT_LINE_H), ..line() }).with_children(|line| {
         text(line, "", 13.0, GOLD, None, SeatRank::Rank(slot));
         text(line, "\u{b7}", 13.0, MUTED, None, SeatRank::Dot(slot));
         plain_text(line, "", 11.0, MUTED, LobbyTextRole::SeatLine(slot));
+        plain_text(line, "", 11.0, MUTED, LobbyTextRole::SeatOwner(slot));
     });
 }
 
@@ -72,9 +79,11 @@ fn rank_line(card: &PlayerCardView) -> String {
 
 /// What is known about the person called `name`, asking the site when that is nothing yet.
 fn card_of(name: &str, me: bool, state: &LobbyState, online: &mut OnlineState, cards: &PlayerCardRegistry) -> Option<PlayerCardView> {
-    if let Some(card) = cards.card_named(name).filter(|card| card.is_known()) {
+    let card = cards.card_named(name);
+    if let Some(card) = card.filter(|card| card.is_known()) {
         return Some(card.clone());
     }
+    let name = &card.map_or_else(|| name.to_string(), PlayerCardView::full_name);
     if me {
         // By the key of this installation, which is proof enough.
         let own = online.my_card.as_ref().map(PlayerCardView::from_card);
@@ -82,7 +91,8 @@ fn card_of(name: &str, me: bool, state: &LobbyState, online: &mut OnlineState, c
         card.verified |= online.verified();
         return Some(card);
     }
-    if is_default_name(name) {
+    // What the site has under the name of the player here is their own record.
+    if is_default_name(name) || is_own_name(name, state) {
         return None;
     }
     if online.site.career_of(name, state).is_none() {

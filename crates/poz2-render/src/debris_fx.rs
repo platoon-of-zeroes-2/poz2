@@ -17,6 +17,7 @@ use std::f32::consts::TAU;
 
 use poz2_sim::SquadId;
 
+use crate::battlefield_jump::BattleTime;
 use crate::battle_fx::{BuildingFireFxAssets, BuildingFireSheet, BuildingFireSprite, spawn_building_fire_sprite};
 use crate::fog::FogShroudState;
 use crate::graphics_presets::GraphicsQuality;
@@ -488,7 +489,7 @@ fn due(clock: &mut f32, dt: f32, period: f32) -> bool {
 /// `emit_damaged_vehicle_smoke` draws.
 pub(crate) fn emit_engine_wear(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     interp: Res<SimPoseInterpolation>,
@@ -497,7 +498,7 @@ pub(crate) fn emit_engine_wear(
     cameras: Query<&RtsCamera>,
     mut clocks: Local<EngineClocks>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.06);
+    let dt = time.frame_secs(0.06);
     if dt <= 0.0 {
         return;
     }

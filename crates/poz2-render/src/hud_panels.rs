@@ -2,12 +2,14 @@
 //!
 //! * [`HudPanel`]: a lit top and left edge and a shaded bottom and right edge inside the
 //!   panel's border, so a flat plate reads as pressed steel like retail's framed sprites.
-//! * [`HudTitle`]: panel titles in the install's bold title face: PT Serif Bold from the
-//!   retail UI movie (M71), else the loose Trebuchet MS Bold.
+//! * [`HudTitle`]: panel titles and big figures, in the display face of [`crate::ui_theme`].
+//! * [`BoldUiFont`]: the install's own title face, for a screen without that one.
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_vfs::Vfs;
+
+use crate::ui_theme::Face;
 
 /// The bold cut of the retail UI font (`Data.sga`).
 pub(crate) const RETAIL_BOLD_FONT_VFS: &str = "data/font/trebucbd.ttf";
@@ -25,13 +27,14 @@ pub enum BevelEdge {
     Right,
 }
 
-/// A title drawn in the bold font when the install has it.
+/// A title, whatever its size.
 #[derive(Component)]
+#[require(Face = Face::Display)]
 pub struct HudTitle;
 
 /// The bold UI font. Missing without an install: titles then keep the regular one.
 #[derive(Resource)]
-pub struct BoldUiFont(Handle<Font>);
+pub struct BoldUiFont(pub(crate) Handle<Font>);
 
 impl BoldUiFont {
     pub fn handle(&self) -> Handle<Font> {
@@ -68,7 +71,7 @@ impl Plugin for HudStylePlugin {
             let handle = fonts.add(Font::from_bytes(bytes));
             app.insert_resource(BoldUiFont(handle));
         }
-        app.add_systems(Update, (bevel_hud_panels, embolden_hud_titles));
+        app.add_systems(Update, bevel_hud_panels);
     }
 }
 
@@ -119,14 +122,6 @@ pub fn bevel_hud_panels(
     }
 }
 
-/// Switch new titles to the bold font.
-pub fn embolden_hud_titles(bold: Option<Res<BoldUiFont>>, mut title_q: Query<&mut TextFont, Added<HudTitle>>) {
-    let Some(bold) = bold else { return };
-    for mut font in &mut title_q {
-        font.font = bold.0.clone().into();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,7 +138,6 @@ mod tests {
     fn bug297_panels_get_one_steel_bevel() {
         let mut app = app(None);
         let panel = app.world_mut().spawn((Node::default(), HudPanel)).id();
-        let title = app.world_mut().spawn((Text::new("T"), HudTitle)).id();
         for _ in 0..3 {
             app.update();
         }
@@ -157,22 +151,24 @@ mod tests {
             let lit = world.get::<BackgroundColor>(kid).unwrap().0.luminance() > 0.5;
             assert_eq!(lit, matches!(edge, BevelEdge::Top | BevelEdge::Left), "{edge:?}");
         }
-        // No bold font: the title keeps the regular one and still draws.
-        assert_eq!(app.world().get::<TextFont>(title).unwrap().font, FontSource::default());
+    }
+
+    /// A title is set in the condensed display face, under every theme and at any size.
+    #[test]
+    fn a_title_wears_the_display_face_at_any_size() {
+        let mut app = app(None);
+        app.add_plugins(crate::ui_theme::UiFacesPlugin);
+        let font = TextFont { font_size: bevy::text::FontSize::Px(12.0), ..default() };
+        let title = app.world_mut().spawn((Text::new("T"), HudTitle, font)).id();
+        app.update();
+        let display = app.world().resource::<crate::ui_theme::UiFonts>().display.clone();
+        assert_eq!(app.world().get::<TextFont>(title).unwrap().font, FontSource::from(display));
     }
 
     /// The live install ships the bold cut with every glyph the HUD uses.
     #[test]
-    fn bug297_live_titles_use_trebuchet_bold() {
+    fn bug297_the_live_install_has_a_bold_cut() {
         let Some(vfs) = crate::british_model_tests::live_vfs() else { return };
-        let plugin = HudStylePlugin::from_vfs(&vfs);
-        assert!(plugin.bold.is_some(), "{RETAIL_BOLD_FONT_VFS}");
-        let mut app = app(plugin.bold);
-        let title = app.world_mut().spawn((Text::new("T"), HudTitle)).id();
-        app.update();
-        let font = app.world().get::<TextFont>(title).unwrap().font.clone();
-        assert_ne!(font, FontSource::default());
-        let FontSource::Handle(font) = font else { panic!("{font:?}") };
-        assert!(app.world().resource::<Assets<Font>>().get(&font).is_some());
+        assert!(HudStylePlugin::from_vfs(&vfs).bold.is_some(), "{RETAIL_BOLD_FONT_VFS}");
     }
 }

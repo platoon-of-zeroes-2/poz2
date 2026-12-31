@@ -63,6 +63,7 @@ const TRACK_FILL: Color = Color::srgb(0.30, 0.33, 0.36);
 const TEXT: Color = Color::srgb(0.90, 0.92, 0.90);
 const DIM: Color = Color::srgb(0.62, 0.66, 0.68);
 const GOLD: Color = Color::srgb(0.98, 0.82, 0.32);
+const CAUTION: Color = Color::srgb(1.0, 0.72, 0.22);
 const BUTTON_BG: Color = Color::srgba(0.10, 0.115, 0.13, 0.92);
 const BUTTON_HOVER: Color = Color::srgba(0.22, 0.24, 0.27, 0.96);
 const BUTTON_ON: Color = Color::srgb(0.42, 0.31, 0.06);
@@ -1076,6 +1077,8 @@ struct StudioMessage;
 enum StudioBox {
     Panel,
     Message,
+    /// The match was recorded with other numbers than this game plays with.
+    Caution,
     Timeline,
     /// The part of the timeline that has been played.
     Played,
@@ -1101,6 +1104,7 @@ enum StudioText {
     Status,
     Tip,
     Message,
+    Caution,
     Verdict,
     Button(StudioButton),
 }
@@ -1152,6 +1156,9 @@ fn spawn_studio(mut commands: Commands) {
                     });
                     spawn_line(row, StudioText::Status, 11.0, DIM, None);
                 });
+            panel
+                .spawn((StudioBox::Caution, Node { height: Val::Px(16.0), display: Display::None, ..default() }))
+                .with_children(|row| spawn_line(row, StudioText::Caution, 12.0, CAUTION, None));
             panel
                 .spawn((StudioBox::Timeline, Node { height: Val::Px(16.0), ..default() }))
                 .with_children(|row| {
@@ -1342,6 +1349,7 @@ fn paint_studio(
         fill.set_if_neq(BackgroundColor(color));
     }
     let at = replay.as_ref().map_or(0.0, |r| along(r.current_tick, total));
+    let caution = replay.as_ref().and_then(|r| r.caution);
     let verdict = studio.audit.badge().filter(|_| replay.is_some());
     if verdict.is_some() && nodes.badge.iter().any(|i| *i != Interaction::None) {
         tip = studio.audit.detail().map(|why| (why, TEXT));
@@ -1354,6 +1362,7 @@ fn paint_studio(
                     node.top = Val::Px(top);
                 }
             }
+            StudioBox::Caution => show(&mut node, caution.is_some()),
             StudioBox::Message => show(&mut node, shown && studio.message.is_some()),
             StudioBox::Timeline => show(&mut node, replay.is_some()),
             StudioBox::Tip => show(&mut node, tip.is_some()),
@@ -1382,6 +1391,7 @@ fn paint_studio(
             StudioText::Status => (String::new(), DIM),
             StudioText::Tip => tip.clone().unwrap_or((String::new(), TEXT)),
             StudioText::Message => (studio.message.as_ref().map(|m| m.0.clone()).unwrap_or_default(), TEXT),
+            StudioText::Caution => (caution.unwrap_or_default().to_string(), CAUTION),
             StudioText::Verdict => (verdict.as_ref().map(|v| v.0.clone()).unwrap_or_default(), TEXT),
             StudioText::Button(StudioButton::Clip) if recorded.is_some() => {
                 (format!("STOP {}s", recorded.unwrap_or_default() as u32), TEXT)

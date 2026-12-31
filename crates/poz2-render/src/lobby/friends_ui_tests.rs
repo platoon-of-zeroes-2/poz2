@@ -311,3 +311,69 @@ fn accepting_clears_the_way_to_the_war_room() {
     assert_eq!(app.world().resource::<crate::player_cards::PlayerCardRegistry>().inspected_player, None);
     assert!(app.world().resource::<OnlineState>().automatch_open);
 }
+
+fn friend(n: usize, name: &str) -> FriendEntry {
+    FriendEntry { pubkey_hex: format!("{n:064x}"), name: name.into(), verified: true, status: FriendStatus::InMenu }
+}
+
+/// A name may be typed with its tag, the player's own name too: a namesake is somebody else.
+#[test]
+fn a_friend_can_be_added_by_name_and_tag() {
+    let mm = matchmaker();
+    let (mut anna, mut other) = (Player::new(&mm, "Anna"), Player::new(&mm, "Anna"));
+    let full = |player: &Player| format_tag("Anna", &player.lobby.pubkey_hex().unwrap());
+    let own = full(&anna);
+    add_friend(&mut anna.online, &mut anna.lobby, &own);
+    let note = |player: &Player| player.friends().note.clone().map(|(line, good, _)| (line, good)).unwrap();
+    assert!(note(&anna).0.starts_with("That is you") && !note(&anna).1);
+    add_friend(&mut anna.online, &mut anna.lobby, " anna ");
+    assert!(note(&anna).0.contains("add their tag: anna#1234"), "{:?}", note(&anna));
+    assert!(anna.friends().requested.is_none(), "neither is sent");
+
+    let theirs = full(&other);
+    add_friend(&mut anna.online, &mut anna.lobby, &theirs);
+    assert_eq!(note(&anna), (format!("Friend request on its way to {theirs}."), true));
+    other.until("request", |online| !online.social.friends.questions.is_empty());
+    other.press(FriendsButton::ToastAccept);
+    anna.until("friend", |online| online.social.friends.online_count() == 1);
+    add_friend(&mut anna.online, &mut anna.lobby, &theirs);
+    assert!(note(&anna).0.contains("already"), "{:?}", note(&anna));
+}
+
+#[test]
+fn friends_are_told_apart_by_their_keys() {
+    let mut online = OnlineState::default();
+    online.social.friends.friends = vec![friend(1, "Anna")];
+    let friends = &online.social.friends;
+    let [one, other] = [1, 2].map(|n| format_tag("Anna", &format!("{n:064x}")));
+    assert!(friends.is_friend("anna") && friends.is_friend(&one) && !friends.is_friend(&other));
+    // Their ID says more than any name.
+    let id = |n: usize| player_id_from_pubkey(&format!("{n:064x}"));
+    assert!(friends.is_friend_id(id(1).as_deref(), "Renamed") && !friends.is_friend_id(id(2).as_deref(), "Anna"));
+    assert!(friends.is_friend_id(None, "Anna"));
+    // A list with both calls each by the tag, and a request to one is none to the other.
+    online.social.friends.friends = vec![friend(1, &one), friend(2, &other)];
+    assert!(online.social.friends.is_friend(&one) && online.social.friends.is_friend(&other));
+    online.social.friends.requested = Some(one.clone());
+    assert!(online.social.friends.has_asked(&one) && !online.social.friends.has_asked(&other));
+}
+
+/// A member of the party has a name and no key.
+#[test]
+fn a_namesake_in_the_party_is_not_the_friend() {
+    let mut online = OnlineState::default();
+    stage_party(&mut online, 2);
+    let mut party = online.social.party.clone().unwrap();
+    let mut friends = FriendsState { friends: vec![friend(1, "Anna")], ..FriendsState::default() };
+    let mut seated = |friends: &FriendsState, name: &str| {
+        party.members[1].name = name.into();
+        friends.friends.iter().map(|friend| friends.is_in(&party, friend)).collect::<Vec<_>>()
+    };
+    let [one, other] = [1, 2].map(|n| format_tag("Anna", &format!("{n:064x}")));
+    assert_eq!(seated(&friends, "Anna"), [true]);
+    assert_eq!(seated(&friends, &one), [true]);
+    assert_eq!(seated(&friends, &other), [false]);
+    friends.friends = vec![friend(1, &one), friend(2, &other)];
+    assert_eq!(seated(&friends, &other), [false, true]);
+    assert_eq!(seated(&friends, "Anna"), [false, false], "either of them");
+}

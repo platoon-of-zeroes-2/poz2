@@ -57,7 +57,8 @@ fn spawn_mute_badge(mut commands: Commands) {
         .with_children(|badge| {
             badge.spawn((
                 Text::new(LABEL),
-                TextFont { font_size: FontSize::Px(11.0), ..default() },
+                TextFont { font_size: FontSize::Px(13.0), ..default() },
+                crate::ui_theme::Face::Strong,
                 TextColor(MODS_HEADER_GOLD.with_alpha(0.90)),
                 Pickable::IGNORE,
             ));

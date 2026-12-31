@@ -291,3 +291,17 @@ fn a_server_session_refuses_a_player_with_other_stats() {
     assert!(why.contains("stats"), "{why}");
     assert_eq!(bob.player_id(), None);
 }
+
+/// Two players may have one name, and nothing to tell them apart on a local network.
+#[test]
+fn the_second_of_two_namesakes_is_heard_getting_ready() {
+    let anna = |id, ready| seat(id, "Anna", ready);
+    let (none, one, both) = (
+        roster(&[anna(0, false), anna(1, false)]),
+        roster(&[anna(0, true), anna(1, false)]),
+        roster(&[anna(0, true), anna(1, true)]),
+    );
+    assert_eq!(one.chime_since(&none), Some(LobbyChime::Ready));
+    assert_eq!(both.chime_since(&one), Some(LobbyChime::Ready));
+    assert_eq!(one.chime_since(&both), Some(LobbyChime::NotReady));
+}

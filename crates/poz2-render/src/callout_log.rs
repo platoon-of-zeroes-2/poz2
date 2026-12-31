@@ -27,11 +27,12 @@ use crate::camera::RtsCamera;
 use crate::gui::EventFeedContainer;
 use crate::hud_scale::FollowsMinimap;
 use crate::input::{PlayerControlState, claim_ui_pointer};
-use crate::lobby::{GameOptions, LobbyState, set_display};
+use crate::lobby::{GOLD, GameOptions, LobbyState, MUTED, PAPER, ROW_BG, STEEL_EDGE, button_hover_style, set_display};
 use crate::observer_hud::{ObserverHud, ViewerMode, bare_key, in_match, key_is_free};
 use crate::ordnance_flight::falls_from_offmap;
 use crate::postgame::{clip_chars, mmss_from_tick};
 use crate::ui_button::{Button, Interaction};
+use crate::ui_theme::{DarkGround, Face, HudWindow, OwnPaint, PaintedBox, Skin, ThemedButton};
 use crate::{SimResource, handle_player_rts_input, pov_team};
 
 const LOG_KEY: KeyCode = KeyCode::KeyJ;
@@ -45,7 +46,7 @@ const HEADER_H: f32 = 20.0;
 const LEFT_PX: f32 = 4.0;
 const BOTTOM_PX: f32 = 232.0;
 const WIDTH_PX: f32 = 248.0;
-const HEIGHT_PX: f32 = 116.0;
+const HEIGHT_PX: f32 = 120.0;
 /// Characters of an entry that fit its row.
 const TEXT_CHARS: usize = 33;
 
@@ -199,6 +200,20 @@ impl CalloutLog {
             self.entries.pop_front();
         }
         self.scroll = self.scroll.min(self.furthest());
+    }
+
+    /// One entry of every kind, for the tour of the screens.
+    pub(crate) fn stage_demo(&mut self, now: u64) {
+        let entries = [
+            (CalloutKind::UnitReady, "Conscript Infantry Squad ready"),
+            (CalloutKind::SectorCaptured, "Captured: Fuel Point"),
+            (CalloutKind::Artillery, "Artillery on Combat Engineers"),
+            (CalloutKind::SquadLost, "Squad lost: Combat Engineers"),
+            (CalloutKind::EnemyVehicleDestroyed, "Enemy destroyed: Panzer IV Ausf. J"),
+        ];
+        for (kind, text) in entries {
+            self.push(now, kind, text.to_string(), (0.0, 0.0));
+        }
     }
 
     fn furthest(&self) -> usize {
@@ -424,21 +439,20 @@ enum LogText {
     Line(usize),
 }
 
-const PANEL_BG: Color = Color::srgba(0.05, 0.06, 0.08, 0.84);
-const HEADER_BG: Color = Color::srgba(0.11, 0.13, 0.15, 0.94);
-const EDGE: Color = Color::srgba(0.42, 0.45, 0.42, 0.90);
-const HOVER_BG: Color = Color::srgba(0.24, 0.28, 0.32, 0.95);
-const GOLD: Color = Color::srgb(0.93, 0.80, 0.48);
-const TIME: Color = Color::srgb(0.66, 0.68, 0.64);
+const HEADER_BG: Color = Color::srgba(1.0, 1.0, 1.0, 0.05);
+const HOVER_BG: Color = Color::srgba(1.0, 1.0, 1.0, 0.12);
 
 fn spawn_label(parent: &mut ChildSpawnerCommands, text: &str, size: f32, color: Color, width: Option<f32>, role: impl Bundle) {
+    // Only the times stand in a column, and those end under each other.
+    let justify = if width.is_some() { Justify::Right } else { Justify::Left };
     let width = width.map_or(Val::Auto, Val::Px);
     parent.spawn((
         Text::new(text),
         TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
-        TextLayout::no_wrap(),
+        TextLayout::new(justify, LineBreak::NoWrap),
         Node { width, flex_shrink: 0.0, ..default() },
+        Face::Strong,
         FocusPolicy::Pass,
         Pickable::IGNORE,
         role,
@@ -450,17 +464,17 @@ fn spawn_small_button(parent: &mut ChildSpawnerCommands, button: LogButton, labe
         .spawn((
             Button,
             button,
-            crate::ui_chrome::NoChrome,
+            ThemedButton::Tool,
             Node {
                 width: Val::Px(width),
-                height: Val::Px(16.0),
+                height: Val::Px(18.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(HEADER_BG),
+            BackgroundColor(ROW_BG),
         ))
-        .with_children(|b| spawn_label(b, label, 10.5, GOLD, None, ()));
+        .with_children(|b| spawn_label(b, label, 13.0, PAPER, None, ()));
 }
 
 /// The caption of [`LogButton::Open`].
@@ -471,7 +485,7 @@ fn spawn_callout_log(mut commands: Commands) {
     commands
         .spawn((
             LogPanel,
-            crate::ui_chrome::NoChrome,
+            (HudWindow, DarkGround, Skin::Room),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(LEFT_PX),
@@ -480,13 +494,14 @@ fn spawn_callout_log(mut commands: Commands) {
                 height: Val::Px(HEIGHT_PX),
                 flex_direction: FlexDirection::Column,
                 border: UiRect::all(Val::Px(1.0)),
-                padding: UiRect::all(Val::Px(1.0)),
+                // The steel frame lies over the foot.
+                padding: UiRect { bottom: Val::Px(5.0), ..UiRect::all(Val::Px(1.0)) },
                 overflow: Overflow::clip(),
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(EDGE),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             FollowsMinimap::StandsOn,
             Interaction::default(),
             FocusPolicy::Block,
@@ -503,13 +518,14 @@ fn spawn_callout_log(mut commands: Commands) {
                         ..default()
                     },
                     BackgroundColor(HEADER_BG),
+                    crate::ui_chrome::NoChrome,
                 ))
                 .with_children(|header| {
-                    spawn_label(header, "CALLOUT LOG", 10.5, GOLD, None, ());
+                    spawn_label(header, "BATTLE LOG", 14.0, GOLD, None, ());
                     header.spawn(Node { flex_grow: 1.0, ..default() });
-                    spawn_small_button(header, LogButton::Older, "OLDER", 40.0);
-                    spawn_small_button(header, LogButton::Newer, "NEWER", 42.0);
-                    spawn_small_button(header, LogButton::Close, "X", 18.0);
+                    spawn_small_button(header, LogButton::Older, "OLDER", 46.0);
+                    spawn_small_button(header, LogButton::Newer, "NEWER", 48.0);
+                    spawn_small_button(header, LogButton::Close, "X", 20.0);
                 });
             panel
                 .spawn(Node { flex_grow: 1.0, flex_direction: FlexDirection::ColumnReverse, ..default() })
@@ -518,6 +534,8 @@ fn spawn_callout_log(mut commands: Commands) {
                         list.spawn((
                             Button,
                             LogButton::Entry(row),
+                            // The stripe down its left is the colour of the news.
+                            OwnPaint,
                             crate::ui_chrome::NoChrome,
                             Node {
                                 height: Val::Px(ROW_H),
@@ -534,8 +552,8 @@ fn spawn_callout_log(mut commands: Commands) {
                             BorderColor::all(Color::NONE),
                         ))
                         .with_children(|entry| {
-                            spawn_label(entry, "", 10.0, TIME, Some(30.0), LogText::Time(row));
-                            spawn_label(entry, "", 10.5, TIME, None, LogText::Line(row));
+                            spawn_label(entry, "", 13.0, MUTED, Some(32.0), LogText::Time(row));
+                            spawn_label(entry, "", 13.0, MUTED, None, LogText::Line(row));
                         });
                     }
                 });
@@ -544,24 +562,26 @@ fn spawn_callout_log(mut commands: Commands) {
         .spawn((
             Button,
             LogButton::Open,
-            crate::ui_chrome::NoChrome,
+            HudWindow,
+            DarkGround,
+            ThemedButton::Pill,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(LEFT_PX + WIDTH_PX + 4.0),
                 bottom: Val::Px(BOTTOM_PX),
-                width: Val::Px(52.0),
-                height: Val::Px(20.0),
+                width: Val::Px(56.0),
+                height: Val::Px(22.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(Val::Px(1.0)),
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(HEADER_BG),
-            BorderColor::all(EDGE),
+            BackgroundColor(ROW_BG),
+            BorderColor::all(STEEL_EDGE),
             FollowsMinimap::StandsOn,
         ))
-        .with_children(|b| spawn_label(b, "LOG", 10.5, GOLD, None, OpenLabel));
+        .with_children(|b| spawn_label(b, "LOG", 13.0, PAPER, None, OpenLabel));
 }
 
 fn collect_callouts(
@@ -656,7 +676,7 @@ fn paint_callout_log(
     mut label: Query<&mut Text, (With<OpenLabel>, Without<LogText>)>,
     mut panel: Query<&mut Node, (With<LogPanel>, Without<LogButton>, Without<EventFeedContainer>)>,
     mut feed: Query<&mut Node, (With<EventFeedContainer>, Without<LogButton>, Without<LogPanel>)>,
-    mut buttons: Query<(&LogButton, &Interaction, &mut Node, &mut BackgroundColor, Option<&mut BorderColor>)>,
+    mut buttons: Query<(&LogButton, &Interaction, &mut Node, &mut BackgroundColor, Option<&mut BorderColor>, Option<&PaintedBox>)>,
     mut texts: Query<(&LogText, &mut Text, &mut TextColor)>,
 ) {
     let shown = in_match(lobby.as_deref());
@@ -667,7 +687,7 @@ fn paint_callout_log(
     for mut node in &mut feed {
         set_display(&mut node, !log.open);
     }
-    for (button, interaction, mut node, mut fill, edge) in &mut buttons {
+    for (button, interaction, mut node, mut fill, edge, painted) in &mut buttons {
         let entry = if let LogButton::Entry(row) = *button { log.row(row) } else { None };
         let visible = match button {
             LogButton::Open => shown && !log.open,
@@ -675,8 +695,11 @@ fn paint_callout_log(
             _ => true,
         };
         set_display(&mut node, visible);
-        let plain = if matches!(button, LogButton::Entry(_)) { Color::NONE } else { HEADER_BG };
-        fill.set_if_neq(BackgroundColor(if *interaction == Interaction::None { plain } else { HOVER_BG }));
+        if let Some(painted) = painted {
+            painted.give(&mut fill, button_hover_style(ROW_BG, STEEL_EDGE, *interaction).0);
+        } else {
+            fill.set_if_neq(BackgroundColor(if *interaction == Interaction::None { Color::NONE } else { HOVER_BG }));
+        }
         if let (Some(entry), Some(mut edge)) = (entry, edge) {
             edge.set_if_neq(BorderColor::all(entry.kind.color()));
         }
@@ -693,7 +716,7 @@ fn paint_callout_log(
         let (LogText::Time(row) | LogText::Line(row)) = *role;
         let Some(entry) = log.row(row) else { continue };
         let (want, tint) = match role {
-            LogText::Time(_) => (mmss_from_tick(entry.tick), TIME),
+            LogText::Time(_) => (mmss_from_tick(entry.tick), MUTED),
             LogText::Line(_) => (clip_chars(&entry.text, TEXT_CHARS), entry.kind.color()),
         };
         crate::observer_hud::set_text(&mut text, &mut color, want, tint);

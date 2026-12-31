@@ -32,14 +32,14 @@ pub const SECTION_COVER_RECEIVED_ACCURACY: f32 = 0.938;
 pub const SECTION_ASSAULT_PACKAGE: &str = "tommy_assault_package_upgrade_mp";
 
 /// Retail squads with the out-of-cover fire penalty.
-const SECTION_OPEN_PENALTY: [&str; 4] = [
+pub const SECTION_OPEN_PENALTY: [&str; 4] = [
     "tommy_squad_mp",
     "tommy_squad_flame_mp",
     "tommy_squad_recon_mp",
     "tommy_squad_tank_hunter_mp",
 ];
 /// Retail squads with the in-cover received accuracy.
-const SECTION_COVER_ARMOUR: [&str; 2] = ["tommy_squad_mp", "tommy_squad_tank_hunter_mp"];
+pub const SECTION_COVER_ARMOUR: [&str; 2] = ["tommy_squad_mp", "tommy_squad_tank_hunter_mp"];
 
 impl SimWorld {
     fn m84_section_stem<'a>(&self, sq: &'a Squad) -> Option<&'a str> {

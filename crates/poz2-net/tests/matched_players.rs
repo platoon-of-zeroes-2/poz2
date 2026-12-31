@@ -306,7 +306,7 @@ fn a_party_goes_back_whole_and_a_broken_one_keeps_its_priority() {
 }
 
 #[test]
-fn a_name_belongs_to_whoever_proved_their_key() {
+fn a_name_is_for_players_who_proved_a_key() {
     let dir = temp_dir("names");
     let geoip = GeoIp::parse("198.51.100.0/24,SE\n");
     let cfg = MatchmakerConfig { data_dir: Some(dir.clone()), geoip: Some(geoip.into()), ..config() };
@@ -319,7 +319,7 @@ fn a_name_belongs_to_whoever_proved_their_key() {
     let card = ann.card("ANN").unwrap();
     assert!(card.verified && !card.steam_linked && card.country_code.is_none());
 
-    // Neither an old client nor another key gets it, in no spelling.
+    // A client without a key does not get it, in no spelling.
     let mut thief = Player::new(&mm, "aNN");
     thief.queue(TeamSize::OneVOne, "soviet");
     assert!(thief.error().contains("claimed by a verified player"));
@@ -337,7 +337,7 @@ fn a_name_belongs_to_whoever_proved_their_key() {
     assert!(thief.error().contains("claimed"));
     let other = PlayerIdentity::generate().unwrap();
     let (ok, verified, why) = thief.sign_in(&other);
-    assert!(!ok && verified && why.contains("claimed"), "{why}");
+    assert!(ok && verified, "a key of one's own does: {why}");
     // A challenge is good once, and only under the name that was signed.
     let nonce = thief.wait("challenge", |m| match m {
         DirectoryMsg::AuthChallenge { nonce_hex } => Some(nonce_hex.clone()),

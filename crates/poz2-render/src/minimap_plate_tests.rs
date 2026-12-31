@@ -54,6 +54,42 @@ fn a_square_sheet_holds_a_long_map_letterboxed() {
     assert!((oka.x0 - 512.0 / 3.0).abs() < 0.01 && oka.y0 == 128.0, "{oka:?}");
 }
 
+/// The sheets that are measured: Lienne Forest's shows more than the playable rect, Ligneuville's
+/// less, and Rails and Metal's keeps the rule. Another map of the same name keeps it too.
+#[test]
+fn measured_sheets_have_their_own_span() {
+    let lienne = PlateRect::of(&mp("8p_lienne_forest"), 768, 768, 480.0, 480.0);
+    assert_eq!((lienne.x0, lienne.y0, lienne.w, lienne.h), (24.0, 24.0, 720.0, 720.0));
+    let ligneuville = PlateRect::of(&mp("2p_road_to_ligneuville"), 768, 768, 448.0, 384.0);
+    assert_eq!((ligneuville.x0, ligneuville.y0, ligneuville.w, ligneuville.h), (-64.0, 0.0, 896.0, 768.0));
+    // Its plain render is the rect.
+    let render = PlateRect::of(&mp("2p_road_to_ligneuville"), 768, 658, 448.0, 384.0);
+    assert_eq!(render, PlateRect::whole(768, 658));
+    let rails = PlateRect::of(&mp("4p_rails_and_metal"), 768, 768, 576.0, 384.0);
+    assert_eq!((rails.x0, rails.y0, rails.w, rails.h), (0.0, 128.0, 768.0, 512.0));
+    let community = PlateRect::of("data/scenarios/mp/community/8p_lienne_forest/8p_lienne_forest", 768, 768, 480.0, 480.0);
+    assert_eq!(community, PlateRect::whole(768, 768));
+}
+
+/// The sheets Relic exported upside down are turned over, and no other map's.
+#[test]
+fn an_upside_down_sheet_is_turned_over() {
+    let img = RgbaImage { width: 2, height: 4, rgba: (0..32).collect() };
+    let rows = |base: &str| retail_plate(base, Some(&img), 256.0, 512.0).expect("a plate").rgba;
+    assert_eq!(rows(&mp("langres")), img.rgba);
+    let turned = rows(&mp("2p_crossing_in_the_woods"));
+    assert_eq!((&turned[..8], &turned[24..]), (&img.rgba[24..], &img.rgba[..8]));
+    let community = rows("data/scenarios/mp/community/2p_crossing_in_the_woods/2p_crossing_in_the_woods");
+    assert_eq!(community, img.rgba, "a mod's own picture");
+}
+
+/// Where the ground goes on past the sheet, the sheet is mirrored, not smeared.
+#[test]
+fn past_the_edge_the_picture_is_mirrored() {
+    use super::mirrored;
+    assert_eq!([mirrored(-3.0, 10), mirrored(4.0, 10), mirrored(12.0, 10)], [3.0, 4.0, 8.0]);
+}
+
 /// A sheet with one white block on a known spot of the ground, laid on every map: the block
 /// comes out where [`MapLayout::world_to_px`] puts that spot, and a click there reads it back.
 #[test]

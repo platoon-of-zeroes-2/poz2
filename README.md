@@ -198,6 +198,10 @@ them.*
 `%APPDATA%\poz2` on Windows and `$XDG_DATA_HOME/poz2` (default
 `~/.local/share/poz2`) on Linux; `POZ2_DATA_DIR` overrides it.
 
+**Encyclopedia alone.** `poz2-client --encyclopedia` opens the unit and commander encyclopedia in
+about two seconds, without a map or a match. **MODS** in its header switches mods on and shows what
+they change.
+
 **Menu or quick match.** `--menu`, `"open_menu": true` in `server.json`, or a
 double-click (no arguments, no terminal) opens the main menu; `poz2-client` run
 from a terminal without flags still starts the quick skirmish.

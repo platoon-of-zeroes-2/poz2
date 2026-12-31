@@ -75,8 +75,13 @@ pub use geoip::GeoIp;
 pub use identity::{IdentityRecord, IdentityStore, PlayerIdentity};
 pub use ladder::{
     DODGE_ELO_PENALTY, LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore,
-    MAX_RANK_LEVEL, MatchHistory, MatchPlayer, MatchRecord, PlayerCard, RatedPlayer, TeamRecord, faction_is_allied,
+    MAX_RANK_LEVEL, MatchHistory, MatchPlayer, MatchRecord, PlayerCard, Rated, RatedPlayer, TeamRecord, faction_is_allied,
     faction_label, normalize_faction, position_label, rank_from_elo, rank_title, team_win_probability,
+};
+/// `Name#1234`: the tag that tells players of one name apart.
+pub use poz2_version::{
+    discriminator_from_player_id, discriminator_from_pubkey, format_tag, player_id_from_pubkey, split_tag, tag_is_of,
+    tell_apart,
 };
 pub use matchmaker::{DirectoryClient, MatchmakerConfig, MatchmakerServer, query_matches};
 pub use metrics::ServerMetrics;

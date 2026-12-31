@@ -301,6 +301,9 @@ pub enum ServerEvent {
     /// room: then the server is more likely out of reach than everybody a dodger.
     AutomatchDodged {
         dodgers: Vec<String>,
+        /// The key each of the dodgers' seats was held for, in their order. Two players of one match
+        /// may share a name.
+        dodger_keys: Vec<Option<String>>,
         stayers: Vec<String>,
         reached: bool,
     },
@@ -1134,8 +1137,8 @@ impl SessionCore {
                 self.seats[index].conn = None;
                 let name = self.seats[index].view.name.clone();
                 if self.in_room() && self.room.countdown_from_ms.is_some() {
-                    self.events.push(ServerEvent::PlayerLeft { player_id: pid, name: name.clone() });
-                    self.call_off(vec![name], None);
+                    self.events.push(ServerEvent::PlayerLeft { player_id: pid, name });
+                    self.call_off(&[index], None);
                     return;
                 }
                 let had_pause_vote = self.pause_votes.remove(&pid);
@@ -1608,19 +1611,22 @@ impl SessionCore {
             return;
         }
         let index = if self.cfg.automatch.is_some() {
-            // Milestone 78: an automatch seat belongs to the queued player of that name.
-            let Some(index) = self.seats.iter().position(|seat| {
-                seat.view.status == SeatStatus::Open && seat.view.name.eq_ignore_ascii_case(&name)
-            }) else {
-                self.reject(conn, "this automatch is reserved for the matched players");
+            // Milestone 78: an automatch seat belongs to the queued player of that name, and to the
+            // one with the right key where several have it.
+            let named = |seat: &&Seat| seat.view.status == SeatStatus::Open && seat.view.name.eq_ignore_ascii_case(&name);
+            let theirs = |held: &String| pubkey_hex.as_ref().is_some_and(|key| key.trim().eq_ignore_ascii_case(held));
+            let fits = |seat: &Seat| named(&seat) && seat.pubkey_hex.as_ref().is_none_or(theirs);
+            let Some(index) = self.seats.iter().position(fits) else {
+                self.reject(
+                    conn,
+                    if self.seats.iter().any(|seat| named(&seat)) {
+                        "this seat is held for a verified player, and your client did not send their key"
+                    } else {
+                        "this automatch is reserved for the matched players"
+                    },
+                );
                 return;
             };
-            if let Some(key) = &self.seats[index].pubkey_hex
-                && !pubkey_hex.is_some_and(|theirs| theirs.trim().eq_ignore_ascii_case(key))
-            {
-                self.reject(conn, "this seat is held for a verified player, and your client did not send their key");
-                return;
-            }
             let queued_on = &self.seats[index].reserved_build;
             if !queued_on.is_empty()
                 && let Some(why) = rejoin_conflict(queued_on, &client_version)
@@ -1721,20 +1727,19 @@ impl SessionCore {
         };
         let (countdown_ms, join_timeout_ms) = (plan.countdown_ms, plan.join_timeout_ms);
         let since_ms = *self.room.since_ms.get_or_insert(self.now_ms);
-        let missing: Vec<String> =
-            self.seats.iter().filter(|seat| !seat.is_filled()).map(|seat| seat.view.name.clone()).collect();
+        let missing: Vec<usize> = (0..self.seats.len()).filter(|index| !self.seats[*index].is_filled()).collect();
         let left = self.countdown_left();
         if missing.is_empty() {
             let all_ready = self.seats.iter().all(|seat| seat.is_ai() || seat.view.ready);
             if countdown_ms == 0 || left == Some(0) || all_ready {
                 match self.build_conflict() {
-                    Some(why) => self.call_off(Vec::new(), Some(why)),
+                    Some(why) => self.call_off(&[], Some(why)),
                     None => self.start_match(),
                 }
                 return;
             }
         } else if join_timeout_ms > 0 && self.now_ms.saturating_sub(since_ms) >= join_timeout_ms {
-            self.call_off(missing, None);
+            self.call_off(&missing, None);
             return;
         }
         let secs = left.map(|ms| ms.div_ceil(1000));
@@ -1744,14 +1749,18 @@ impl SessionCore {
         }
     }
 
-    /// End the automatch before it began, because of `dodgers` or for the reason `why`.
-    fn call_off(&mut self, dodgers: Vec<String>, why: Option<String>) {
+    /// End the automatch before it began, because of the players in the seats `absent` or for the
+    /// reason `why`.
+    fn call_off(&mut self, absent: &[usize], why: Option<String>) {
         self.room.called_off = true;
+        let dodgers: Vec<String> = absent.iter().map(|index| self.seats[*index].view.name.clone()).collect();
+        let dodger_keys = absent.iter().map(|index| self.seats[*index].pubkey_hex.clone()).collect();
         let stayers: Vec<String> = self
             .seats
             .iter()
-            .filter(|seat| !seat.is_ai() && !dodgers.contains(&seat.view.name))
-            .map(|seat| seat.view.name.clone())
+            .enumerate()
+            .filter(|(index, seat)| !seat.is_ai() && !absent.contains(index))
+            .map(|(_, seat)| seat.view.name.clone())
             .collect();
         let message = match why {
             Some(why) => format!("The match was called off: {why}"),
@@ -1769,7 +1778,7 @@ impl SessionCore {
                 self.free_seat(index);
             }
         }
-        self.events.push(ServerEvent::AutomatchDodged { dodgers, stayers, reached: self.room.reached });
+        self.events.push(ServerEvent::AutomatchDodged { dodgers, dodger_keys, stayers, reached: self.room.reached });
     }
 
     /// Milestone 78: whether this session was made by the automatcher.

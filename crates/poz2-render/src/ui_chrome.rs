@@ -526,7 +526,6 @@ pub struct ChromeBank {
     /// Each plate in its sizes, smallest first.
     plates: HashMap<Plate, Vec<UploadedPlate>>,
     vignette: Handle<Image>,
-    tick: Handle<Image>,
     arrow: Handle<Image>,
 }
 
@@ -560,11 +559,10 @@ impl ChromeBank {
             let sheets = sheets.iter().map(|s| add(s.icon.clone(), s.inset, forged::DPI as f32)).collect();
             plates.insert(*plate, sheets);
         }
-        let (tick, arrow) = (forged::tick(), forged::arrow());
+        let arrow = forged::arrow();
         Self {
             plates,
             vignette: images.add(vignette_texture()),
-            tick: images.add(ui_texture(tick.width, tick.height, tick.rgba, true)),
             arrow: images.add(ui_texture(arrow.width, arrow.height, arrow.rgba, true)),
         }
     }
@@ -632,27 +630,19 @@ pub struct PortraitCrop;
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct Vignette;
 
-/// Fills its node with a tick mark. The faces of the game have no such glyph.
-#[derive(Component, Debug, Clone, Copy, Default)]
-pub struct Tick;
-
-/// Fills its node with an arrow.
+/// Fills its node with an arrow. The faces of the game have no such glyph.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Arrow {
     pub left: bool,
 }
 
-/// Draw each new [`Tick`] and [`Arrow`].
-pub fn paint_ticks(
+/// Draw each new [`Arrow`].
+pub fn paint_arrows(
     mut commands: Commands,
     bank: Option<Res<ChromeBank>>,
-    ticks: Query<Entity, Added<Tick>>,
     arrows: Query<(Entity, &Arrow), Added<Arrow>>,
 ) {
     let Some(bank) = bank else { return };
-    for entity in &ticks {
-        commands.entity(entity).insert(ImageNode { image: bank.tick.clone(), ..default() });
-    }
     for (entity, arrow) in &arrows {
         commands.entity(entity).insert(ImageNode { image: bank.arrow.clone(), flip_x: arrow.left, ..default() });
     }
@@ -973,7 +963,7 @@ impl Plugin for UiChromePlugin {
         }
         app.add_systems(
             PostUpdate,
-            ((adopt_flat_boxes, paint_vignettes, paint_ticks, crop_portraits).before(UiSystems::Prepare), paint_chrome.after(UiSystems::Layout)),
+            ((adopt_flat_boxes, paint_vignettes, paint_arrows, crop_portraits).before(UiSystems::Prepare), paint_chrome.after(UiSystems::Layout)),
         );
     }
 }

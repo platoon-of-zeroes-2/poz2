@@ -1,4 +1,4 @@
-//! Milestone 65: the in-game "Report Bug" button. Milestone 76 (BUG-432): GitHub Issues.
+//! Milestone 65: the in-game "Report Bug" button.
 //!
 //! The pause menu and the Main Menu & Lobby each have a Report Bug button that opens a
 //! bug-report page in the default browser, with what the game knows filled in:
@@ -7,9 +7,11 @@
 //!    server's own site (the friends' private portal, `poz2-web`): its form with the Game
 //!    build (and, from a match, Map and Army) filled in:
 //!    `https://bugs.example/?build=0.65.0-abc1234&map=Langres&army=Soviet`
-//! 2. **Otherwise GitHub Issues** of the public repository ([`poz2_version::github_repo`]):
-//!    a pre-filled *New issue* page whose title and body carry the version, commit, OS,
-//!    map, faction and a short bug template:
+//! 2. **Otherwise the project's own site**, whose form needs no account, with the same fields:
+//!    `https://poz2.org/bugs?build=0.65.0-abc1234&map=Langres&army=Soviet`
+//! 3. **GitHub Issues of a fork**, when `update.json` names a repository that is not this
+//!    build's own: a pre-filled *New issue* page whose title and body carry the version,
+//!    commit, OS, map, faction and a short bug template:
 //!    `https://github.com/<repo>/issues/new?labels=bug&title=…&body=…`
 //!
 //! Only those fields go out: never a player name, a path, a host name, an address or a
@@ -154,19 +156,28 @@ pub fn github_issue_url(repo: &str, facts: &IssueFacts<'_>) -> String {
 /// Where Report Bug goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReportTarget {
-    /// A configured portal (`bug_report_url`, or the friends' private update server).
+    /// A page with the site's report form: a configured one (`bug_report_url`, or the friends'
+    /// private update server), else the project's own.
     Site(String),
-    /// GitHub Issues of this repository.
+    /// GitHub Issues of a fork.
     GitHub(String),
 }
 
-/// The target for an `update.json` (if any): a configured portal wins, else GitHub.
+/// The report form of the project's own site.
+fn public_report_page() -> String {
+    let origin = poz2_version::baked_web_origin().unwrap_or(poz2_version::DEFAULT_WEB_ORIGIN);
+    format!("{}/bugs", origin.trim_end_matches('/'))
+}
+
+/// The target for an `update.json` (if any): a configured portal wins, then the repository of a
+/// fork, else the public site.
 pub fn report_target(cfg: Option<&crate::updater::UpdateConfig>) -> ReportTarget {
-    match cfg.and_then(crate::updater::UpdateConfig::bug_report_site) {
-        Some(site) => ReportTarget::Site(site),
-        None => ReportTarget::GitHub(
-            cfg.map_or_else(|| poz2_version::github_repo().to_string(), |c| c.repo().to_string()),
-        ),
+    if let Some(site) = cfg.and_then(crate::updater::UpdateConfig::bug_report_site) {
+        return ReportTarget::Site(site);
+    }
+    match cfg.map(crate::updater::UpdateConfig::repo).filter(|repo| *repo != poz2_version::github_repo()) {
+        Some(fork) => ReportTarget::GitHub(fork.to_string()),
+        None => ReportTarget::Site(public_report_page()),
     }
 }
 
@@ -390,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn m76_configured_portal_wins_then_legacy_server_then_github() {
+    fn m76_configured_portal_wins_then_legacy_server_then_a_fork_then_the_public_site() {
         use crate::updater::UpdateConfig;
         let explicit = UpdateConfig::parse(
             r#"{"url":"https://friends.example","token":"tok-123456789012","bug_report_url":"https://bugs.example/"}"#,
@@ -405,7 +416,25 @@ mod tests {
         assert!(!url.contains("tok-"), "the token never goes into a link");
         let fork = UpdateConfig::parse(r#"{"github_repo":"me/fork"}"#).unwrap();
         assert_eq!(report_target(Some(&fork)), ReportTarget::GitHub("me/fork".into()));
-        assert_eq!(report_target(None), ReportTarget::GitHub(poz2_version::github_repo().into()));
+        let own = UpdateConfig::parse(&format!(r#"{{"github_repo":"{}"}}"#, poz2_version::github_repo())).unwrap();
+        for public in [None, Some(&own)] {
+            assert_eq!(report_target(public), ReportTarget::Site(public_report_page()));
+        }
+    }
+
+    /// Nobody needs an account to report a bug from a public release.
+    #[test]
+    fn a_public_release_opens_the_form_of_the_projects_site() {
+        let build = format!("{}-{}", poz2_version::POZ2_VERSION, poz2_version::POZ2_GIT_SHA);
+        let origin = poz2_version::baked_web_origin().unwrap_or(poz2_version::DEFAULT_WEB_ORIGIN);
+        let page = format!("{origin}/bugs");
+        let from_match = report_url_for(&report_target(None), Some("Road to Kharkov"), Some(Faction::Okw));
+        assert_eq!(from_match, format!("{page}?build={build}&map=Road+to+Kharkov&army=OKW"));
+        assert_eq!(report_url_for(&report_target(None), None, None), format!("{page}?build={build}"));
+        assert!(!from_match.contains("github"), "{from_match}");
+        if poz2_version::baked_web_origin() == Some(poz2_version::DEFAULT_WEB_ORIGIN) {
+            assert!(from_match.starts_with("https://poz2.org/bugs?build="), "{from_match}");
+        }
     }
 
     #[test]
@@ -446,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn m76_github_issue_url_leaks_no_private_data() {
+    fn m76_no_report_link_leaks_private_data() {
         // A mod map loaded from a private folder: only its name goes out.
         let facts = IssueFacts {
             version: poz2_version::POZ2_VERSION,
@@ -474,13 +503,15 @@ mod tests {
         if let Some(dir) = poz2_vfs::poz2_data_dir() {
             secrets.push(dir.display().to_string());
         }
-        let live = report_url_for(&ReportTarget::GitHub("o/r".into()), Some("Langres"), Some(Faction::Okw));
-        let live_decoded = percent_decode(&live);
-        for secret in &secrets {
-            assert!(!decoded.contains(secret.as_str()) && !live_decoded.contains(secret.as_str()), "leaked {secret}");
-        }
-        for word in ["token", "password", concat!("192", ".168."), "@"] {
-            assert!(!live_decoded.to_ascii_lowercase().contains(word), "{word} in {live_decoded}");
+        for target in [ReportTarget::GitHub("o/r".into()), ReportTarget::Site(public_report_page())] {
+            let live = report_url_for(&target, Some("Langres"), Some(Faction::Okw));
+            let live_decoded = percent_decode(&live);
+            for secret in &secrets {
+                assert!(!decoded.contains(secret.as_str()) && !live_decoded.contains(secret.as_str()), "leaked {secret}");
+            }
+            for word in ["token", "password", concat!("192", ".168."), "@"] {
+                assert!(!live_decoded.to_ascii_lowercase().contains(word), "{word} in {live_decoded}");
+            }
         }
     }
 

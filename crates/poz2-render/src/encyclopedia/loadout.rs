@@ -14,11 +14,12 @@ use poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad;
 use poz2_sim::doctrine::sbps_stem;
 use poz2_sim::protocol::RetailUnitIdentity;
 use poz2_sim::squad_kits::{RetailAbilitySpec, RetailSquadKit, RetailSquadUpgradeSpec, UpgradeArchetype};
+use poz2_sim::squads::conditional_passives::{ConditionalPassive, PassiveWhen, Standing, passives_of, sum_of};
 use poz2_sim::squads::squad_merge::{CONSCRIPT_ARMOR, CONSCRIPT_TARGET_SIZE};
 use poz2_sim::stats::{self, ArmyStatsDb, ReinforceTerms, UnitBlueprintStats, VetRankModifiers, WeaponStats};
 use poz2_sim::vehicles::quad_halftrack as quad;
 use poz2_sim::vehicles::universal_carrier as carrier;
-use poz2_sim::{ConstructionRuntime, Faction, SquadRole, SquadUpgrade, construction_runtime, retail_slot_loadout};
+use poz2_sim::{ConstructionRuntime, CoverLevel, Faction, SquadRole, SquadUpgrade, construction_runtime, retail_slot_loadout};
 
 use super::catalog::{Catalog, UnitEntry};
 use super::number;
@@ -92,6 +93,8 @@ pub(super) struct UpgradeOption {
     pub(super) sometimes: Vec<String>,
     /// What it does to the sight of a unit that has come to a halt.
     halted: VetRankModifiers,
+    /// What it does in cover, and out of it.
+    covered: [VetRankModifiers; 2],
     /// The gun every soldier (or the vehicle) fires instead of its own.
     pub(super) main: Option<WeaponStats>,
     /// Further weapons: how many of each.
@@ -124,6 +127,7 @@ impl UpgradeOption {
             speed_add: 0.0,
             sometimes: Vec::new(),
             halted: VetRankModifiers::default(),
+            covered: Default::default(),
             main: None,
             arms: Vec::new(),
             removes: Vec::new(),
@@ -214,9 +218,12 @@ pub(super) fn health_line(share: f32) -> String {
 
 const AT_A_HALT: &str = "at a halt";
 
-/// The numbers of `effects` that always hold, what it adds to the speed, the rest in words, and
-/// of that what the sight gains at a halt.
-fn fold(effects: &UpgradeEffects, kit: Option<&RetailSquadKit>) -> (VetRankModifiers, f32, Vec<String>, VetRankModifiers) {
+/// When the two of [`UpgradeOption::covered`] hold.
+const IN_COVER: &str = "in cover";
+const OUT_OF_COVER: &str = "out of cover";
+
+/// Put the numbers of `effects` on `fit`, and into words what does not always hold.
+fn fold(fit: &mut UpgradeOption, effects: &UpgradeEffects, kit: Option<&RetailSquadKit>) {
     let (mut mods, mut speed, mut sometimes) = (VetRankModifiers::default(), 0.0, Vec::new());
     let mut halted = VetRankModifiers::default();
     for m in &effects.modifiers {
@@ -241,8 +248,14 @@ fn fold(effects: &UpgradeEffects, kit: Option<&RetailSquadKit>) -> (VetRankModif
                 speed += faster;
                 continue;
             }
-            UpgradeCondition::InCover => "in cover",
-            UpgradeCondition::OutOfCover => "out of cover",
+            UpgradeCondition::InCover => {
+                fit.covered[0].combine(&one);
+                IN_COVER
+            }
+            UpgradeCondition::OutOfCover => {
+                fit.covered[1].combine(&one);
+                OUT_OF_COVER
+            }
             UpgradeCondition::Stationary => {
                 halted.sight_mult *= one.sight_mult;
                 halted.sight_add += one.sight_add;
@@ -253,7 +266,7 @@ fn fold(effects: &UpgradeEffects, kit: Option<&RetailSquadKit>) -> (VetRankModif
         sometimes.extend(gains_of(&one).into_iter().map(|(_, words)| format!("{words} ({when})")));
     }
     sometimes.dedup();
-    (mods, speed, sometimes, halted)
+    (fit.mods, fit.speed_add, fit.sometimes, fit.halted) = (mods, speed, sometimes, halted);
 }
 
 /// The retail modifier `name` on the field it changes.
@@ -532,7 +545,7 @@ fn kit_option(
     let cost = [spec.cost_mp, spec.cost_mun, spec.cost_fuel];
     let mut fit = UpgradeOption::bare(&spec.stem, &spec.display_name, &spec.icon_name, cost, spec.time_secs);
     let vehicle = unit.role.is_vehicle();
-    (fit.mods, fit.speed_add, fit.sometimes, fit.halted) = fold(&spec.effects, kit);
+    fold(&mut fit, &spec.effects, kit);
     fit.soldiers = u32::from(spec.effects.soldiers_added);
     fit.vet = spec.vet_required;
     (fit.gates, fit.forbids) = (spec.gates.clone(), spec.forbidden.clone());
@@ -578,6 +591,41 @@ fn kit_option(
     fit
 }
 
+/// What the soldiers stand behind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Cover {
+    #[default]
+    Open,
+    Light,
+    Heavy,
+}
+
+impl Cover {
+    pub(super) const ALL: [Self; 3] = [Self::Open, Self::Light, Self::Heavy];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Light => "LIGHT",
+            Self::Heavy => "HEAVY",
+        }
+    }
+
+    /// The name the simulation has for it.
+    pub(super) fn level(self) -> CoverLevel {
+        match self {
+            Self::Open => CoverLevel::Open,
+            Self::Light => CoverLevel::Light,
+            Self::Heavy => CoverLevel::Heavy,
+        }
+    }
+}
+
+/// Soldiers who can get behind something: a hull and an emplacement stand as they are.
+pub(super) fn takes_cover(unit: &UnitBlueprintStats) -> bool {
+    !unit.role.is_vehicle() && !stays_put(unit)
+}
+
 /// What the reader has set on one unit card.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Loadout {
@@ -594,6 +642,7 @@ pub(crate) struct Loadout {
     pub(super) crew: Option<u16>,
     /// Conscripts among the soldiers.
     pub(super) merged: u8,
+    pub(super) cover: Cover,
 }
 
 /// One click on the calculator.
@@ -602,6 +651,10 @@ pub(crate) enum LoadChange {
     Vet(u8),
     Upgrade(u8),
     Pickup(u8),
+    /// One less of a weapon that was picked up.
+    DropPickup(u8),
+    ClearPickups,
+    Cover(Cover),
     MoreModels,
     FewerModels,
     CrewArmy(Option<Faction>),
@@ -632,6 +685,12 @@ impl Loadout {
 
     pub(super) fn models(&self, unit: &UnitEntry, catalog: &Catalog) -> u32 {
         self.max_models(unit, catalog).saturating_sub(u32::from(self.fallen)).max(1)
+    }
+
+    /// What the squad picked up, in words: `2 Bren, 1 PIAT`.
+    pub(super) fn picked_up(&self) -> String {
+        let held = self.pickups.iter().zip(&PICKUPS).filter(|(n, _)| **n > 0);
+        held.map(|(n, pickup)| format!("{n} {}", pickup.label)).collect::<Vec<_>>().join(", ")
     }
 
     /// `(held, all)` weapon slots.
@@ -722,11 +781,16 @@ impl Loadout {
                 let at = at as usize;
                 if self.pickup_barred(unit, at, catalog).is_none() {
                     self.pickups[at] += 1;
-                } else {
-                    self.pickups[at] = 0;
                 }
             }
             LoadChange::Pickup(_) => {}
+            LoadChange::DropPickup(at) => {
+                if let Some(n) = self.pickups.get_mut(at as usize) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+            LoadChange::ClearPickups => self.pickups = Default::default(),
+            LoadChange::Cover(cover) => self.cover = cover,
             LoadChange::MoreModels => self.fallen = self.fallen.saturating_sub(1),
             LoadChange::FewerModels => self.fallen = self.fallen.saturating_add(1),
             LoadChange::CrewArmy(army) => {
@@ -743,9 +807,13 @@ impl Loadout {
     }
 
     /// Take off whatever the last change left without a rank, a slot or a soldier.
-    fn settle(&mut self, unit: &UnitEntry, catalog: &Catalog) {
+    pub(super) fn settle(&mut self, unit: &UnitEntry, catalog: &Catalog) {
+        self.vet = self.vet.min(unit.max_vet);
         if !unit.unit.role.is_team_weapon() {
             (self.crew, self.crew_army) = (None, None);
+        }
+        if !takes_cover(&unit.unit) {
+            self.cover = Cover::Open;
         }
         // One flamethrower or sweeper: what was fitted stays, what lies on the ground can wait.
         let most = u8::from(takes_pickups(unit) && !self.fitted(unit).any(UpgradeOption::specialist));
@@ -913,6 +981,73 @@ pub(super) fn ability_state(unit: &UnitEntry, load: &Loadout, ability: &RetailAb
     AbilityState::Ready
 }
 
+/// A passive of the unit, and what it does as the unit stands.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PassiveLine {
+    /// What it is called, or what it waits for: `To the Last Man (4 men lost)`, `In cover`.
+    pub(super) name: String,
+    /// What it changes: now if it is `on`, else once it is.
+    pub(super) words: String,
+    /// Whether the figures count it.
+    pub(super) on: bool,
+    /// Whether a match plays it.
+    pub(super) fought: bool,
+    /// The ability that stands for it on the command card.
+    pub(super) ability: &'static str,
+}
+
+/// What `mods` and the rest of a passive change, in words.
+fn passive_words(mods: &VetRankModifiers, passive: &ConditionalPassive) -> String {
+    let mut words: Vec<String> = gains_of(mods).into_iter().map(|(_, words)| words).collect();
+    if passive.speed_add != 0.0 {
+        words.push(format!("{:+.0} m/s speed", passive.speed_add));
+    }
+    if passive.mends {
+        words.push("wounds heal".into());
+    }
+    words.join(", ")
+}
+
+/// The passives of a squad in `standing`, with `lost` soldiers missing.
+fn passive_lines(unit: &UnitEntry, list: &[ConditionalPassive], standing: &Standing, lost: u32) -> Vec<PassiveLine> {
+    let mut out = Vec::new();
+    let from = |vet: u8| if standing.vet < vet { format!(", from Vet {vet}") } else { String::new() };
+    let steps: Vec<&ConditionalPassive> = list.iter().filter(|p| matches!(p.when, PassiveWhen::MembersAtMost(_))).collect();
+    if let Some(step) = steps.first() {
+        let called = unit.abilities.iter().find(|a| a.stem == step.ability).map(|a| a.display_name.trim());
+        // data-driven-ok: the word where no game is installed
+        let called = called.filter(|name| !name.is_empty()).unwrap_or("To the Last Man");
+        let on = steps.iter().any(|p| p.holds(standing) == Some(true));
+        let (name, words) = if on {
+            let men = if lost == 1 { "man" } else { "men" };
+            (format!("{called} ({lost} {men} lost)"), passive_words(&sum_of(steps.iter().copied(), standing), step))
+        } else {
+            (format!("{called} (for every man lost{})", from(step.vet)), passive_words(&step.mods, step))
+        };
+        out.push(PassiveLine { name, words, on, fought: step.fought, ability: step.ability });
+    }
+    for passive in list.iter().filter(|p| !matches!(p.when, PassiveWhen::MembersAtMost(_))) {
+        let when = match passive.when {
+            PassiveWhen::Always | PassiveWhen::MembersAtMost(_) => "Always",
+            PassiveWhen::InCover => "In cover",
+            PassiveWhen::OutOfCover => "Out of cover",
+            PassiveWhen::Halted => "At a halt",
+            PassiveWhen::OutOfCombat => "Out of combat",
+            PassiveWhen::OutOfCombatInSupply => "Out of combat and in supply",
+            PassiveWhen::NearOwnVehicle => "Near a vehicle of its own", // data-driven-ok: POZ2's own words
+            PassiveWhen::InHomeSector => "In its own base",
+        };
+        out.push(PassiveLine {
+            name: format!("{when}{}", from(passive.vet)),
+            words: passive_words(&passive.mods, passive),
+            on: passive.holds(standing) == Some(true),
+            fought: passive.fought,
+            ability: passive.ability,
+        });
+    }
+    out
+}
+
 /// A unit as the reader has set it up: what the card, the bars and the comparison show.
 #[derive(Debug, Clone)]
 pub(super) struct Fielded {
@@ -940,6 +1075,8 @@ pub(super) struct Fielded {
     pub(super) arms: Vec<(u32, WeaponStats)>,
     /// What the numbers leave out or assume.
     pub(super) notes: Vec<String>,
+    /// Its passives: those that hold now, and those that wait for something.
+    pub(super) passives: Vec<PassiveLine>,
 }
 
 /// `w` in the hands of a squad with the bonuses `m`; a flat damage bonus is the main gun's.
@@ -975,6 +1112,34 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     let (mut size, mut speed, mut sight) = (body.target_size, bp.speed, bp.vision_radius);
     let mut cost = [bp.cost_mp, bp.cost_mun, bp.cost_fuel];
     let (mut fits, mut halted) = (VetRankModifiers::default(), VetRankModifiers::default());
+
+    // What the squad's passives and its cover come to as it stands.
+    let (models, max_models) = (load.models(unit, catalog), load.max_models(unit, catalog));
+    let gun = load.fitted(unit).filter_map(|o| o.main.as_ref()).last().unwrap_or(&bp.weapon);
+    let in_cover = load.cover != Cover::Open;
+    let standing = Standing { vet: load.vet, members: models as u8, in_cover, halted: true };
+    let list = passives_of(sbps_stem(&bp.retail_squad), &gun.weapon_stem, |stem| load.fitted(unit).any(|o| o.stem == stem));
+    let mut passives = passive_lines(unit, &list, &standing, max_models - models);
+    let mut now = sum_of(&list, &standing);
+    // What it only sees at a halt is told apart from what it sees on the move.
+    for passive in list.iter().filter(|p| p.when == PassiveWhen::Halted && p.holds(&standing) == Some(true)) {
+        now.sight_add -= passive.mods.sight_add;
+        halted.sight_add += passive.mods.sight_add;
+    }
+    for option in load.fitted(unit) {
+        for (mods, when, on) in [(&option.covered[0], IN_COVER, in_cover), (&option.covered[1], OUT_OF_COVER, !in_cover)] {
+            let words: Vec<String> = gains_of(mods).into_iter().map(|(_, words)| words).collect();
+            if words.is_empty() {
+                continue;
+            }
+            passives.push(PassiveLine { name: format!("{} ({when})", option.name), words: words.join(", "), on, fought: true, ability: "" });
+            if on {
+                now.combine(mods);
+            }
+        }
+    }
+    let shelter = if takes_cover(bp) { catalog.targets.shelter(load.cover) } else { (1.0, 1.0) };
+
     for option in load.fitted(unit) {
         let m = &option.mods;
         hp = hp * m.max_hp_mult + m.bonus_hp;
@@ -987,7 +1152,9 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         }
         fits.combine(m);
         halted.combine(&option.halted);
-        let shown: Vec<String> = gains_of(&option.halted).into_iter().map(|(_, words)| format!("{words} ({AT_A_HALT})")).collect();
+        let counted = [(&option.halted, AT_A_HALT), (&option.covered[0], IN_COVER), (&option.covered[1], OUT_OF_COVER)];
+        let shown: Vec<String> =
+            counted.into_iter().flat_map(|(mods, when)| gains_of(mods).into_iter().map(move |(_, words)| format!("{words} ({when})"))).collect();
         notes.extend(option.sometimes.iter().filter(|line| !shown.contains(line)).map(|line| format!("{}: {line}. Not counted here.", option.name)));
     }
     let (lost, _) = load.lost(unit);
@@ -1000,8 +1167,11 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     size *= vet.received_accuracy_mult;
     speed *= vet.speed_mult;
     sight = vet.sight_radius(sight);
+    hp = hp * now.max_hp_mult + now.bonus_hp;
+    armor = (now.armor(armor.0), now.armor(armor.1));
+    speed *= now.speed_mult;
+    sight = now.sight_radius(sight);
 
-    let (models, max_models) = (load.models(unit, catalog), load.max_models(unit, catalog));
     let mut squad_hp = hp * models as f32;
     if load.merged > 0 && models > 1 {
         let (merged, all) = (f32::from(load.merged), models as f32);
@@ -1019,6 +1189,9 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         notes.push(format!("Manned by {}: their health, armor and target size, the weapon's own fire.", crew.unit.display_name));
     }
 
+    // Of a merged Conscript too: it is the squad that stands there.
+    size *= now.received_accuracy_mult * shelter.0;
+
     // A gun taken from another army is served by its new army's own gunners from then on.
     let taken = crew.filter(|crew| crew.army != unit.army).and_then(|crew| catalog.crews.get(&(crew.army, bp.role)));
     let price_mult = vet.squad_cost_mp_mult * fits.squad_cost_mp_mult;
@@ -1027,9 +1200,9 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     let drill = {
         let mut all = vet.clone();
         all.combine(&fits);
+        all.combine(&now);
         all
     };
-    let gun = load.fitted(unit).filter_map(|o| o.main.as_ref()).last().unwrap_or(&bp.weapon);
     let main = drilled(gun, &drill, true);
     let mut arms: Vec<(u32, WeaponStats)> = Vec::new();
     for (at, count) in load.pickups.iter().enumerate().filter(|(_, n)| **n > 0) {
@@ -1065,7 +1238,7 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         squad_hp,
         armor,
         size,
-        damage_taken: vet.received_damage_mult * fits.received_damage_mult,
+        damage_taken: vet.received_damage_mult * fits.received_damage_mult * now.received_damage_mult * shelter.1,
         speed,
         immobile: stays_put(bp),
         sight,
@@ -1076,5 +1249,6 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         main,
         arms: fire,
         notes,
+        passives,
     }
 }

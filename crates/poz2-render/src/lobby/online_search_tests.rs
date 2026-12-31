@@ -146,6 +146,7 @@ pub(crate) fn war_room(w: f32, h: f32, online: OnlineState) -> App {
             crate::lobby::search_bar::make_room,
             sync_online_ui,
             crate::lobby::war_room::dress_war_room,
+            crate::lobby::war_room::size_left_rail,
             crate::lobby::veto_modal::load_veto_thumbs,
             crate::lobby::veto_modal::dress_veto_modal,
             crate::party_and_ladder::sync_sheets,
@@ -439,6 +440,100 @@ fn the_pulse_shows_every_queue_as_the_server_counts_it() {
     app.world_mut().resource_mut::<OnlineState>().queue_pulse.clear();
     settle(&mut app);
     assert_eq!(line_of(&mut app, M78Text::AmPulse { row: 0, col: 0 }), "-");
+}
+
+/// Where the parts of the left rail stand: its tabs, heads and the squad's buttons, by kind.
+fn rail_parts(app: &mut App) -> Vec<(String, Rect)> {
+    use crate::party_and_ladder::SocialText;
+    let mut found = Vec::new();
+    for e in with::<M78Button>(app) {
+        let kind = *app.world().get::<M78Button>(e).unwrap();
+        if matches!(kind, M78Button::AmMode(_) | M78Button::AmOpponents(_) | M78Button::AmSide(_)) {
+            found.push((format!("{kind:?}"), e));
+        }
+    }
+    let count = |app: &App, e: Entity| app.world().get::<SocialText>(e) == Some(&SocialText::SquadCount);
+    found.extend(with::<SocialText>(app).into_iter().filter(|e| count(app, *e)).map(|e| ("the squad".to_string(), e)));
+    let left = rail_of(app, Rail::Search);
+    let places = found.into_iter().filter_map(|(name, e)| Some((name, rect_of(app.world(), e)?)));
+    let mut places: Vec<_> = places.filter(|(_, rect)| left.contains(rect.center())).collect();
+    // The world hands them out in no order of its own.
+    places.sort_by(|a, b| a.0.cmp(&b.0));
+    places
+}
+
+/// A large window has a large rail: wide crests, tabs that can be read from afar. A small one has
+/// what fits.
+#[test]
+fn the_left_rail_grows_with_the_window() {
+    use crate::lobby::war_room::ArmyStrip;
+    let measure = |w: f32, h: f32| {
+        let mut app = war_room(w, h, full_search());
+        let part = |app: &mut App, name: &str| rail_parts(app).into_iter().find(|(part, _)| part == name).unwrap().1;
+        let card = button_of(&mut app, M78Button::AmFaction(0));
+        let strips = with::<ArmyStrip>(&mut app).len();
+        assert_eq!(strips, 2);
+        let rail = rail_of(&mut app, Rail::Search);
+        let squad = part(&mut app, "the squad");
+        assert!(rail.max.y - squad.max.y < 60.0, "{w}x{h}: the squad stands at the foot, {squad:?} in {rail:?}");
+        (rail.width(), part(&mut app, "AmMode(0)").height(), rect_of(app.world(), card).unwrap().width())
+    };
+    let (small, large) = (measure(1280.0, 720.0), measure(1920.0, 1080.0));
+    assert!(large.0 > small.0 * 1.2 && large.1 > small.1 * 1.3 && large.2 > small.2 * 1.25, "{small:?}, {large:?}");
+    let same = measure(2560.0, 1440.0);
+    assert!((same.0 - large.0).abs() < 1.0 && (same.1 - large.1).abs() < 1.0, "{same:?}");
+    // High enough, and yet too narrow for it beside the other rail.
+    assert!((measure(1280.0, 1024.0).0 - small.0).abs() < 1.0);
+}
+
+/// More armies on a side than there are: they wrap into the room over the squad. What stands over
+/// them and the squad at the foot stay where they are.
+#[test]
+fn more_armies_wrap_into_the_room_over_the_squad() {
+    use crate::lobby::war_room::{ArmyCrest, ArmyStrip};
+    use crate::ui_chrome::Side;
+    for (w, h) in SIZES {
+        let mut app = war_room(w, h, full_search());
+        // With the game's pictures or without, as large as a crest is.
+        app.add_systems(Update, (|mut crests: Query<&mut Node, With<ArmyCrest>>| {
+            crests.iter_mut().for_each(|mut node| node.display = Display::Flex);
+        }).after(crate::lobby::war_room::dress_war_room));
+        settle(&mut app);
+        let before = rail_parts(&mut app);
+        let strip = with::<ArmyStrip>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&ArmyStrip(Side::Axis))).unwrap();
+        let card = button_of(&mut app, M78Button::AmFaction(army("german")));
+        let size = app.world().get::<Node>(card).unwrap().clone();
+        let high = rect_of(app.world(), card).unwrap().height();
+        for _ in 0..4 {
+            let more = Node { height: Val::Px(high), ..size.clone() };
+            app.world_mut().spawn((more, ChildOf(strip)));
+        }
+        settle(&mut app);
+        assert_eq!(rail_parts(&mut app), before, "{w}x{h}");
+        rails_hold_what_is_in_them(&mut app, &format!("{w}x{h}, six armies on a side"));
+        let mut rows: Vec<i32> = app.world().get::<Children>(strip).unwrap().iter().map(|e| rect_of(app.world(), e).unwrap().min.y as i32).collect();
+        assert_eq!(rows.iter().filter(|y| **y == rows[0]).count(), 4, "{w}x{h}: four beside each other");
+        rows.dedup();
+        assert_eq!(rows.len(), 2, "{w}x{h}");
+        let squad = before.iter().find(|(name, _)| name == "the squad").unwrap().1;
+        assert!(rect_of(app.world(), strip).unwrap().max.y < squad.min.y, "{w}x{h}");
+    }
+}
+
+/// The levels of the AI come into a place kept for them.
+#[test]
+fn asking_for_the_ai_moves_nothing_in_the_rail() {
+    for (w, h) in SIZES {
+        let mut online = full_search();
+        (online.am_also_ai, online.am_vs_ai) = (false, false);
+        let mut app = war_room(w, h, online);
+        let before = rail_parts(&mut app);
+        assert!(before.len() >= 9, "{before:?}");
+        app.world_mut().resource_mut::<OnlineState>().am_also_ai = true;
+        settle(&mut app);
+        button_of(&mut app, M78Button::AmAiPreset(0));
+        assert_eq!(rail_parts(&mut app), before, "{w}x{h}");
+    }
 }
 
 /// Every army is told by its retail crest over its name on one line, clear of each other; without

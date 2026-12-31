@@ -155,9 +155,10 @@ impl Roster {
 
     pub fn of_session(lobby: &SessionLobby) -> Self {
         let drafted_ready = |id: u8| lobby.draft.as_ref().is_some_and(|d| d.ready.contains(&id));
-        let seats = lobby.seats.iter().map(|seat| RosterSeat {
+        let names = crate::player_names::names_apart(&lobby.seats);
+        let seats = lobby.seats.iter().zip(names).map(|(seat, name)| RosterSeat {
             id: seat.player_id,
-            name: seat.name.clone(),
+            name,
             human: seat.status == poz2_net::SeatStatus::Connected,
             ready: seat.ready || drafted_ready(seat.player_id),
         });
@@ -177,7 +178,8 @@ impl Roster {
         if self.started || self.lobby_id != before.lobby_id {
             return None;
         }
-        // Seats move when sides are swapped or drafted, so people are matched by name.
+        // Seats move when sides are swapped or drafted, so people are matched by name. Two may
+        // have the same one and no tag to tell them apart: how many of them are ready counts.
         let humans = |r: &Roster| {
             let mut names: Vec<String> = r.seats.iter().filter(|s| s.human).map(|s| s.name.clone()).collect();
             names.sort();
@@ -187,11 +189,11 @@ impl Roster {
         if was != now {
             return Some(if now.len() >= was.len() { LobbyChime::Joined } else { LobbyChime::Left });
         }
-        let ready = |r: &Roster, name: &str| r.seats.iter().any(|s| s.human && s.name == name && s.ready);
-        if now.iter().any(|n| ready(self, n) && !ready(before, n)) {
+        let ready = |r: &Roster, name: &str| r.seats.iter().filter(|s| s.human && s.name == name && s.ready).count();
+        if now.iter().any(|n| ready(self, n) > ready(before, n)) {
             return Some(LobbyChime::Ready);
         }
-        now.iter().any(|n| !ready(self, n) && ready(before, n)).then_some(LobbyChime::NotReady)
+        now.iter().any(|n| ready(self, n) < ready(before, n)).then_some(LobbyChime::NotReady)
     }
 }
 

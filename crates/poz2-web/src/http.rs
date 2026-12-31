@@ -25,7 +25,7 @@ use serde_json::json;
 use crate::github::{self, IssueBoard, IssueSource};
 use crate::https;
 use crate::identity::{self, KeyTaken, Linked, SignIn, clean_name};
-use crate::ladder::{self, Ladder, Mode};
+use crate::ladder::{self, Ask, Ladder, Mode};
 use crate::metrics::{self, ReleaseSource, WebMetrics};
 use crate::ratelimit::{Limits, RateLimiter, Refusal};
 use crate::stats::Report;
@@ -910,7 +910,7 @@ async fn ladder_board(State(st): State<Shared>, headers: HeaderMap, peer: Peer, 
     let answer = async {
         let ladder = reading(&st, &headers, peer.map(|p| p.0.0))?;
         let (mode, faction) = (q.mode()?.unwrap_or(Mode::OneVOne), q.faction()?);
-        let search: String = q.search.unwrap_or_default().chars().take(ladder::MAX_NAME).collect();
+        let search: String = q.search.unwrap_or_default().trim().chars().take(ladder::MAX_QUESTION).collect();
         let limit = q.limit.unwrap_or(ladder::MAX_ROWS);
         let found = blocking(move || Ok((ladder.board(mode, faction, &search, limit)?, ladder.newcomers(&search, limit)?)));
         let (rows, newcomers) = found.await?;
@@ -922,7 +922,7 @@ async fn ladder_board(State(st): State<Shared>, headers: HeaderMap, peer: Peer, 
 async fn ladder_player(State(st): State<Shared>, headers: HeaderMap, peer: Peer, Query(q): Query<LadderQuery>) -> Response {
     let answer = async {
         let ladder = reading(&st, &headers, peer.map(|p| p.0.0))?;
-        let name: String = q.name.unwrap_or_default().trim().chars().take(ladder::MAX_NAME).collect();
+        let name: String = q.name.unwrap_or_default().trim().chars().take(ladder::MAX_QUESTION).collect();
         let pubkey = q.pubkey.unwrap_or_default();
         if !pubkey.is_empty() && !identity::valid_pubkey(&pubkey) {
             return Err(error(StatusCode::BAD_REQUEST, "pubkey is 64 lower-case hex characters"));
@@ -933,30 +933,9 @@ async fn ladder_player(State(st): State<Shared>, headers: HeaderMap, peer: Peer,
         let limit = q.limit.unwrap_or(20);
         // A key counts for more than a name: the player may have another name in the game now.
         let found = blocking(move || {
-            let (name, career) = if pubkey.is_empty() {
-                let career = ladder.career(&name);
-                (Some(name), career)
-            } else {
-                ladder.by_key(&pubkey).map_or((None, None), |(name, career)| (Some(name), career))
-            };
-            let Some(name) = name.filter(|n| !n.is_empty()) else {
-                return Ok((None, Vec::new(), Vec::new(), career));
-            };
-            let (ratings, matches) = (ladder.player(&name)?, ladder.matches(Some(&name), None, limit)?);
-            Ok((Some(name), ratings, matches, career))
+            ladder.profile(if pubkey.is_empty() { Ask::Name(&name) } else { Ask::Key(&pubkey) }, limit)
         });
-        let (name, ratings, matches, career) = found.await?;
-        let career = career.as_ref();
-        Ok(json_no_store(json!({
-            // As the site spells it; as asked when the site does not know the player.
-            "name": career.map(|c| c.player.name.clone()).or_else(|| ratings.first().map(|r| r.name.clone())).or(name),
-            "player": career.map(|c| &c.player),
-            "best_position": ladder::BestPosition::of(&ratings),
-            "ratings": ratings,
-            "matches": matches,
-            "coh2_boards": career.map_or(&[][..], |c| &c.boards),
-            "coh2_recent_matches": career.map_or(&[][..], |c| &c.recent_matches),
-        })))
+        Ok(json_no_store(json!(found.await?)))
     };
     answer.await.unwrap_or_else(|res: Response| res)
 }
@@ -1126,10 +1105,11 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
             )
         };
         let proven = if proof.is_some() { KEY_PROVEN } else { "" };
+        let tag = poz2_version::discriminator_from_player_id(id).unwrap_or_default();
         panel.push_str(&format!(
             r#"  <section class="plate" aria-labelledby="key-title">
     <h2 class="plate-title" id="key-title"><span>Your player key</span></h2>
-    <dl class="facts">{name_row}<dt>Player ID</dt><dd><code>{id}</code></dd></dl>
+    <dl class="facts">{name_row}<dt>Player ID</dt><dd><code>{id}</code> <span class="player-tag" title="These four digits come from the Player ID. They tell you apart from others of your name.">#{tag}</span></dd></dl>
 {proven}    <p class="link-warning"><strong>Only continue if this Player ID is the one your own game shows.</strong> Signing in ties your Steam account to this key and switches off any key you linked before. If somebody sent you this link, close the page.</p>
     <div class="actions">{buttons}</div>
   </section>
@@ -1333,13 +1313,16 @@ fn linked_panel(linked: &Linked, relic_down: bool, key_proven: bool) -> String {
     let title = if linked.recovered { "Identity recovered to your new key!" } else { "Steam account linked" };
     let mut notes = String::from(if key_proven { KEY_PROVEN } else { "" });
     if linked.recovered {
-        notes.push_str("    <p>Your name and CoH2 record have moved to this key. The key you used before no longer works.</p>\n");
+        notes.push_str("    <p>Your name and CoH2 record have moved to this key. The key you used before no longer works, and the tag after your name is a new one.</p>\n");
     }
-    if let Some(name) = &linked.refused_name {
+    let tagged = poz2_version::format_tag(&who.display_name, &who.pubkey_hex);
+    // What the ladder calls them, and how to ask it for them.
+    let known_as = if linked.name_shared || poz2_version::split_tag(&who.display_name).is_some() { &tagged } else { &who.display_name };
+    if linked.name_shared {
         notes.push_str(&format!(
-            "    <p class=\"link-warning\">The name <strong>{}</strong> belongs to another player, so you are <strong>{}</strong> for now. To choose another name, change it in the game and link again.</p>\n",
-            escape_html(name),
-            escape_html(&who.display_name)
+            "    <p>Other players are called {} too. Where that matters you show as <strong>{}</strong>, and friends can add you by that. Your rating and your matches are yours alone.</p>\n",
+            escape_html(&who.display_name),
+            escape_html(&tagged)
         ));
     }
     if relic_down {
@@ -1353,14 +1336,15 @@ fn linked_panel(linked: &Linked, relic_down: bool, key_proven: bool) -> String {
         r#"  <div class="page-head"><h1>{title}</h1></div>
   <section class="plate" aria-labelledby="linked-title">
     <h2 class="plate-title" id="linked-title"><span>Verified player</span></h2>
-{notes}    <dl class="facts"><dt>Display name</dt><dd>{}</dd><dt>Verified Player ID</dt><dd><code>{}</code></dd><dt>Steam name</dt><dd>{}</dd><dt>Imported CoH2 rank</dt><dd>{rank}</dd><dt>Imported CoH2 record</dt><dd>{boards}, {matches}</dd></dl>
+{notes}    <dl class="facts"><dt>Display name</dt><dd>{}</dd><dt>Your tag</dt><dd>{}</dd><dt>Verified Player ID</dt><dd><code>{}</code></dd><dt>Steam name</dt><dd>{}</dd><dt>Imported CoH2 rank</dt><dd>{rank}</dd><dt>Imported CoH2 record</dt><dd>{boards}, {matches}</dd></dl>
     <p>You can close this page and go straight back to the game.</p>
     <div class="actions"><a class="btn btn-brass" href="{}">View your player profile</a> <a class="btn btn-steel" href="/ladder">Live Ladder</a></div>
   </section>"#,
         escape_html(&who.display_name),
+        escape_html(&tagged),
         escape_html(&who.player_id),
         escape_html(who.steam_name.as_deref().unwrap_or("Not available right now")),
-        escape_html(&format!("/ladder?player={}", steam::encode(&who.display_name))),
+        escape_html(&format!("/ladder?player={}", steam::encode(known_as))),
         boards = counted(who.coh2_boards.len(), "CoH2 board", "CoH2 boards"),
         matches = counted(who.coh2_recent_matches.len(), "recent CoH2 match", "recent CoH2 matches"),
     )
@@ -1383,6 +1367,7 @@ async fn identity_status(State(st): State<Shared>, headers: HeaderMap, peer: Pee
             "verified": verified,
             "revoked": known.is_some_and(|p| p.revoked),
             "player_id": identity::player_id(pubkey),
+            "discriminator": poz2_version::discriminator_from_pubkey(pubkey),
             "display_name": active.map(|p| &p.display_name),
             "steam_linked": verified,
             "steam_name": active.and_then(|p| p.steam_name.as_deref()),

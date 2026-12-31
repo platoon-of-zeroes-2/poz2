@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::camera::visibility::NoFrustumCulling;
 
+use crate::battlefield_jump::BattleTime;
 use crate::debris_fx::chance;
 use crate::graphics_presets::DetailLevel;
 use crate::sky_ibl::{MapWeather, SoldierFillLight, WeatherHints, WeatherKind};
@@ -289,7 +290,7 @@ struct SheetState {
 /// fall, the wind and the camera, so the snow stays in the air and not on the glass.
 fn fly_weather_sheets(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     options: Option<Res<GameOptions>>,
     weather: Option<Res<MapWeather>>,
     cameras: Query<(&RtsCamera, &Transform, &Projection), Without<WeatherSheet>>,
@@ -343,7 +344,7 @@ fn fly_weather_sheets(
     let Projection::Perspective(lens) = projection else {
         return;
     };
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let (fall, wind) = weather_motion(hints);
     let (was, was_yaw) = state.camera.replace((eye.translation, camera.yaw)).unwrap_or((eye.translation, camera.yaw));
     let moved = eye.translation - was;

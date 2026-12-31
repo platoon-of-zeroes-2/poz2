@@ -40,12 +40,17 @@ use poz2_sim::{
 };
 
 use crate::SimResource;
+use crate::accessibility::{NAME_GROUND, legible};
 use crate::gui::UiIconBank;
 use crate::input::PlayerControlState;
 use crate::observer_hud::ReplayNames;
-use crate::player_names::{NameSource, PlayerName, SeatPilot};
-use crate::ui_chrome::NoChrome;
+use crate::player_names::{NameSource, PlayerName, SeatPilot, clip_name};
+use crate::lobby::online::STOP_BG;
+use crate::lobby::widgets::button;
+use crate::lobby::{BRASS_DIM, GO, GO_EDGE, GOLD, MUTED, PAPER, ROW_BG, STEEL_EDGE, button_hover_style};
 use crate::ui_button::{Button, Interaction};
+use crate::ui_chrome::Chrome;
+use crate::ui_theme::{DarkGround, Face, Ground, HudWindow, OnlyIn, PaintedBox, Skin, SteelBox, ThemedButton, UiTheme, hairline, riveted, sheet};
 use crate::scorecard_graphs::{Curve, GraphHover, GraphHoverArea, MatchGraphHistory, Timeline};
 
 /// The graph raster: about twice the size it is drawn at 1080p, so 4K shows it near 1:1
@@ -76,7 +81,7 @@ pub(crate) const COACH_TAB: u8 = 5;
 const SIM_METRICS: u8 = 4;
 const METRIC_COUNT: u8 = SIM_METRICS + Curve::ALL.len() as u8;
 
-const TAB_NAMES: [&str; TAB_COUNT as usize] = ["Personal", "Overview", "Graphs", "Units", "Construction", "AI Coach"];
+pub(crate) const TAB_NAMES: [&str; TAB_COUNT as usize] = ["Personal", "Overview", "Graphs", "Units", "Construction", "AI Coach"];
 const METRIC_NAMES: [&str; METRIC_COUNT as usize] = [
     "ARMY VALUE",
     "RESOURCE FLOAT",
@@ -126,35 +131,23 @@ const PAGE_INSET_BOTTOM: f32 = 12.0;
 
 const SCRIM: Color = Color::srgba(0.02, 0.03, 0.04, 0.58);
 const DOSSIER_SCRIM: Color = Color::srgba(0.02, 0.03, 0.04, 0.72);
-const STEEL_BG: Color = Color::srgb(0.07, 0.075, 0.085);
-const STEEL_PLATE: Color = Color::srgba(0.10, 0.115, 0.13, 0.95);
-const SCORE_PLATE: Color = Color::srgba(0.13, 0.145, 0.16, 0.96);
-const STEEL_BTN: Color = Color::srgba(0.15, 0.17, 0.20, 0.97);
-const STEEL_EDGE: Color = Color::srgb(0.75, 0.78, 0.82);
-const BRASS: Color = Color::srgb(0.72, 0.58, 0.28);
-const BRASS_DIM: Color = Color::srgb(0.42, 0.32, 0.14);
-const GOLD: Color = Color::srgb(0.98, 0.82, 0.32);
 const GOLD_GLOW: Color = Color::srgba(1.0, 0.78, 0.28, 0.48);
 const CRIMSON: Color = Color::srgb(0.82, 0.12, 0.10);
 const CRIMSON_GLOW: Color = Color::srgba(0.72, 0.08, 0.06, 0.55);
+/// The inks of the report. Written on parchment in the riveted theme; the others have an ink of
+/// their own for each ([`crate::ui_theme::UiPalette::ink_for`]).
+pub(crate) const INK: Color = Color::srgb(0.14, 0.11, 0.09);
+pub(crate) const LABEL_INK: Color = Color::srgb(0.36, 0.29, 0.22);
+pub(crate) const HEADING_INK: Color = Color::srgb(0.55, 0.12, 0.07);
 pub(crate) const CRIMSON_INK: Color = Color::srgb(0.58, 0.10, 0.08);
+pub(crate) const GRADE_GOOD: Color = Color::srgb(0.16, 0.40, 0.18);
+pub(crate) const GRADE_FAIR: Color = Color::srgb(0.55, 0.37, 0.08);
 const PARCHMENT: Color = Color::srgb(0.92, 0.87, 0.76);
 const PARCHMENT_DEEP: Color = Color::srgb(0.84, 0.78, 0.64);
 const PARCHMENT_EDGE: Color = Color::srgb(0.50, 0.38, 0.24);
-pub(crate) const INK: Color = Color::srgb(0.14, 0.11, 0.09);
-pub(crate) const LABEL_INK: Color = Color::srgb(0.36, 0.29, 0.22);
-pub(crate) const GRADE_GOOD: Color = Color::srgb(0.16, 0.40, 0.18);
-const GRADE_FAIR: Color = Color::srgb(0.55, 0.37, 0.08);
-const PAPER: Color = Color::srgb(0.93, 0.94, 0.90);
-const MUTED: Color = Color::srgb(0.68, 0.70, 0.72);
-const TAB_IDLE: Color = Color::srgb(0.30, 0.27, 0.23);
 const ICON_WELL: Color = Color::srgba(0.06, 0.055, 0.05, 0.94);
-const QUIT_EDGE: Color = Color::srgb(0.62, 0.22, 0.18);
-const CONTINUE_BG: Color = Color::srgb(0.16, 0.28, 0.18);
-const CONTINUE_EDGE: Color = Color::srgb(0.46, 0.64, 0.32);
 const PAGE_WASH: Color = Color::srgba(0.93, 0.87, 0.74, 0.18);
 const PAGE_BAND: Color = Color::srgba(0.55, 0.42, 0.24, 0.32);
-const HAIRLINE_INK: Color = Color::srgba(0.36, 0.27, 0.16, 0.45);
 
 /// Retail's two-sheet page: a dark torn seam runs across its middle (rows 337-351 of 692),
 /// which sliced straight through the Construction and Units tables (BUG-443). No tab draws
@@ -167,11 +160,46 @@ const PAGE_GRAPHS: &str = "PostGameStats_Background_Page_5_1200x692";
 const INK_DIVIDER: &str = "PostGameStats_Dossier_Medium_Divider";
 const SLOT_MINI: &str = "PostGameStats_PlayerSlotLocalGreyMini";
 
-const PX_PAPER: [u8; 3] = [214, 228, 220];
-const PX_GRID: [u8; 3] = [184, 204, 196];
-const PX_GRID_MAJOR: [u8; 3] = [132, 162, 156];
-const PX_AXIS: [u8; 3] = [176, 36, 32];
-const PX_INK: [u8; 3] = [36, 28, 22];
+/// What the chart is drawn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChartPaper {
+    paper: [u8; 3],
+    grid: [u8; 3],
+    grid_major: [u8; 3],
+    axis: [u8; 3],
+    /// Round the end of a line, and its shadow.
+    ink: [u8; 3],
+}
+
+impl ChartPaper {
+    /// The ruled sheet of the riveted theme.
+    const MINT: Self = Self {
+        paper: [214, 228, 220],
+        grid: [184, 204, 196],
+        grid_major: [132, 162, 156],
+        axis: [176, 36, 32],
+        ink: [36, 28, 22],
+    };
+    const NIGHT: Self =
+        Self { paper: [20, 24, 28], grid: [31, 36, 41], grid_major: [55, 61, 67], axis: [148, 123, 76], ink: [6, 8, 10] };
+    const SEPIA: Self =
+        Self { paper: [214, 198, 162], grid: [198, 180, 142], grid_major: [160, 138, 98], axis: [107, 67, 14], ink: [48, 34, 18] };
+
+    fn of(theme: Option<&UiTheme>) -> Self {
+        let Some(palette) = theme.map(|t| t.palette(Ground::Sheet)) else { return Self::MINT };
+        match palette {
+            p if p.riveted_plates => Self::MINT,
+            p if p.paper => Self::SEPIA,
+            _ => Self::NIGHT,
+        }
+    }
+
+    /// A line of this colour, told from the sheet.
+    fn line(&self, color: Color) -> Color {
+        let [r, g, b] = self.paper;
+        legible(color, Color::srgb_u8(r, g, b))
+    }
+}
 
 /// End-of-match UI flags. [`PostgameState::reset`] starts a fresh match.
 #[derive(Resource, Default)]
@@ -366,6 +394,7 @@ pub struct PostgameUi<'w, 's> {
             &'static Interaction,
             &'static mut BackgroundColor,
             &'static mut BorderColor,
+            &'static PaintedBox,
         ),
         (Without<PgSwatch>, Without<PgTitleRule>),
     >,
@@ -560,7 +589,7 @@ pub fn spawn_postgame_ui(
     state: &mut PostgameState,
     icons: &UiIconBank,
 ) {
-    let bytes = raster_match_graph(&[], series_max_for_metric(&[], 0));
+    let bytes = raster_match_graph(&[], series_max_for_metric(&[], 0), ChartPaper::MINT);
     let handle = if let Some(handle) = state.graph_image.clone() {
         if let Some(mut image) = images.get_mut(&handle) {
             write_graph_bytes(&mut image, bytes);
@@ -592,6 +621,7 @@ pub fn handle_postgame_ui(
     wheel: Option<Res<Messages<MouseWheel>>>,
     mut wheel_cursor: Local<MessageCursor<MouseWheel>>,
     names: NameSource,
+    theme: Option<Res<UiTheme>>,
     mut ui: PostgameUi,
 ) {
     state.active_tab = state.active_tab.min(TAB_COUNT - 1);
@@ -654,9 +684,21 @@ pub fn handle_postgame_ui(
         return;
     }
 
-    let graph = graph_view(&sim, history.as_deref(), state.graph_metric);
+    let theme = theme.as_deref();
+    let paper = ChartPaper::of(theme);
+    let mut graph = graph_view(&sim, history.as_deref(), state.graph_metric);
     let hover = hover.and_then(|h| plot_fraction(h.0?));
-    let snap = build_dossier(&sim, &state, &graph, hover, names.replay());
+    let mut snap = build_dossier(&sim, &state, &graph, hover, names.replay());
+    if riveted(theme) {
+        snap.names_on_plates();
+    } else {
+        for line in &mut graph.series {
+            let [r, g, b] = line.color;
+            let c = paper.line(Color::srgb_u8(r, g, b)).to_srgba();
+            line.color = [c.red, c.green, c.blue].map(|v| (v * 255.0).round() as u8);
+        }
+        snap.legend.iter_mut().for_each(|entry| entry.color = paper.line(entry.color));
+    }
     if state.build_scroll != snap.build_scroll {
         state.build_scroll = snap.build_scroll;
     }
@@ -679,10 +721,10 @@ pub fn handle_postgame_ui(
     for (row, mut node) in &mut ui.rows_q {
         set_display(&mut node, row_shown(*row, &snap));
     }
-    for (button, interaction, mut background, mut border) in &mut ui.buttons_q {
+    for (button, interaction, mut background, mut border, painted) in &mut ui.buttons_q {
         let (fill, edge) = button_colors(*button, *interaction, &state);
-        *background = BackgroundColor(fill);
-        *border = BorderColor::all(edge);
+        painted.give(&mut background, fill);
+        painted.give_edge(&mut border, edge);
     }
     for (role, mut text, mut color) in &mut ui.texts_q {
         let (value, tint) = text_for(*role, &snap, &state);
@@ -694,7 +736,7 @@ pub fn handle_postgame_ui(
         }
     }
     for mut rule in &mut ui.rule_q {
-        *rule = BackgroundColor(snap.title_color);
+        rule.set_if_neq(BackgroundColor(snap.title_color));
     }
     for (swatch, mut background) in &mut ui.swatches_q {
         let fill = swatch_color(*swatch, &snap);
@@ -717,7 +759,7 @@ pub fn handle_postgame_ui(
             node.left = left;
         }
     }
-    sync_graph(&mut state, &graph, &mut images, &mut ui.graph_q);
+    sync_graph(&mut state, &graph, paper, &mut images, &mut ui.graph_q);
 }
 
 /// `(banner, dossier)` visibility for this frame.
@@ -840,6 +882,11 @@ fn pretty_map_name(raw: &str) -> String {
     name.push_str(chars.as_str());
     name
 }
+
+/// How much of a unit's name fits beside its figures in Match Highlights.
+const HIGHLIGHT_NAME_CHARS: usize = 21;
+/// And of a whole highlight beside its label.
+const HIGHLIGHT_CHARS: usize = 32;
 
 pub(crate) fn clip_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -1069,7 +1116,7 @@ fn player_color(sim: &SimResource, index: usize, ctx: &LocalCtx) -> Color {
 fn ink_tone(color: Color) -> Color {
     let srgba = color.to_srgba();
     let k = 0.62;
-    Color::srgb(srgba.red * k, srgba.green * k, srgba.blue * k)
+    legible(Color::srgb(srgba.red * k, srgba.green * k, srgba.blue * k), PARCHMENT)
 }
 
 /// Most characters of a name with a tag: two lines of the narrowest cell.
@@ -1077,7 +1124,8 @@ const TAGGED_NAME_CHARS: usize = 30;
 
 /// The scorecard's name of a player. One with a tag gives up some of the name for it.
 fn card_name(name: &PlayerName) -> String {
-    if name.pilot == SeatPilot::Own { name.name.clone() } else { name.fitted(TAGGED_NAME_CHARS) }
+    let plain = name.pilot == SeatPilot::Own && poz2_net::split_tag(&name.name).is_none();
+    if plain { name.name.clone() } else { name.fitted(TAGGED_NAME_CHARS) }
 }
 
 fn build_dossier(
@@ -1151,7 +1199,7 @@ fn build_dossier(
             ["Your Team", "Enemy Team"].get(slot).map(|name| (name.to_string(), team_color(sim, slot, &ctx)))
         } else {
             let player = sim.world.players.get(slot);
-            player.map(|_| (clip_chars(&name_of(slot).name, 14), player_color(sim, slot, &ctx)))
+            player.map(|_| (clip_name(&name_of(slot).name, 14), player_color(sim, slot, &ctx)))
         };
         let (name, color) = line.unwrap_or((String::new(), PARCHMENT_DEEP));
         let index = if graph.per_team { team_line(slot, &ctx) } else { slot };
@@ -1377,7 +1425,7 @@ fn personal_view(
         stats.units_killed as f32 / stats.units_lost as f32
     };
     let [avg_mp, avg_mu, avg_fu] = stats.average_float();
-    let row = |label: &str, value: String| (label.to_string(), clip_chars(&value, 20));
+    let row = |label: &str, value: String| (label.to_string(), clip_chars(&value, HIGHLIGHT_CHARS));
     let combat = [
         row("K / D", format!("{} / {} ({kd:.2})", stats.units_killed, stats.units_lost)),
         row("Damage Dealt", n0(stats.damage_dealt)),
@@ -1437,7 +1485,7 @@ fn personal_view(
                 .map(|vet| {
                     format!(
                         "{} V{} {}",
-                        clip_chars(&vet.name, 10),
+                        clip_chars(&vet.name, HIGHLIGHT_NAME_CHARS),
                         vet.vet_level,
                         mmss_from_tick(vet.lifetime_ticks)
                     )
@@ -1448,20 +1496,20 @@ fn personal_view(
             "Assassin",
             pick_assassin(stats)
                 .filter(|unit| unit.kills > 0)
-                .map(|unit| format!("{}, {} kills", clip_chars(&unit.unit_name, 9), unit.kills))
+                .map(|unit| format!("{}, {} kills", clip_chars(&unit.unit_name, HIGHLIGHT_NAME_CHARS), unit.kills))
                 .unwrap_or_else(dash),
         ),
         row(
             "Destroyer",
             pick_destroyer(stats)
                 .filter(|unit| unit.vehicle_kills > 0 || unit.vehicle_damage > 0.0)
-                .map(|unit| format!("{}, {} veh", clip_chars(&unit.unit_name, 10), unit.vehicle_kills))
+                .map(|unit| format!("{}, {} veh", clip_chars(&unit.unit_name, HIGHLIGHT_NAME_CHARS), unit.vehicle_kills))
                 .unwrap_or_else(dash),
         ),
         row(
             "Core Combatant",
             pick_core_combatant(stats)
-                .map(|unit| format!("{}, {} built", clip_chars(&unit.unit_name, 9), unit.produced))
+                .map(|unit| format!("{}, {} built", clip_chars(&unit.unit_name, HIGHLIGHT_NAME_CHARS), unit.produced))
                 .unwrap_or_else(dash),
         ),
         row("Orders Issued", stats.commands_issued.to_string()),
@@ -1534,7 +1582,7 @@ fn build_column(
             Some(entry) => BuildRowView {
                 shown: true,
                 time: mmss_from_tick(entry.tick),
-                name: clip_chars(&entry.name, 19),
+                name: clip_chars(&entry.name, 27),
                 cost: if entry.cost_mp + entry.cost_mun + entry.cost_fuel <= 0.0 {
                     "Free".to_string()
                 } else {
@@ -1590,7 +1638,7 @@ impl UnitRowView {
     fn from_unit(faction: Faction, unit: &UnitTypeMatchStats) -> Self {
         Self {
             shown: true,
-            name: clip_chars(&unit.unit_name, 22),
+            name: clip_chars(&unit.unit_name, 30),
             cells: [
                 unit.produced.to_string(),
                 unit.lost.to_string(),
@@ -1809,19 +1857,19 @@ fn plot_bottom() -> f32 {
 
 /// The chart: graph paper, axes and one thick anti-aliased line per player. Labels and
 /// the legend are UI text over and around it, so they stay sharp at any size.
-fn raster_match_graph(series: &[GraphSeries], ymax: f32) -> Vec<u8> {
+fn raster_match_graph(series: &[GraphSeries], ymax: f32, on: ChartPaper) -> Vec<u8> {
     let mut buf = vec![0u8; GRAPH_W as usize * GRAPH_H as usize * 4];
-    fill_buf(&mut buf, PX_PAPER);
-    draw_grid(&mut buf);
-    draw_axes(&mut buf);
+    fill_buf(&mut buf, on.paper);
+    draw_grid(&mut buf, on);
+    draw_axes(&mut buf, on.axis);
     let mut coverage = vec![0.0f32; GRAPH_W as usize * GRAPH_H as usize];
     for line in series {
         let points = series_points(line, ymax);
         let shadow: Vec<(f32, f32)> = points.iter().map(|(x, y)| (x + 2.0, y + 3.0)).collect();
-        stroke(&mut buf, &mut coverage, &shadow, LINE_HALF_W + 0.6, PX_INK, 0.18);
+        stroke(&mut buf, &mut coverage, &shadow, LINE_HALF_W + 0.6, on.ink, 0.18);
         stroke(&mut buf, &mut coverage, &points, LINE_HALF_W, line.color, 1.0);
         if let Some(&(x, y)) = points.last() {
-            dot(&mut buf, x, y, LINE_HALF_W + 4.4, PX_INK, 1.0);
+            dot(&mut buf, x, y, LINE_HALF_W + 4.4, on.ink, 1.0);
             dot(&mut buf, x, y, LINE_HALF_W + 2.6, line.color, 1.0);
         }
     }
@@ -1889,7 +1937,7 @@ fn fill_rect(buf: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32, color: [u8; 3])
 }
 
 /// Minor lines every fifth of a division, major lines (two pixels) at each label.
-fn draw_grid(buf: &mut [u8]) {
+fn draw_grid(buf: &mut [u8], on: ChartPaper) {
     let lines = GRID_DIV * GRID_MINOR;
     let (left, right, top, bottom) = (plot_left(), plot_right(), plot_top(), plot_bottom());
     for pass in [false, true] {
@@ -1899,7 +1947,7 @@ fn draw_grid(buf: &mut [u8]) {
                 continue;
             }
             let f = i as f32 / lines as f32;
-            let (color, half) = if major { (PX_GRID_MAJOR, 1) } else { (PX_GRID, 0) };
+            let (color, half) = if major { (on.grid_major, 1) } else { (on.grid, 0) };
             let x = (left + f * (right - left)).round() as i32;
             fill_rect(buf, x - half, top as i32, x, bottom as i32, color);
             let y = (bottom - f * (bottom - top)).round() as i32;
@@ -1908,16 +1956,16 @@ fn draw_grid(buf: &mut [u8]) {
     }
 }
 
-/// The red axes along the left and bottom edges of the plot.
-fn draw_axes(buf: &mut [u8]) {
+/// The axes along the left and bottom edges of the plot.
+fn draw_axes(buf: &mut [u8], color: [u8; 3]) {
     let (left, right, top, bottom) = (
         plot_left() as i32,
         plot_right() as i32,
         plot_top() as i32,
         plot_bottom() as i32,
     );
-    fill_rect(buf, left - 2, top, left + 1, bottom + 2, PX_AXIS);
-    fill_rect(buf, left - 2, bottom - 1, right, bottom + 2, PX_AXIS);
+    fill_rect(buf, left - 2, top, left + 1, bottom + 2, color);
+    fill_rect(buf, left - 2, bottom - 1, right, bottom + 2, color);
 }
 
 fn finite_value(value: f32) -> f32 {
@@ -2044,6 +2092,7 @@ fn blend(dst: &mut [u8], color: [u8; 3], alpha: f32) {
 fn sync_graph(
     state: &mut PostgameState,
     graph: &GraphView,
+    paper: ChartPaper,
     images: &mut Assets<Image>,
     graph_q: &mut Query<&mut ImageNode, (With<PgGraph>, Without<PgCrest>, Without<PgPortrait>)>,
 ) {
@@ -2054,6 +2103,7 @@ fn sync_graph(
         let handle = images.add(blueprint_image(raster_match_graph(
             &[],
             series_max_for_metric(&[], metric),
+            paper,
         )));
         state.graph_image = Some(handle.clone());
         handle
@@ -2063,11 +2113,12 @@ fn sync_graph(
             image.image = handle.clone();
         }
     }
-    let key = graph_cache_key(graph, state.graph_metric);
+    // Another theme draws it on another paper.
+    let key = graph_cache_key(graph, state.graph_metric).wrapping_add(u64::from(paper.paper[0]) << 40);
     if state.graph_key == Some(key) {
         return;
     }
-    let bytes = raster_match_graph(&graph.series, graph.ymax);
+    let bytes = raster_match_graph(&graph.series, graph.ymax, paper);
     if let Some(mut image) = images.get_mut(&handle) {
         write_graph_bytes(&mut image, bytes);
         state.graph_key = Some(key);
@@ -2107,6 +2158,16 @@ fn unit_row(snap: &Dossier, vehicle: bool, row: u8) -> &UnitRowView {
 fn build_row(snap: &Dossier, col: u8, row: u8) -> &BuildRowView {
     let rows = &snap.build[usize::from(col.min(1))].rows;
     rows.get(usize::from(row)).unwrap_or(&rows[0])
+}
+
+impl Dossier {
+    /// The names that stand on the dark plates of the riveted theme, light enough for them.
+    fn names_on_plates(&mut self) {
+        let seats = self.seats.iter_mut().flatten().map(|seat| &mut seat.name_color);
+        for color in seats.chain([&mut self.local_name_color, &mut self.opp_name_color]) {
+            *color = legible(*color, NAME_GROUND);
+        }
+    }
 }
 
 fn swatch_color(swatch: PgSwatch, snap: &Dossier) -> Color {
@@ -2175,7 +2236,7 @@ fn text_for(role: PgText, snap: &Dossier, state: &PostgameState) -> (String, Col
         PgText::FooterDuration => (snap.duration.clone(), INK),
         PgText::FinalVp => (snap.vp_line.clone(), GOLD),
         PgText::FooterMap => (snap.map_name.clone(), INK),
-        PgText::MvuName => (snap.mvu.name.clone(), CRIMSON_INK),
+        PgText::MvuName => (snap.mvu.name.clone(), HEADING_INK),
         PgText::MvuStat(index) => (
             snap.mvu.stats.get(usize::from(index)).cloned().unwrap_or_default(),
             INK,
@@ -2184,13 +2245,12 @@ fn text_for(role: PgText, snap: &Dossier, state: &PostgameState) -> (String, Col
             personal_cell(snap, section, row).map(|cell| cell.0.clone()).unwrap_or_default(),
             LABEL_INK,
         ),
-        PgText::PersonalValue { section, row } => (
-            personal_cell(snap, section, row).map(|cell| cell.1.clone()).unwrap_or_default(),
-            INK,
-        ),
+        PgText::PersonalValue { section, row } => {
+            figure(personal_cell(snap, section, row).map(|cell| cell.1.clone()).unwrap_or_default())
+        }
         PgText::FolderTab(index) => {
             let name = TAB_NAMES.get(index as usize).copied().unwrap_or("");
-            let color = if state.active_tab == index { INK } else { PAPER };
+            let color = if state.active_tab == index { GOLD } else { PAPER };
             (name.to_string(), color)
         }
         PgText::Metric(index) => {
@@ -2221,16 +2281,15 @@ fn text_for(role: PgText, snap: &Dossier, state: &PostgameState) -> (String, Col
             (seat.name.clone(), seat.name_color)
         }),
         PgText::OverviewCell { team, slot, col } => seat_text(snap, team, slot, |seat| {
-            (seat.cells.get(usize::from(col)).cloned().unwrap_or_default(), INK)
+            figure(seat.cells.get(usize::from(col)).cloned().unwrap_or_default())
         }),
         PgText::UnitName { vehicle, row } => (unit_row(snap, vehicle, row).name.clone(), INK),
-        PgText::UnitCell { vehicle, row, col } => (
-            unit_row(snap, vehicle, row).cells.get(usize::from(col)).cloned().unwrap_or_default(),
-            INK,
-        ),
+        PgText::UnitCell { vehicle, row, col } => {
+            figure(unit_row(snap, vehicle, row).cells.get(usize::from(col)).cloned().unwrap_or_default())
+        }
         PgText::UnitTotal { vehicle, col } => {
             let totals = if vehicle { &snap.veh_totals } else { &snap.inf_totals };
-            (totals.get(usize::from(col)).cloned().unwrap_or_default(), INK)
+            figure(totals.get(usize::from(col)).cloned().unwrap_or_default())
         }
         PgText::BuildMode => (
             if state.build_compare { "Compare Two: On" } else { "Compare Two: Off" }.to_string(),
@@ -2246,6 +2305,12 @@ fn text_for(role: PgText, snap: &Dossier, state: &PostgameState) -> (String, Col
         PgText::BuildCost { col, row } => (build_row(snap, col, row).cost.clone(), INK),
         PgText::BuildFloat { col, row } => (build_row(snap, col, row).float.clone(), INK),
     }
+}
+
+/// A figure of a table. A column of noughts is as good as empty and stays in the background.
+fn figure(value: String) -> (String, Color) {
+    let counts = value.contains(|c: char| ('1'..='9').contains(&c) || c.is_alphabetic());
+    (value, if counts { INK } else { LABEL_INK })
 }
 
 fn personal_cell(snap: &Dossier, section: u8, row: u8) -> Option<&(String, String)> {
@@ -2271,39 +2336,34 @@ fn button_colors(
     state: &PostgameState,
 ) -> (Color, Color) {
     let (fill, edge) = match button {
-        PgButton::Tab(index) if state.active_tab == index => (PARCHMENT, PARCHMENT_EDGE),
-        PgButton::Metric(index) if state.graph_metric == index => (BRASS, GOLD),
-        PgButton::BuildMode if state.build_compare => (BRASS, GOLD),
-        PgButton::Tab(_) => (TAB_IDLE, STEEL_EDGE),
-        PgButton::Metric(_)
+        PgButton::Tab(index) if state.active_tab == index => (BRASS_DIM, GOLD),
+        PgButton::Metric(index) if state.graph_metric == index => (BRASS_DIM, GOLD),
+        PgButton::BuildMode if state.build_compare => (BRASS_DIM, GOLD),
+        PgButton::Tab(_)
+        | PgButton::Metric(_)
         | PgButton::BuildMode
         | PgButton::BuildPlayer { .. }
-        | PgButton::BuildScroll { .. } => (STEEL_BTN, STEEL_EDGE),
-        PgButton::QuitBanner | PgButton::QuitStats => (STEEL_BTN, QUIT_EDGE),
-        PgButton::Continue => (CONTINUE_BG, CONTINUE_EDGE),
-        PgButton::OpenStats | PgButton::CloseStats => (STEEL_BTN, BRASS),
+        | PgButton::BuildScroll { .. }
+        | PgButton::OpenStats => (ROW_BG, STEEL_EDGE),
+        PgButton::QuitBanner | PgButton::QuitStats => (STOP_BG, STEEL_EDGE),
+        PgButton::Continue | PgButton::CloseStats => (GO, GO_EDGE),
     };
-    let fill = match interaction {
-        Interaction::Pressed => tint(fill, 0.22),
-        Interaction::Hovered => tint(fill, 0.10),
-        Interaction::None => fill,
-    };
-    (fill, edge)
+    button_hover_style(fill, edge, interaction)
 }
 
-fn tint(color: Color, toward_white: f32) -> Color {
-    let srgba = color.to_srgba();
-    Color::srgba(
-        srgba.red + (1.0 - srgba.red) * toward_white,
-        srgba.green + (1.0 - srgba.green) * toward_white,
-        srgba.blue + (1.0 - srgba.blue) * toward_white,
-        srgba.alpha,
-    )
+/// How a button of the report is drawn.
+fn look_of(button: PgButton) -> ThemedButton {
+    match button {
+        PgButton::Tab(_) | PgButton::Metric(_) => ThemedButton::Segment,
+        PgButton::Continue | PgButton::CloseStats => ThemedButton::Cta,
+        _ => ThemedButton::Chip,
+    }
 }
 
 /// The stamped dossier frame around the winner's card.
 const DOSSIER_FRAME: &str = "PostGameStats_Dossier_Frame_688x352";
 
+/// A sheet, folder or frame of the retail report. The flat themes write on their own sheet.
 fn spawn_bg_chrome(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, symbol: &str, alpha: f32) {
     if let Some(h) = icons.get(symbol) {
         parent.spawn((
@@ -2327,6 +2387,7 @@ fn spawn_bg_chrome(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, sy
                 height: Val::Percent(100.0),
                 ..default()
             },
+            OnlyIn::Steel,
             Pickable::IGNORE,
         ));
     }
@@ -2397,9 +2458,11 @@ fn spawn_ink_divider(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) 
                 margin: UiRect::vertical(Val::Px(1.0)),
                 ..default()
             },
+            OnlyIn::Steel,
             Pickable::IGNORE,
         ));
     }
+    parent.spawn((OnlyIn::Flat, Node { height: Val::Px(18.0), flex_shrink: 0.0, ..default() }));
 }
 
 fn spawn_victory_medal(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
@@ -2431,6 +2494,7 @@ fn spawn_banner(commands: &mut Commands, icons: &UiIconBank) {
     commands
         .spawn((
             PgBannerRoot,
+            (HudWindow, DarkGround),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
@@ -2481,25 +2545,19 @@ fn spawn_banner(commands: &mut Commands, icons: &UiIconBank) {
 }
 
 fn spawn_control_bar(parent: &mut ChildSpawnerCommands<'_>) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Px(600.0),
-                height: Val::Px(64.0),
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceEvenly,
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            BackgroundColor(STEEL_BG),
-            BorderColor::all(STEEL_EDGE),
-        ))
-        .with_children(|bar| {
-            spawn_button(bar, PgButton::QuitBanner, "Quit Match", 168.0, None);
-            spawn_button(bar, PgButton::OpenStats, "Match Stats", 168.0, None);
-            spawn_button(bar, PgButton::Continue, "Continue Playing", 196.0, None);
-        });
+    let node = Node {
+        width: Val::Px(600.0),
+        height: Val::Px(64.0),
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::SpaceEvenly,
+        ..default()
+    };
+    sheet(parent, Skin::Room, node, (), |bar| {
+        spawn_button(bar, PgButton::QuitBanner, "Quit Match", 168.0);
+        spawn_button(bar, PgButton::OpenStats, "Match Stats", 168.0);
+        spawn_button(bar, PgButton::Continue, "Continue Playing", 196.0);
+    });
 }
 
 fn spawn_banner_title(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
@@ -2612,12 +2670,13 @@ fn spawn_commander_card(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBan
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(12.0),
-                padding: UiRect::all(Val::Px(14.0)),
-                border: UiRect::all(Val::Px(2.0)),
+                padding: UiRect::all(Val::Px(18.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(STEEL_PLATE),
-            BorderColor::all(STEEL_EDGE),
+            Skin::Room,
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
         ))
         .with_children(|card| {
             let crest = if local {
@@ -2651,7 +2710,7 @@ fn spawn_commander_card(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBan
                     spawn_text(
                         text,
                         "Soviet",
-                        14.0,
+                        15.0,
                         MUTED,
                         Some(PgText::LocalFaction),
                         None,
@@ -2663,7 +2722,7 @@ fn spawn_commander_card(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBan
                     spawn_text(
                         text,
                         "Wehrmacht",
-                        14.0,
+                        15.0,
                         MUTED,
                         Some(PgText::OppFaction),
                         None,
@@ -2687,12 +2746,13 @@ fn spawn_score_card(parent: &mut ChildSpawnerCommands<'_>) {
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 row_gap: Val::Px(4.0),
-                padding: UiRect::all(Val::Px(16.0)),
-                border: UiRect::all(Val::Px(2.0)),
+                padding: UiRect::all(Val::Px(20.0)),
+                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(SCORE_PLATE),
-            BorderColor::all(BRASS),
+            Skin::Room,
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
         ))
         .with_children(|card| {
             kv_line(card, "Damage Dealt", "0", PgText::DamageDealt, GOLD);
@@ -2716,6 +2776,7 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
     commands
         .spawn((
             PgStatsRoot,
+            HudWindow,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
@@ -2733,32 +2794,28 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
             GlobalZIndex(235),
         ))
         .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: Val::Percent(94.0),
-                    max_width: Val::Px(1100.0),
-                    height: Val::Percent(88.0),
-                    max_height: Val::Px(720.0),
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(Val::Px(20.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    ..default()
-                },
-                BackgroundColor(STEEL_BG),
-                BorderColor::all(STEEL_EDGE),
-            ))
-            .with_children(|frame| {
+            let node = Node {
+                width: Val::Percent(94.0),
+                max_width: Val::Px(1240.0),
+                height: Val::Percent(90.0),
+                max_height: Val::Px(800.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(21.0)),
+                ..default()
+            };
+            sheet(root, Skin::Window, node, (), |frame| {
                 frame
                     .spawn(Node {
                         width: Val::Percent(100.0),
-                        height: Val::Px(36.0),
+                        height: Val::Px(44.0),
+                        flex_shrink: 0.0,
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(18.0),
                         ..default()
                     })
                     .with_children(|title| {
-                        spawn_text(title, "Match Stats", 22.0, GOLD, None, None);
+                        spawn_text(title, "Match Stats", 28.0, GOLD, None, None);
                         // M78 (BUG-442): the automatch ladder's Rank 1-20 result.
                         crate::lobby::online::spawn_postgame_rank_badge(title);
                     });
@@ -2776,6 +2833,7 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
                             overflow: Overflow::clip(),
                             ..default()
                         },
+                        SteelBox::plain(),
                         BackgroundColor(PARCHMENT),
                         BorderColor::all(PARCHMENT_EDGE),
                     ))
@@ -2805,7 +2863,8 @@ fn spawn_tab_row(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
-            height: Val::Px(34.0),
+            height: Val::Px(36.0),
+            flex_shrink: 0.0,
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::FlexEnd,
             column_gap: Val::Px(4.0),
@@ -2818,20 +2877,21 @@ fn spawn_tab_row(parent: &mut ChildSpawnerCommands<'_>) {
                 row.spawn((
                     Button,
                     PgButton::Tab(index),
+                    look_of(PgButton::Tab(index)),
                     Node {
                         flex_grow: 1.0,
-                        height: Val::Px(32.0),
+                        height: Val::Px(34.0),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.5)),
+                        border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
-                    BackgroundColor(TAB_IDLE),
+                    BackgroundColor(ROW_BG),
                     BorderColor::all(STEEL_EDGE),
                     FocusPolicy::Block,
                 ))
                 .with_children(|tab| {
-                    spawn_text(tab, name, 14.0, PAPER, Some(PgText::FolderTab(index)), None);
+                    spawn_text(tab, name, 17.0, PAPER, Some(PgText::FolderTab(index)), None);
                 });
             }
         });
@@ -2902,13 +2962,13 @@ fn spawn_personal(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
                         ..default()
                     })
                     .with_children(|body| {
-                        spawn_text(body, "Most Valuable Unit", 14.0, LABEL_INK, None, None);
-                        spawn_text(body, "—", 22.0, CRIMSON_INK, Some(PgText::MvuName), None);
+                        spawn_text(body, "Most Valuable Unit", 15.0, LABEL_INK, None, None);
+                        spawn_text(body, "—", 26.0, HEADING_INK, Some(PgText::MvuName), None);
                         body.spawn(Node {
                             flex_direction: FlexDirection::Row,
                             flex_wrap: FlexWrap::Wrap,
-                            column_gap: Val::Px(12.0),
-                            row_gap: Val::Px(6.0),
+                            column_gap: Val::Px(16.0),
+                            row_gap: Val::Px(8.0),
                             margin: UiRect::top(Val::Px(4.0)),
                             ..default()
                         })
@@ -2935,16 +2995,17 @@ fn spawn_personal(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
                         border: UiRect::all(Val::Px(1.5)),
                         ..default()
                     },
+                    SteelBox::plated(Chrome::Auto),
                     BackgroundColor(PAGE_WASH),
                     BorderColor::all(PARCHMENT_EDGE),
                 ))
                 .with_children(|crest| {
                     spawn_icon(crest, PgCrest::Personal, 56.0);
-                    spawn_text(crest, "Commander", 13.0, INK, Some(PgText::PersonalName), None);
-                    spawn_text(crest, "Soviet", 12.0, INK, Some(PgText::PersonalFaction), None);
-                    spawn_text(crest, "Macro Grade", 12.0, LABEL_INK, None, None);
-                    spawn_text(crest, "A", 38.0, INK, Some(PgText::PersonalGrade), None);
-                    spawn_text(crest, "Float Score 100", 12.0, INK, Some(PgText::PersonalGradeLine), None);
+                    spawn_text(crest, "Commander", 16.0, INK, Some(PgText::PersonalName), None);
+                    spawn_text(crest, "Soviet", 14.0, INK, Some(PgText::PersonalFaction), None);
+                    spawn_text(crest, "Macro Grade", 14.0, LABEL_INK, None, None);
+                    spawn_text(crest, "A", 44.0, INK, Some(PgText::PersonalGrade), None);
+                    spawn_text(crest, "Float Score 100", 14.0, INK, Some(PgText::PersonalGradeLine), None);
                 });
             });
         panel
@@ -2976,16 +3037,17 @@ fn spawn_personal_section(parent: &mut ChildSpawnerCommands<'_>, section: u8) {
                 border: UiRect::all(Val::Px(1.5)),
                 ..default()
             },
+            SteelBox::plated(Chrome::Auto),
             BackgroundColor(PAGE_WASH),
             BorderColor::all(PARCHMENT_EDGE),
         ))
         .with_children(|col| {
-            spawn_text(col, SECTION_TITLES[usize::from(section)], 15.0, CRIMSON_INK, None, None);
-            ink_rule(col);
+            spawn_text(col, SECTION_TITLES[usize::from(section)], 18.0, HEADING_INK, None, None);
+            hairline(col);
             for row in 0..PERSONAL_ROWS as u8 {
                 col.spawn(Node {
                     width: Val::Percent(100.0),
-                    height: Val::Px(20.0),
+                    height: Val::Px(23.0),
                     flex_direction: FlexDirection::Row,
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
@@ -2993,8 +3055,8 @@ fn spawn_personal_section(parent: &mut ChildSpawnerCommands<'_>, section: u8) {
                     ..default()
                 })
                 .with_children(|line| {
-                    spawn_text(line, "", 12.0, LABEL_INK, Some(PgText::PersonalLabel { section, row }), None);
-                    spawn_text(line, "", 13.0, INK, Some(PgText::PersonalValue { section, row }), None);
+                    spawn_text(line, "", 14.0, LABEL_INK, Some(PgText::PersonalLabel { section, row }), None);
+                    spawn_figure(line, "", 15.0, INK, PgText::PersonalValue { section, row }, None);
                 });
             }
         });
@@ -3021,39 +3083,48 @@ fn spawn_overview(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
 
 /// The Overview's number columns: heading and width (BUG-437).
 const OVERVIEW_COLUMNS: [(&str, f32); OVERVIEW_COLS] = [
-    ("K / D", 64.0),
-    ("Dealt", 60.0),
-    ("Taken", 60.0),
-    ("Wiped", 50.0),
-    ("Veh Kills\nL/M/H/S", 72.0),
-    ("Veh Lost\nL/M/H/S", 72.0),
+    ("K / D", 62.0),
+    ("Dealt", 62.0),
+    ("Taken", 62.0),
+    ("Wiped", 48.0),
+    ("Veh Kills\nL/M/H/S", 78.0),
+    ("Veh Lost\nL/M/H/S", 78.0),
     ("Vet\nStars", 44.0),
-    ("Gathered /\nSpent", 112.0),
-    ("Float\nScore", 56.0),
-    ("Territory", 70.0),
+    ("Gathered /\nSpent", 118.0),
+    ("Float\nScore", 50.0),
+    ("Territory", 66.0),
 ];
-const OVERVIEW_NAME_W: f32 = 196.0;
+const OVERVIEW_NAME_W: f32 = 236.0;
+/// Between two columns of figures.
+const TABLE_GAP: f32 = 8.0;
+
+/// The band behind the headings of a table, and the line under them where there is no band.
+fn table_head() -> impl Bundle {
+    (SteelBox::plain(), BackgroundColor(PAGE_BAND))
+}
 
 fn spawn_overview_header(parent: &mut ChildSpawnerCommands<'_>) {
     parent
         .spawn((
             Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(32.0),
+                height: Val::Px(36.0),
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(6.0),
+                column_gap: Val::Px(TABLE_GAP),
                 margin: UiRect::top(Val::Px(4.0)),
+                padding: UiRect::right(Val::Px(8.0)),
                 ..default()
             },
-            BackgroundColor(PAGE_BAND),
+            table_head(),
         ))
         .with_children(|row| {
             row.spawn(Node { width: Val::Px(OVERVIEW_NAME_W), flex_shrink: 0.0, padding: UiRect::left(Val::Px(8.0)), ..default() })
-                .with_children(|cell| spawn_text(cell, "Commander", 12.0, INK, None, None));
+                .with_children(|cell| spawn_text(cell, "Commander", 13.0, LABEL_INK, None, None));
             for (title, width) in OVERVIEW_COLUMNS {
-                spawn_text(row, title, 12.0, INK, None, Some(width));
+                spawn_heading(row, title, width);
             }
         });
+    spawn_flat_rule(parent);
 }
 
 fn spawn_team_panel(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, team: u8) {
@@ -3067,6 +3138,7 @@ fn spawn_team_panel(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, t
                 border: UiRect::all(Val::Px(1.5)),
                 ..default()
             },
+            SteelBox::plated(Chrome::Auto),
             BackgroundColor(PAGE_WASH),
             BorderColor::all(PARCHMENT_EDGE),
         ))
@@ -3082,7 +3154,7 @@ fn spawn_team_panel(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, t
                 spawn_text(
                     head,
                     if team == 0 { "Team #1" } else { "Team #2" },
-                    18.0,
+                    20.0,
                     INK,
                     None,
                     None,
@@ -3096,10 +3168,11 @@ fn spawn_team_panel(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, t
                                     border: UiRect::all(Val::Px(1.0)),
                                     ..default()
                                 },
+                                SteelBox::plated(Chrome::Auto),
                                 BackgroundColor(PARCHMENT),
                                 BorderColor::all(PARCHMENT_EDGE),
                             ))
-                            .with_children(|badge| spawn_text(badge, label, 13.0, INK, Some(role), None));
+                            .with_children(|badge| spawn_figure(badge, label, 14.0, INK, role, None));
                     }
                 });
             });
@@ -3119,7 +3192,8 @@ fn spawn_seat(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, team: u
                 height: Val::Px(35.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(6.0),
+                column_gap: Val::Px(TABLE_GAP),
+                padding: UiRect::right(Val::Px(8.0)),
                 ..default()
             },
         ))
@@ -3137,18 +3211,12 @@ fn spawn_seat(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, team: u
             .with_children(|bar| {
                 spawn_bg_chrome(bar, icons, SLOT_MINI, 0.98);
                 spawn_icon(bar, PgCrest::Overview { team, slot }, 24.0);
-                spawn_text(
-                    bar,
-                    "",
-                    13.0,
-                    PAPER,
-                    Some(PgText::OverviewName { team, slot }),
-                    Some(OVERVIEW_NAME_W - 48.0),
-                );
+                let name = PgText::OverviewName { team, slot };
+                spawn_text(bar, "", 15.0, PAPER, Some(name), Some(OVERVIEW_NAME_W - 48.0));
             });
             for (col, (_, width)) in OVERVIEW_COLUMNS.iter().enumerate() {
                 let role = PgText::OverviewCell { team, slot, col: col as u8 };
-                spawn_text(row, "0", 13.0, INK, Some(role), Some(*width));
+                spawn_figure(row, "0", 15.0, INK, role, Some(*width));
             }
         });
 }
@@ -3173,7 +3241,7 @@ fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, ico
                 for (index, name) in METRIC_NAMES.iter().enumerate() {
                     let index = index as u8;
                     let role = Some(PgText::Metric(index));
-                    spawn_small_button(metrics, PgButton::Metric(index), name, 132.0, 28.0, role);
+                    spawn_small_button(metrics, PgButton::Metric(index), name, 116.0, 28.0, role);
                 }
             });
         panel
@@ -3186,8 +3254,8 @@ fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, ico
                 ..default()
             })
             .with_children(|head| {
-                spawn_text(head, "", 13.0, INK, Some(PgText::GraphCaption), None);
-                spawn_text(head, "", 13.0, LABEL_INK, Some(PgText::GraphReadout), None);
+                spawn_text(head, "", 14.0, INK, Some(PgText::GraphCaption), None);
+                spawn_text(head, "", 14.0, LABEL_INK, Some(PgText::GraphReadout), None);
             });
         panel
             .spawn(Node {
@@ -3228,7 +3296,7 @@ fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, ico
                             BorderColor::all(INK),
                             FocusPolicy::Pass,
                         ));
-                        spawn_text(entry, "", 12.0, INK, Some(PgText::LegendName(slot)), None);
+                        spawn_figure(entry, "", 14.0, INK, PgText::LegendName(slot), None);
                     });
                 }
             });
@@ -3264,7 +3332,7 @@ fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, ico
                                 ..default()
                             })
                             .with_children(|cell| {
-                                spawn_text(cell, "0", 12.0, INK, Some(PgText::GraphY(index)), None);
+                                spawn_figure(cell, "0", 13.0, INK, PgText::GraphY(index), None);
                             });
                         }
                     });
@@ -3278,7 +3346,7 @@ fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, ico
                         },
                         BackgroundColor(Color::srgb(0.16, 0.22, 0.24)),
                         BorderColor::all(PARCHMENT_EDGE),
-                        NoChrome,
+                        SteelBox::plain(),
                     ))
                     .with_children(|frame| {
                         frame.spawn((
@@ -3348,7 +3416,7 @@ fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, ico
                             ..default()
                         })
                         .with_children(|cell| {
-                            spawn_text(cell, "00:00", 12.0, INK, Some(PgText::GraphX(index)), None);
+                            spawn_figure(cell, "00:00", 13.0, INK, PgText::GraphX(index), None);
                         });
                     }
                 });
@@ -3356,20 +3424,30 @@ fn spawn_graphs(parent: &mut ChildSpawnerCommands<'_>, graph: Handle<Image>, ico
     });
 }
 
-/// The Units tab's number columns: heading and width (BUG-435).
+/// The Units tab's number columns: heading and width (BUG-435). The last holds a name.
 const UNIT_COLUMNS: [(&str, f32); UNIT_COLS] = [
-    ("Built", 52.0),
+    ("Built", 48.0),
     ("Lost", 48.0),
-    ("Kills", 52.0),
-    ("Inf DMG", 76.0),
-    ("Veh DMG", 76.0),
-    ("DMG Taken", 84.0),
-    ("Eff %", 64.0),
-    ("Vet", 44.0),
-    ("Most Damage From", 160.0),
+    ("Kills", 48.0),
+    ("Inf DMG", 72.0),
+    ("Veh DMG", 72.0),
+    ("DMG Taken", 76.0),
+    ("Eff %", 60.0),
+    ("Vet", 48.0),
+    ("Most Damage From", 200.0),
 ];
-const UNIT_NAME_W: f32 = 220.0;
-const UNIT_ROW_H: f32 = 26.0;
+const UNIT_NAME_W: f32 = 270.0;
+const UNIT_ROW_H: f32 = 28.0;
+
+/// The cell of column `col` in a row of units.
+fn spawn_unit_cell(line: &mut ChildSpawnerCommands<'_>, role: PgText, col: usize, width: f32) {
+    if col + 1 == UNIT_COLS {
+        line.spawn(Node { width: Val::Px(8.0), flex_shrink: 0.0, ..default() });
+        spawn_text(line, "0", 14.0, INK, Some(role), Some(width));
+    } else {
+        spawn_figure(line, "0", 15.0, INK, role, Some(width));
+    }
+}
 
 fn spawn_units(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
     spawn_panel(parent, 3).with_children(|panel| {
@@ -3390,7 +3468,7 @@ fn spawn_unit_table(parent: &mut ChildSpawnerCommands<'_>, vehicle: bool, rows: 
             ..default()
         })
         .with_children(|table| {
-            spawn_text(table, "", 15.0, INK, Some(PgText::UnitTitle { vehicle }), None);
+            spawn_text(table, "", 18.0, INK, Some(PgText::UnitTitle { vehicle }), None);
             spawn_unit_header(table);
             for row in 0..rows {
                 spawn_unit_row(table, vehicle, row as u8, false);
@@ -3404,21 +3482,25 @@ fn spawn_unit_header(parent: &mut ChildSpawnerCommands<'_>) {
         .spawn((
             Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(22.0),
+                height: Val::Px(24.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(6.0),
+                column_gap: Val::Px(TABLE_GAP),
                 padding: UiRect::horizontal(Val::Px(4.0)),
                 ..default()
             },
-            BackgroundColor(PAGE_BAND),
+            table_head(),
         ))
         .with_children(|row| {
-            spawn_text(row, "Unit", 12.0, INK, None, Some(UNIT_NAME_W));
-            for (title, width) in UNIT_COLUMNS {
-                spawn_text(row, title, 12.0, INK, None, Some(width));
+            spawn_text(row, "Unit", 13.0, LABEL_INK, None, Some(UNIT_NAME_W));
+            for (title, width) in &UNIT_COLUMNS[..UNIT_COLS - 1] {
+                spawn_heading(row, title, *width);
             }
+            let (title, width) = UNIT_COLUMNS[UNIT_COLS - 1];
+            row.spawn(Node { width: Val::Px(8.0), flex_shrink: 0.0, ..default() });
+            spawn_text(row, title, 13.0, LABEL_INK, None, Some(width));
         });
+    spawn_flat_rule(parent);
 }
 
 fn spawn_unit_row(parent: &mut ChildSpawnerCommands<'_>, vehicle: bool, row: u8, total: bool) {
@@ -3428,18 +3510,18 @@ fn spawn_unit_row(parent: &mut ChildSpawnerCommands<'_>, vehicle: bool, row: u8,
         flex_shrink: 0.0,
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::Center,
-        column_gap: Val::Px(6.0),
+        column_gap: Val::Px(TABLE_GAP),
         padding: UiRect::horizontal(Val::Px(4.0)),
         ..default()
     };
     if total {
+        spawn_flat_rule(parent);
         parent
-            .spawn((node, BackgroundColor(PAGE_BAND)))
+            .spawn((node, table_head()))
             .with_children(|line| {
-                spawn_text(line, "Total", 13.0, INK, None, Some(UNIT_NAME_W));
+                spawn_text(line, "Total", 15.0, INK, None, Some(UNIT_NAME_W));
                 for (col, (_, width)) in UNIT_COLUMNS.iter().enumerate() {
-                    let role = PgText::UnitTotal { vehicle, col: col as u8 };
-                    spawn_text(line, "0", 13.0, INK, Some(role), Some(*width));
+                    spawn_unit_cell(line, PgText::UnitTotal { vehicle, col: col as u8 }, col, *width);
                 }
             });
         return;
@@ -3448,6 +3530,7 @@ fn spawn_unit_row(parent: &mut ChildSpawnerCommands<'_>, vehicle: bool, row: u8,
         .spawn((
             PgRow::Unit { vehicle, row },
             node,
+            SteelBox::plain(),
             BackgroundColor(PAGE_WASH),
         ))
         .with_children(|line| {
@@ -3466,15 +3549,14 @@ fn spawn_unit_row(parent: &mut ChildSpawnerCommands<'_>, vehicle: bool, row: u8,
                 spawn_text(
                     name,
                     "",
-                    13.0,
+                    15.0,
                     INK,
                     Some(PgText::UnitName { vehicle, row }),
                     Some(UNIT_NAME_W - 30.0),
                 );
             });
             for (col, (_, width)) in UNIT_COLUMNS.iter().enumerate() {
-                let role = PgText::UnitCell { vehicle, row, col: col as u8 };
-                spawn_text(line, "0", 13.0, INK, Some(role), Some(*width));
+                spawn_unit_cell(line, PgText::UnitCell { vehicle, row, col: col as u8 }, col, *width);
             }
         });
 }
@@ -3516,7 +3598,7 @@ fn spawn_construction(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank)
                             BackgroundColor(build_kind_color(kind)),
                             BorderColor::all(INK),
                         ));
-                        spawn_text(key, kind.label(), 12.0, LABEL_INK, None, None);
+                        spawn_text(key, kind.label(), 14.0, LABEL_INK, None, None);
                     });
                 }
             });
@@ -3537,10 +3619,10 @@ fn spawn_construction(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank)
     });
 }
 
-const BUILD_TIME_W: f32 = 40.0;
-const BUILD_NAME_W: f32 = 150.0;
-const BUILD_COST_W: f32 = 88.0;
-const BUILD_FLOAT_W: f32 = 96.0;
+const BUILD_TIME_W: f32 = 42.0;
+const BUILD_NAME_W: f32 = 190.0;
+const BUILD_COST_W: f32 = 92.0;
+const BUILD_FLOAT_W: f32 = 104.0;
 
 fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
     parent
@@ -3558,6 +3640,7 @@ fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
                 border: UiRect::all(Val::Px(1.5)),
                 ..default()
             },
+            SteelBox::plated(Chrome::Auto),
             BackgroundColor(PAGE_WASH),
             BorderColor::all(PARCHMENT_EDGE),
         ))
@@ -3579,7 +3662,7 @@ fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
                         ..default()
                     })
                     .with_children(|name| {
-                        spawn_text(name, "", 15.0, INK, Some(PgText::BuildPlayer(col)), None);
+                        spawn_text(name, "", 17.0, INK, Some(PgText::BuildPlayer(col)), None);
                     });
                     spawn_small_button(head, PgButton::BuildPlayer { col, forward: true }, ">", 30.0, 24.0, None);
                 });
@@ -3596,7 +3679,7 @@ fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
                     scroll
                         .spawn(Node { flex_grow: 1.0, ..default() })
                         .with_children(|range| {
-                            spawn_text(range, "", 12.0, LABEL_INK, Some(PgText::BuildRange(col)), None);
+                            spawn_text(range, "", 14.0, LABEL_INK, Some(PgText::BuildRange(col)), None);
                         });
                     spawn_small_button(scroll, PgButton::BuildScroll { col, down: false }, "Up", 52.0, 22.0, None);
                     spawn_small_button(scroll, PgButton::BuildScroll { col, down: true }, "Down", 60.0, 22.0, None);
@@ -3605,21 +3688,22 @@ fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
                 .spawn((
                     Node {
                         width: Val::Percent(100.0),
-                        height: Val::Px(18.0),
+                        height: Val::Px(20.0),
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(6.0),
                         ..default()
                     },
-                    BackgroundColor(PAGE_BAND),
+                    table_head(),
                 ))
                 .with_children(|head| {
-                    spawn_text(head, "Time", 12.0, INK, None, Some(BUILD_TIME_W));
+                    spawn_heading(head, "Time", BUILD_TIME_W);
                     head.spawn(Node { width: Val::Px(36.0), flex_shrink: 0.0, ..default() });
-                    spawn_text(head, "Purchase", 12.0, INK, None, Some(BUILD_NAME_W));
-                    spawn_text(head, "Cost", 12.0, INK, None, Some(BUILD_COST_W));
-                    spawn_text(head, "Bank After", 12.0, INK, None, Some(BUILD_FLOAT_W));
+                    spawn_text(head, "Purchase", 13.0, LABEL_INK, None, Some(BUILD_NAME_W));
+                    spawn_heading(head, "Cost", BUILD_COST_W);
+                    spawn_heading(head, "Bank After", BUILD_FLOAT_W);
                 });
+            spawn_flat_rule(column);
             for row in 0..BUILD_ROWS as u8 {
                 column
                     .spawn((
@@ -3635,7 +3719,7 @@ fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
                         },
                     ))
                     .with_children(|line| {
-                        spawn_text(line, "", 12.0, INK, Some(PgText::BuildTime { col, row }), Some(BUILD_TIME_W));
+                        spawn_figure(line, "", 14.0, INK, PgText::BuildTime { col, row }, Some(BUILD_TIME_W));
                         line.spawn((
                             PgSwatch::Build { col, row },
                             Node {
@@ -3650,9 +3734,9 @@ fn spawn_build_column(parent: &mut ChildSpawnerCommands<'_>, col: u8) {
                             FocusPolicy::Pass,
                         ));
                         spawn_icon(line, PgPortrait::Build { col, row }, 20.0);
-                        spawn_text(line, "", 12.0, INK, Some(PgText::BuildName { col, row }), Some(BUILD_NAME_W));
-                        spawn_text(line, "", 12.0, INK, Some(PgText::BuildCost { col, row }), Some(BUILD_COST_W));
-                        spawn_text(line, "", 12.0, INK, Some(PgText::BuildFloat { col, row }), Some(BUILD_FLOAT_W));
+                        spawn_text(line, "", 14.0, INK, Some(PgText::BuildName { col, row }), Some(BUILD_NAME_W));
+                        spawn_figure(line, "", 14.0, INK, PgText::BuildCost { col, row }, Some(BUILD_COST_W));
+                        spawn_figure(line, "", 14.0, INK, PgText::BuildFloat { col, row }, Some(BUILD_FLOAT_W));
                     });
             }
         });
@@ -3663,6 +3747,7 @@ fn spawn_footer(parent: &mut ChildSpawnerCommands<'_>) {
         .spawn(Node {
             width: Val::Percent(100.0),
             height: Val::Px(56.0),
+            flex_shrink: 0.0,
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
             column_gap: Val::Px(8.0),
@@ -3670,8 +3755,8 @@ fn spawn_footer(parent: &mut ChildSpawnerCommands<'_>) {
             ..default()
         })
         .with_children(|footer| {
-            spawn_button(footer, PgButton::CloseStats, "Close", 176.0, None);
-            spawn_button(footer, PgButton::QuitStats, "Quit Match", 280.0, None);
+            spawn_button(footer, PgButton::CloseStats, "Close", 176.0);
+            spawn_button(footer, PgButton::QuitStats, "Quit Match", 176.0);
             footer.spawn(Node {
                 flex_grow: 1.0,
                 ..default()
@@ -3686,19 +3771,13 @@ fn spawn_footer(parent: &mut ChildSpawnerCommands<'_>) {
                         border: UiRect::all(Val::Px(1.5)),
                         ..default()
                     },
+                    SteelBox::plated(Chrome::Auto),
                     BackgroundColor(PARCHMENT),
                     BorderColor::all(PARCHMENT_EDGE),
                 ))
                 .with_children(|strip| {
-                    spawn_text(strip, "Map", 14.0, INK, Some(PgText::FooterMap), None);
-                    spawn_text(
-                        strip,
-                        "00:00:00",
-                        14.0,
-                        INK,
-                        Some(PgText::FooterDuration),
-                        None,
-                    );
+                    spawn_text(strip, "Map", 15.0, INK, Some(PgText::FooterMap), None);
+                    spawn_figure(strip, "00:00:00", 15.0, INK, PgText::FooterDuration, None);
                 });
         });
 }
@@ -3729,33 +3808,8 @@ fn spawn_panel<'a>(parent: &'a mut ChildSpawnerCommands<'_>, tab: u8) -> EntityC
     ))
 }
 
-fn spawn_button(
-    parent: &mut ChildSpawnerCommands<'_>,
-    kind: PgButton,
-    label: &str,
-    width: f32,
-    role: Option<PgText>,
-) {
-    parent
-        .spawn((
-            Button,
-            kind,
-            Node {
-                width: Val::Px(width),
-                height: Val::Px(36.0),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(STEEL_BTN),
-            BorderColor::all(STEEL_EDGE),
-            FocusPolicy::Block,
-        ))
-        .with_children(|button| {
-            spawn_text(button, label, 14.0, PAPER, role, None);
-        });
+fn spawn_button(parent: &mut ChildSpawnerCommands<'_>, kind: PgButton, label: &str, width: f32) {
+    button(parent, (kind, look_of(kind)), label, (), Val::Px(width), 38.0, 17.0, ROW_BG, STEEL_EDGE);
 }
 
 fn spawn_text(
@@ -3787,6 +3841,47 @@ fn spawn_text(
     }
 }
 
+/// A figure. In a column it stands at the right, under the heading of [`spawn_heading`].
+fn spawn_figure(parent: &mut ChildSpawnerCommands<'_>, text: &str, size: f32, color: Color, role: PgText, width: Option<f32>) {
+    let figure = (
+        Text::new(text),
+        TextFont { font_size: FontSize::Px(size), ..default() },
+        TextColor(color),
+        TextLayout::no_wrap(),
+        Face::Strong,
+        role,
+        Pickable::IGNORE,
+    );
+    match width {
+        Some(width) => _ = parent.spawn(figure_column(width)).with_child(figure),
+        None => _ = parent.spawn((figure, Node { flex_shrink: 0.0, ..default() })),
+    }
+}
+
+/// What holds a figure at the right of its column: a line that does not wrap has no width of its
+/// own to be set right in.
+fn figure_column(width: f32) -> impl Bundle {
+    let node = Node { width: Val::Px(width), flex_shrink: 0.0, justify_content: JustifyContent::FlexEnd, ..default() };
+    (node, Pickable::IGNORE)
+}
+
+/// The heading of a column of figures.
+fn spawn_heading(parent: &mut ChildSpawnerCommands<'_>, title: &str, width: f32) {
+    parent.spawn(figure_column(width)).with_child((
+        Text::new(title),
+        TextFont { font_size: FontSize::Px(13.0), ..default() },
+        TextColor(LABEL_INK),
+        TextLayout::no_wrap(),
+        Face::Strong,
+        Pickable::IGNORE,
+    ));
+}
+
+/// The line under the headings of a table where they have no band behind them.
+fn spawn_flat_rule(parent: &mut ChildSpawnerCommands<'_>) {
+    parent.spawn((OnlyIn::Flat, Node { width: Val::Percent(100.0), flex_shrink: 0.0, ..default() })).with_children(hairline);
+}
+
 fn kv_line(parent: &mut ChildSpawnerCommands<'_>, label: &str, value: &str, role: PgText, color: Color) {
     parent
         .spawn(Node {
@@ -3798,47 +3893,16 @@ fn kv_line(parent: &mut ChildSpawnerCommands<'_>, label: &str, value: &str, role
         })
         .with_children(|row| {
             spawn_text(row, label, 15.0, MUTED, None, None);
-            spawn_text(row, value, 16.0, color, Some(role), None);
+            spawn_figure(row, value, 18.0, color, role, None);
         });
 }
 
 fn labeled(parent: &mut ChildSpawnerCommands<'_>, label: &str, value: &str, role: PgText) {
-    parent
-        .spawn(Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(1.0),
-            ..default()
-        })
-        .with_children(|col| {
-            spawn_text(col, label, 12.0, INK, None, None);
-            spawn_text(col, value, 15.0, INK, Some(role), None);
-        });
-}
-
-fn hairline(parent: &mut ChildSpawnerCommands<'_>) {
-    parent.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(1.0),
-            margin: UiRect::vertical(Val::Px(3.0)),
-            ..default()
-        },
-        BackgroundColor(STEEL_EDGE),
-    ));
-}
-
-/// A thin ink rule on the parchment.
-fn ink_rule(parent: &mut ChildSpawnerCommands<'_>) {
-    parent.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(1.0),
-            flex_shrink: 0.0,
-            margin: UiRect::vertical(Val::Px(3.0)),
-            ..default()
-        },
-        BackgroundColor(HAIRLINE_INK),
-    ));
+    let node = Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, ..default() };
+    parent.spawn(node).with_children(|col| {
+        spawn_text(col, label, 13.0, LABEL_INK, None, None);
+        spawn_figure(col, value, 19.0, INK, role, None);
+    });
 }
 
 fn spawn_icon(parent: &mut ChildSpawnerCommands<'_>, marker: impl Bundle, size: f32) {
@@ -3873,6 +3937,7 @@ fn spawn_small_button(
         .spawn((
             Button,
             kind,
+            look_of(kind),
             Node {
                 width: Val::Px(width),
                 height: Val::Px(height),
@@ -3882,12 +3947,12 @@ fn spawn_small_button(
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(STEEL_BTN),
+            BackgroundColor(ROW_BG),
             BorderColor::all(STEEL_EDGE),
             FocusPolicy::Block,
         ))
         .with_children(|button| {
-            spawn_text(button, label, 13.0, PAPER, role, None);
+            spawn_text(button, label, 15.0, PAPER, role, None);
         });
 }
 
@@ -3968,14 +4033,14 @@ mod tests {
     /// anti-aliased, with no text baked into the raster.
     #[test]
     fn graph_image_draws_blueprint_grid_and_thick_player_lines() {
-        let blank = raster_match_graph(&[], 2000.0);
+        let blank = raster_match_graph(&[], 2000.0, ChartPaper::MINT);
         let image = blueprint_image(blank.clone());
         assert_eq!(crate::engine_helpers::pixels(&image).len(), (GRAPH_W * GRAPH_H * 4) as usize);
-        assert!(count_color(crate::engine_helpers::pixels(&image), PX_PAPER) > 100_000, "mint blueprint paper");
-        assert!(count_color(crate::engine_helpers::pixels(&image), PX_GRID) > 5_000, "graph-paper grid");
-        assert!(count_color(crate::engine_helpers::pixels(&image), PX_GRID_MAJOR) > 5_000, "major grid");
-        assert!(count_color(crate::engine_helpers::pixels(&image), PX_AXIS) > 4_000, "red axes");
-        assert_eq!(count_color(crate::engine_helpers::pixels(&image), PX_INK), 0, "labels are UI text, not raster");
+        assert!(count_color(crate::engine_helpers::pixels(&image), ChartPaper::MINT.paper) > 100_000, "mint blueprint paper");
+        assert!(count_color(crate::engine_helpers::pixels(&image), ChartPaper::MINT.grid) > 5_000, "graph-paper grid");
+        assert!(count_color(crate::engine_helpers::pixels(&image), ChartPaper::MINT.grid_major) > 5_000, "major grid");
+        assert!(count_color(crate::engine_helpers::pixels(&image), ChartPaper::MINT.axis) > 4_000, "red axes");
+        assert_eq!(count_color(crate::engine_helpers::pixels(&image), ChartPaper::MINT.ink), 0, "labels are UI text, not raster");
         let ImageSampler::Descriptor(sampler) = &image.sampler else { panic!("sampler") };
         assert!(matches!(sampler.mag_filter, ImageFilterMode::Linear), "filtered, not blocky");
 
@@ -3990,7 +4055,7 @@ mod tests {
         // A flat line at half height: a full-colour core several pixels thick with
         // partly-covered pixels at its edges.
         let blue = [20, 48, 230];
-        let lined = raster_match_graph(&[GraphSeries { color: blue, values: vec![1000.0; 6] }], 2000.0);
+        let lined = raster_match_graph(&[GraphSeries { color: blue, values: vec![1000.0; 6] }], 2000.0, ChartPaper::MINT);
         assert!(count_blue(&lined) > count_blue(&blank) + 5_000, "a long thick line");
         let x = GRAPH_W as usize / 3;
         let column: Vec<[u8; 3]> = (0..GRAPH_H as usize).map(|y| pixel(&lined, x, y)).collect();

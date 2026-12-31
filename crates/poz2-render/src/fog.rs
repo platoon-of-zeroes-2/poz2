@@ -698,6 +698,7 @@ pub fn update_fog_shroud(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut shrouds: Query<&mut Visibility, With<FogShroudMesh>>,
+    mut jumped: crate::battlefield_jump::Jumped,
 ) {
     let viewer = match effective_fog_pov(sim.fog_pov, replay.as_deref()) {
         FogPov::ObserverAll => None,
@@ -705,6 +706,7 @@ pub fn update_fog_shroud(
         FogPov::Team1Red => Some(1u8),
     };
 
+    let jumped = jumped.take();
     // The sheet carries the territory layer, so it stays up for the observer too.
     for mut vis in &mut shrouds {
         if *vis != Visibility::Visible {
@@ -730,9 +732,18 @@ pub fn update_fog_shroud(
     let mut clear_linger = false;
     match viewer {
         None => {
-            if let ViewLatch::Active(prev) = fog.latch {
-                fog.latch = ViewLatch::Hidden(prev);
-                due = true;
+            match fog.latch {
+                ViewLatch::Active(prev) => {
+                    fog.latch = ViewLatch::Hidden(prev);
+                    due = true;
+                }
+                // A replay opens on the whole map: there is no shroud to lift off it.
+                ViewLatch::Unseen => {
+                    fog.latch = ViewLatch::Hidden(0);
+                    snap = true;
+                    due = true;
+                }
+                ViewLatch::Hidden(_) => {}
             }
         }
         Some(team) => {
@@ -745,7 +756,11 @@ pub fn update_fog_shroud(
             // Team changes snap so one side's revealed ground never eases into the other's.
             // Startup snaps too, so the first frame already shows the base clear and the
             // rest of the map shrouded. Same-team resume eases, the moving-vision case.
-            snap = startup || (prev_team.is_some() && prev_team != Some(team));
+            // So does another moment of the match, where nothing was seen a second ago.
+            if jumped {
+                fog.vision_inputs = None;
+            }
+            snap = startup || jumped || (prev_team.is_some() && prev_team != Some(team));
             clear_linger = snap && !startup;
             fog.latch = ViewLatch::Active(team);
             due |= snap || resume || startup;
@@ -5818,6 +5833,45 @@ pub(crate) mod tests {
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_secs_f32(secs));
         world.run_system_once(update_fog_shroud).expect("fog frame");
+    }
+
+    /// A replay opens on the whole map: its first frame has no shroud, nor the ground past the
+    /// edge of the map.
+    #[test]
+    fn an_observer_sees_the_whole_map_from_the_first_frame() {
+        let (mut world, _) = m66_fog_world((0.0, 70.0));
+        world.resource_mut::<SimResource>().fog_pov = FogPov::ObserverAll;
+        m66_fog_frame(&mut world, 0.016);
+        let fog = world.resource::<FogShroudState>();
+        assert!(fog.current_alpha.iter().all(|a| *a == 0.0) && fog.offmap_alpha == 0.0);
+        // Resumed live, the player's own fog lies there at once.
+        world.resource_mut::<SimResource>().fog_pov = FogPov::Team1Red;
+        m66_fog_frame(&mut world, 0.016);
+        assert!(m66_alpha_at(&world, 0.0, 70.0) > 0.5 * FOG_ALPHA);
+    }
+
+    /// After a jump to another moment nothing is remembered of what was seen before it.
+    #[test]
+    fn a_jump_leaves_no_ground_unveiled_behind() {
+        use crate::battlefield_jump::world_jumped;
+        for jump in [false, true] {
+            let (mut world, id) = m66_fog_world((0.0, 70.0));
+            m66_fog_frame(&mut world, 0.05);
+            assert_eq!(m66_alpha_at(&world, 0.0, 70.0), 0.0, "he stands there");
+            let world_now = &mut world.resource_mut::<SimResource>().into_inner().world;
+            world_now.tick += 1;
+            world_now.squads.get_mut(&id).unwrap().z = -90.0;
+            if jump {
+                world_jumped(&mut world.commands());
+                world.flush();
+            }
+            // The same system every frame, as in the client: it has to notice the jump itself.
+            let mut frame = Schedule::default();
+            frame.add_systems(update_fog_shroud);
+            frame.run(&mut world);
+            let fogged = m66_alpha_at(&world, 0.0, 70.0) > 0.5 * FOG_ALPHA;
+            assert_eq!(fogged, jump, "ground just left stays clear for a moment, but not over a jump");
+        }
     }
 
     fn m66_alpha_at(world: &World, x: f32, z: f32) -> f32 {

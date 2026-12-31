@@ -684,7 +684,7 @@ pub(crate) fn step_fx_sprite(sprite: &mut ExplosionFxSprite, pos: &mut Vec3, dt:
 #[allow(clippy::type_complexity)]
 pub(crate) fn animate_explosion_fx_sprites(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     fx: Option<Res<ExplosionFxAssets>>,
     cams: Query<&GlobalTransform, With<RtsCamera>>,
     mut sprites: Query<(
@@ -695,7 +695,7 @@ pub(crate) fn animate_explosion_fx_sprites(
         &mut Mesh3d,
     )>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     let cam = cams.iter().next().map(|g| g.translation());
     for (ent, mut sprite, mut tf, mut mat, mut mesh) in &mut sprites {
         let mut pos = tf.translation;
@@ -1570,7 +1570,7 @@ fn strike_told_height(world: &SimWorld, sky: Option<&Skyline>, s: &StrikeSnapsho
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn sync_directional_strikes(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
@@ -1587,7 +1587,7 @@ pub(crate) fn sync_directional_strikes(
     >,
 ) {
     let world = &sim.world;
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.1) };
     // M85: the lead every round flies by. A network client keeps no accumulator, so its
     // planes flew in 8 Hz steps.
     let lead = interp.map_or(0.0, |i| i.ordnance_lead);
@@ -1754,7 +1754,7 @@ pub(crate) fn loiter_sweep_radius(radius: f32, t: f32) -> f32 {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn sync_loiter_strikes(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
@@ -1775,7 +1775,7 @@ pub(crate) fn sync_loiter_strikes(
         return;
     }
     let t = time.elapsed_secs();
-    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    let dt = if sim.paused { 0.0 } else { time.frame_secs(0.1) };
     let lead = interp.map_or(0.0, |i| i.ordnance_lead);
     let viewer = pov_team(sim.fog_pov);
 
@@ -2152,12 +2152,12 @@ pub(crate) fn spawn_tank_cookoff(
 /// Flicker and fade the tank fire lights, throw and drop blown turrets, settle hulls.
 pub(crate) fn animate_tank_destruction(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     mut lights: Query<(Entity, &mut TankFireLight, &mut PointLight)>,
     mut turrets: Query<(Entity, &mut TurretBlowOff, &mut Transform), Without<HullSettle>>,
     mut hulls: Query<(Entity, &mut HullSettle, &mut Transform), Without<TurretBlowOff>>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (ent, mut l, mut light) in &mut lights {
         l.age += dt;
         if l.age >= l.life {
@@ -2611,7 +2611,7 @@ pub(crate) fn step_building_fire_sprite(sprite: &mut BuildingFireSprite, pos: &m
 #[allow(clippy::type_complexity)]
 pub(crate) fn animate_building_fire_sprites(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     fx: Option<Res<BuildingFireFxAssets>>,
     mut sprites: Query<(
@@ -2625,7 +2625,7 @@ pub(crate) fn animate_building_fire_sprites(
     if sim.paused {
         return;
     }
-    let dt = time.delta_secs().clamp(0.0, 0.1);
+    let dt = time.frame_secs(0.1);
     for (ent, mut sprite, mut tf, mut mat, mut mesh) in &mut sprites {
         let mut pos = tf.translation;
         let (alive, size, alpha) = step_building_fire_sprite(&mut sprite, &mut pos, dt);

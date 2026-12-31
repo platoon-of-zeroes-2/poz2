@@ -13,21 +13,21 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
 use poz2_net::SlotController;
 use serde::Deserialize;
 
 use super::online::OnlineState;
 use super::widgets::{button, row, set_color, set_text, text};
+use super::window::{column, shade};
 use super::{
     OptionsTab,
-    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, NetMode, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, TextEditTarget,
+    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, NetMode, PAPER, ROW_BG, STEEL_EDGE, TextEditTarget,
     UserProfileStore, button_hover_style, clean_name, local_slot_index, persist_profiles, sanitize_display_name, set_display,
-    spawn_paper_header,
 };
 use crate::gui::OptionsModalState;
 use crate::ui_button::Interaction;
 use crate::main_menu::MainMenu;
+use crate::ui_theme::{Skin, ThemedButton, hairline, sheet};
 
 /// The name of a player who never picked one.
 pub(crate) const DEFAULT_PLAYER_NAME: &str = "Commander";
@@ -404,63 +404,46 @@ impl ProfileSetup {
     }
 }
 
+/// Open the popup for the tour, or keep it from opening by itself.
+pub(crate) fn stage_profile_setup(lobby: &mut LobbyState, setup: &mut ProfileSetup, open: bool) {
+    lobby.profiles.profile_setup_dismissed = true;
+    setup.open = open;
+}
+
 pub(crate) fn spawn_profile_setup(mut commands: Commands) {
-    commands
-        .spawn((
-            ProfileSetupRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                display: Display::None,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.78)),
-            FocusPolicy::Block,
-            GlobalZIndex(SETUP_Z),
-        ))
-        .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: Val::Px(640.0),
-                    max_width: Val::Percent(96.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(12.0),
-                    padding: UiRect::all(Val::Px(18.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(BRASS),
-            ))
-            .with_children(|p| {
+    commands.spawn((ProfileSetupRoot, shade(SETUP_Z))).with_children(|root| {
+        let node = Node {
+            width: Val::Px(660.0),
+            max_width: Val::Percent(96.0),
+            padding: UiRect::all(Val::Px(crate::gui::OPTIONS_FRAME_PX)),
+            ..column(0.0)
+        };
+        sheet(root, Skin::Window, node, (), |frame| {
+            let node = Node { padding: UiRect::axes(Val::Px(22.0), Val::Px(16.0)), ..column(10.0) };
+            frame.spawn((Skin::Slate, node, BackgroundColor(Color::NONE))).with_children(|p| {
                 let full = Val::Percent(100.0);
                 let host = ProfileHost::Setup;
-                spawn_paper_header(p, "PROFILE SETUP");
-                text(p, "DISPLAY NAME", 16.0, BRASS, None, ());
-                text(p, "What other players see in lobbies, matches and on the ladder.", 13.0, PAPER, None, ());
+                text(p, "PROFILE SETUP", 30.0, PAPER, None, ());
+                hairline(p);
+                text(p, "DISPLAY NAME", 17.0, BRASS, None, ());
+                text(p, "What other players see in lobbies, matches and on the ladder.", 14.0, PAPER, None, ());
                 button(p, (ProfileButton::Name, host), "", (ProfileText::Name, host), full, 46.0, 20.0, ROW_BG, BRASS);
-                text(p, "", 13.0, BRASS, None, (ProfileText::Note, host));
-                text(p, "STEAM (RECOMMENDED)", 16.0, BRASS, None, ());
-                text(
-                    p,
-                    "Imports your CoH2 rank, reserves your name and gets your profile back on another computer.",
-                    13.0,
-                    PAPER,
-                    None,
-                    (),
-                );
-                button(p, (ProfileButton::LinkSteam, host), "LINK STEAM ACCOUNT", (), full, 46.0, 18.0, ROW_BG, BRASS);
-                text(p, "", 13.0, MUTED, None, (ProfileText::Link, host));
+                text(p, "", 14.0, BRASS, None, (ProfileText::Note, host));
+                text(p, "STEAM (RECOMMENDED)", 17.0, BRASS, None, ());
+                let why = "Imports your CoH2 rank, reserves your name and gets your profile back on another computer.";
+                text(p, why, 14.0, PAPER, None, ());
+                button(p, (ProfileButton::LinkSteam, host), LINK_CAPTION, (), full, 46.0, 18.0, ROW_BG, BRASS);
+                text(p, "", 14.0, MUTED, None, (ProfileText::Link, host));
+                hairline(p);
                 p.spawn(Node { justify_content: JustifyContent::FlexEnd, ..row(10.0) }).with_children(|r| {
-                    button(r, (ProfileButton::Later, host), "LATER", (), Val::Px(140.0), 48.0, 16.0, ROW_BG, STEEL_EDGE);
-                    let save = "SAVE & CONTINUE";
-                    button(r, (ProfileButton::Save, host), save, (), Val::Px(260.0), 48.0, 18.0, GO, GO_EDGE);
+                    let later = (ProfileButton::Later, host, ThemedButton::Tool);
+                    button(r, later, "LATER", (), Val::Px(120.0), 48.0, 17.0, ROW_BG, STEEL_EDGE);
+                    let save = (ProfileButton::Save, host, ThemedButton::Cta);
+                    button(r, save, "SAVE & CONTINUE", (), Val::Px(260.0), 48.0, 22.0, GO, GO_EDGE);
                 });
             });
         });
+    });
 }
 
 /// The Profile tab of the Options window: the name, the Steam link and what it is worth, and
@@ -478,6 +461,7 @@ pub(crate) fn spawn_options_profile(page: &mut ChildSpawnerCommands<'_>, rows: i
         text(p, "DISPLAY NAME", 15.0, BRASS, None, ());
         text(p, "What other players see. A match under way keeps the name it started with.", 13.0, PAPER, None, ());
         button(p, (ProfileButton::Name, host), "", (ProfileText::Name, host), full, 44.0, 18.0, ROW_BG, BRASS);
+        super::own_tag::spawn_own_tag(p, 17.0);
         p.spawn(Node { height: Val::Px(6.0), ..default() });
         text(p, "STEAM ACCOUNT", 15.0, BRASS, None, ());
         text(p, "Imports your CoH2 rank and reserves your name.", 13.0, PAPER, None, ());

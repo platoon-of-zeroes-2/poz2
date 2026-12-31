@@ -259,6 +259,8 @@ struct Heading;
 fn a_switch_changes_the_faces_too() {
     for retail in [false, true] {
         let mut app = screen(false);
+        // With an installed game the test's own app has its face already.
+        app.world_mut().remove_resource::<crate::ui_font::RetailBody>();
         if retail {
             app.insert_resource(crate::ui_font::RetailBody);
         }
@@ -281,6 +283,87 @@ fn a_switch_changes_the_faces_too() {
             assert_eq!((face(&app, said), face(&app, heading)), (body.clone().into(), fonts.display.clone().into()), "{id:?}");
         }
     }
+}
+
+/// Running text on a row that is pressed whole is in the same face before a switch as after one.
+#[test]
+fn a_row_keeps_the_running_face_in_steel() {
+    #[derive(Component)]
+    struct Under;
+    let mut app = screen(false);
+    assert!(app.is_plugin_added::<crate::typography::TypographyPlugin>(), "what gives headings the serif");
+    app.insert_resource(crate::ui_font::RetailBody);
+    let title = app.world_mut().resource_mut::<Assets<Font>>().add(Font::from_bytes(DISPLAY_FACE.to_vec()));
+    app.insert_resource(crate::hud_panels::BoldUiFont(title));
+    wear(&mut app, UiThemeId::ClassicGunmetal);
+    let root = with::<ThemeRoot>(&mut app)[0];
+    app.world_mut().commands().entity(root).with_children(|root| {
+        root.spawn((Button, Node::default())).with_children(|row| {
+            text(row, "What it does", 14.0, PAPER, None, (Under, Face::Body));
+        });
+    });
+    settle(&mut app);
+    let under = with::<Under>(&mut app)[0];
+    let face = |app: &App| app.world().get::<TextFont>(under).unwrap().font.clone();
+    assert_eq!(face(&app), FontSource::default());
+    wear(&mut app, UiThemeId::SmokedMinimal);
+    wear(&mut app, UiThemeId::ClassicGunmetal);
+    assert_eq!(face(&app), FontSource::default());
+}
+
+/// A list with a line on every row has no plates, and its chosen row still says so.
+#[test]
+fn a_chosen_row_is_lit_in_every_theme_and_has_no_plate() {
+    assert_eq!(ThemedButton::Row.plate(), None);
+    for id in UiThemeId::ALL {
+        let palette = UiTheme { id }.palette(Ground::Sheet);
+        let [quiet, on] = [Tone::Quiet, Tone::On].map(|tone| palette.button(ThemedButton::Row, tone, Interaction::None));
+        assert_eq!((quiet.light, quiet.edge), (None, Color::NONE), "{id:?}");
+        assert!(on.light.is_some_and(|(light, _)| light == Light::Beam) && on.edge == palette.accent, "{id:?}");
+        let under = palette.button(ThemedButton::Row, Tone::Quiet, Interaction::Hovered);
+        assert!(under.light.is_some() && under.light != on.light, "{id:?}");
+    }
+}
+
+/// A button over the battlefield is read on snow as well as in a wood at night.
+#[test]
+fn a_pill_is_readable_over_any_ground() {
+    for id in UiThemeId::ALL {
+        let palette = UiTheme { id }.palette(Ground::Dark);
+        for (tone, pointer) in [(Tone::Quiet, Interaction::None), (Tone::Quiet, Interaction::Hovered), (Tone::On, Interaction::None)] {
+            let paint = palette.button(ThemedButton::Pill, tone, pointer);
+            for ground in [Color::srgb(0.92, 0.94, 0.97), Color::srgb(0.45, 0.40, 0.28), Color::BLACK] {
+                let ratio = contrast(paint.ink, over(paint.fill, ground));
+                assert!(ratio >= 4.5, "{id:?} {tone:?} {pointer:?} over {ground:?}: {ratio:.1}");
+            }
+        }
+    }
+}
+
+/// The main button keeps its dark metal while there is nothing to start, on paper too.
+#[test]
+fn an_unlit_main_button_still_says_what_it_is_for() {
+    for id in UiThemeId::ALL {
+        for ground in [Ground::Sheet, Ground::Dark, Ground::Paper] {
+            let paint = UiTheme { id }.palette(ground).button(ThemedButton::Cta, Tone::Off, Interaction::None);
+            let ratio = contrast(paint.ink, Color::linear_rgb(0.09, 0.07, 0.04));
+            assert!(ratio >= 3.0, "{id:?} {ground:?}: {ratio:.1}");
+        }
+    }
+}
+
+/// The paper of a window that scrolls goes to its edge, not only to where the padding begins.
+#[test]
+fn a_window_that_scrolls_is_paper_to_the_edge() {
+    let mut world = World::new();
+    world.commands().spawn(Node::default()).with_children(|root| {
+        sheet(root, Skin::Window, Node { overflow: Overflow::scroll_y(), ..default() }, (), |_| {});
+        sheet(root, Skin::Window, Node::default(), (), |_| {});
+    });
+    world.flush();
+    let mut sheets = world.query::<(&Node, &Skin, Has<crate::ui_layout_fixes::FillsThePadding>)>();
+    let found: Vec<_> = sheets.iter(&world).map(|(node, _, whole)| (node.overflow == Overflow::scroll_y(), whole)).collect();
+    assert!(found.len() == 2 && found.contains(&(true, true)) && found.contains(&(false, false)), "{found:?}");
 }
 
 /// The dark is whole where the words stand, and ends without an edge.

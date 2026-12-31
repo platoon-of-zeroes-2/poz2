@@ -16,6 +16,7 @@ use std::f32::consts::TAU;
 use bevy::prelude::*;
 use poz2_sim::{ShotEvent, SimWorld, SquadId};
 
+use crate::battlefield_jump::BattleTime;
 use crate::battle_fx::{self, ExplosionFxAssets, ExplosionFxSprite, FxCardGeometry};
 use crate::debris_fx::chance;
 use crate::graphics_presets::{GraphicsQuality, over_cap};
@@ -402,11 +403,11 @@ pub(crate) fn scrape_sparks(
 /// Fly, bounce, cool and retire every spark.
 pub(crate) fn fly_hot_sparks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     hot: Option<Res<HotFxAssets>>,
     mut sparks: Query<(Entity, &mut HotSpark, &mut Transform, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.05);
+    let dt = time.frame_secs(0.05);
     for (entity, mut spark, mut tf, mut mat) in &mut sparks {
         spark.age += dt;
         if spark.age >= spark.life {
@@ -495,13 +496,13 @@ fn spawn_slug(commands: &mut Commands, shared: &SharedAssets, hot: &HotFxAssets,
 /// a thread of smoke, and burns out.
 pub(crate) fn fly_deflected_slugs(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     shared: Res<SharedAssets>,
     hot: Option<Res<HotFxAssets>>,
     mut slugs: Query<(Entity, &mut DeflectedSlug, &mut Transform, Option<&Children>)>,
     mut parts: Query<(&SlugPart, &mut Transform), Without<DeflectedSlug>>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.05);
+    let dt = time.frame_secs(0.05);
     let hot = hot.map(|h| h.clone()).unwrap_or_default();
     for (entity, mut slug, mut tf, children) in &mut slugs {
         slug.age += dt;
@@ -756,7 +757,7 @@ const WRECK_HALF_M: (f32, f32) = (1.5, 3.0);
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn land_armor_strikes(
     mut commands: Commands,
-    time: Res<Time>,
+    time: BattleTime,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
     options: Option<Res<GameOptions>>,
@@ -769,7 +770,7 @@ pub(crate) fn land_armor_strikes(
 ) {
     let world = &sim.world;
     for strike in &mut log.pending {
-        strike.after -= time.delta_secs();
+        strike.after -= time.frame_secs(0.25);
     }
     log.read(world, crate::pov_team(sim.fog_pov));
     if log.pending.iter().all(|s| s.after > 0.0) {

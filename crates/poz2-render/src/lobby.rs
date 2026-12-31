@@ -51,16 +51,20 @@ use crate::ui_button::{Button, Interaction};
 use crate::keybinds::KeybindOpenButton;
 use hints::Hint;
 
+pub(crate) mod army_picker;
 mod commander_card;
 pub(crate) mod loadout_dossier;
 mod hidden_armies;
 pub(crate) mod match_pane;
 pub(crate) mod match_rules_sheet;
+pub(crate) mod general_picker;
 mod loading_screen;
 pub(crate) mod map_names;
+mod map_picker;
 pub(crate) mod loadout_cards;
 pub(crate) mod loadout_drag;
 pub(crate) mod loadout_slots;
+pub(crate) mod own_tag;
 pub(crate) mod profile_setup;
 pub(crate) mod seat_names;
 mod seats;
@@ -71,6 +75,7 @@ pub(crate) mod online;
 pub(crate) mod player_auth;
 pub(crate) mod last_setup;
 pub(crate) mod rejoin;
+pub(crate) mod replays_window;
 pub(crate) mod session_room;
 pub(crate) mod widgets;
 pub(crate) mod friends_ui;
@@ -78,15 +83,21 @@ pub(crate) mod hints;
 pub(crate) mod host_mode;
 pub(crate) mod rules_card;
 pub(crate) mod war_room;
+pub(crate) mod window;
 pub(crate) mod veto_modal;
 pub(crate) mod search_bar;
 pub(crate) mod session_view;
 pub(crate) mod escape_stack;
 pub(crate) mod leave_prompt;
 pub use match_pane::sync_start_warning;
+pub(crate) use seats::place_add_cpu;
+pub use general_picker::sync_general_pictures;
+pub use match_rules_sheet::sync_rule_values;
 pub use rules_card::sync_rules_card;
 pub(crate) use team_panels::sync_team_panel_look;
 pub use last_setup::{SavedLobbySetup, default_last_lobby_path, persist_last_lobby_setup};
+#[cfg(test)]
+mod quiet_windows_tests;
 #[cfg(test)]
 mod team_sides_tests;
 use team_sides::TeamSide;
@@ -101,7 +112,7 @@ pub(crate) use team_sides::sync_team_header_colors;
 /// Prev / Next pager only appears if a catalog ever outgrows it.
 const PAGE_SIZE: usize = 192;
 /// Height of one map or replay row plus the gap under it, for scroll-to-row.
-const LIST_ROW_PITCH: f32 = 32.0;
+const LIST_ROW_PITCH: f32 = window::LIST_ROW_H + LOADOUT_SCROLL_GAP;
 /// Rows in the Replays list: 20 autosaves plus room for renamed replays.
 const REPLAY_ROWS: usize = 96;
 const MAX_SLOTS: usize = 8;
@@ -112,9 +123,7 @@ const COMMANDER_SLOTS: usize = 21;
 /// Bulletin cards reserved in each tier section. The fullest section is Soviet support (31).
 const TIER_SLOTS: usize = 40;
 const TIER_COUNT: usize = 5;
-/// Dropdown rows: Standard AI, Random General and the generals of an army.
-const ARCHETYPE_MENU_ROWS: usize = 8;
-/// Shown in the dropdown while the pointer is on no general.
+/// Over the list of generals.
 const GENERALS_HINT: &str = "A general changes the style of play, never the skill level.";
 const STANDARD_AI_HINT: &str = "No fixed style: it opens by match size, team mates and enemy armies.";
 const RANDOM_GENERAL_HINT: &str = "The match seed picks one of this army's generals.";
@@ -132,7 +141,7 @@ const PANEL_SCROLL_GAP: f32 = 6.0;
 /// Height of [`PanelScrollTail`]. With the row gap over it, a panel scrolled to its end
 /// shows 32 px under its last row.
 const PANEL_SCROLL_TAIL: f32 = 26.0;
-/// Gap between the rows of the generals dropdown.
+/// Gap between the rows of the generals window.
 const ARCHETYPE_SCROLL_GAP: f32 = 3.0;
 /// One bulletin section, early infantry through late heavy armor.
 struct BulletinTier {
@@ -326,9 +335,10 @@ pub(crate) fn sync_lobby_sidebar_width(
     mut sidebars: Query<&mut Node, With<LobbySidebar>>,
     mut frames: Query<(&LobbyMapFrame, &mut Node, &Children), Without<LobbySidebar>>,
     mut pictures: Query<&mut Node, (With<LobbyMinimapImage>, Without<LobbySidebar>, Without<LobbyMapFrame>)>,
-    cards: Query<&rules_card::RulesCard>,
 ) {
-    let Some(lobby) = lobby.filter(|lobby| lobby.open) else { return };
+    if !lobby.is_some_and(|lobby| lobby.open) {
+        return;
+    }
     let Some(window) = windows.iter().next() else { return };
     let scale = ui_scale.map_or(1.0, |scale| scale.0).max(0.01);
     let sidebar_w = lobby_sidebar_width(window.width() / scale);
@@ -341,15 +351,12 @@ pub(crate) fn sync_lobby_sidebar_width(
     for mut node in &mut sidebars {
         resize(&mut node, Val::Px(sidebar_w), None);
     }
-    let map = match_pane::map_size(
-        sidebar_w,
-        window.height() / scale,
-        lobby.session_view.is_some(),
-        cards.iter().map(rules_card::RulesCard::list_height).sum(),
-    );
-    let outer = Val::Px(map + 2.0 * MAP_FRAME_PAD);
-    let map = if riveted(theme.as_deref()) { map } else { map + 2.0 * (MAP_FRAME_PAD - MAP_OUTLINE) };
-    for (_, mut node, inside) in frames.iter_mut().filter(|(frame, ..)| frame.sidebar) {
+    let map = match_pane::map_size(sidebar_w, window.height() / scale);
+    let riveted = riveted(theme.as_deref());
+    for (frame, mut node, inside) in &mut frames {
+        let map = if frame.sidebar { map } else { frame.size };
+        let outer = Val::Px(map + 2.0 * MAP_FRAME_PAD);
+        let map = if riveted { map } else { map + 2.0 * (MAP_FRAME_PAD - MAP_OUTLINE) };
         resize(&mut node, outer, Some(outer));
         for part in inside {
             if let Ok(mut picture) = pictures.get_mut(*part) {
@@ -367,11 +374,11 @@ pub const LOBBY_BUTTON_PAD_X: f32 = 8.0;
 /// Smallest font the label fitter will use.
 pub const LOBBY_LABEL_MIN_FONT: f32 = 8.5;
 /// Width of the value button in a Match Rules row.
-pub const RULE_VALUE_W: f32 = 152.0;
+pub const RULE_VALUE_W: f32 = 180.0;
 /// Height of a Match Rules value button.
-pub const RULE_VALUE_H: f32 = 26.0;
+pub const RULE_VALUE_H: f32 = 28.0;
 /// Font of a Match Rules value.
-pub const RULE_VALUE_FONT: f32 = 12.0;
+pub const RULE_VALUE_FONT: f32 = 15.0;
 
 /// Advance of `ch` in the button face (retail PT Serif Bold), in ems, rounded up by class.
 fn glyph_em(ch: char) -> f32 {
@@ -2239,6 +2246,8 @@ pub struct ReplayPlaybackState {
     pub winner: Option<poz2_sim::TeamId>,
     /// The file was damaged, and this is what could be read of it.
     pub damaged: bool,
+    /// Why the match may not play out as it did ([`older_balance_banner`]).
+    pub caution: Option<&'static str>,
 }
 
 /// Playback speed steps of the Milestone 41 replay bar.
@@ -2327,6 +2336,7 @@ impl Default for ReplayPlaybackState {
             player_names: Vec::new(),
             winner: None,
             damaged: false,
+            caution: None,
         }
     }
 }
@@ -2408,6 +2418,7 @@ impl ReplayPlaybackState {
         self.player_names = replay.player_names;
         self.winner = replay.winner;
         self.damaged = false;
+        self.caution = None;
     }
 
     /// Sim-time multiplier of playback: `0.5`, `1`, `2`, `4` or `8`. `main.rs` scales the
@@ -2623,13 +2634,13 @@ pub fn unix_now() -> u64 {
 
 /// Write `replay` as a rolling autosave and prune autosaves beyond
 /// [`MAX_AUTOSAVE_REPLAYS`]. Renamed replays are never touched.
-#[allow(dead_code)] // `main.rs` records matches in Milestone 20.
-pub fn save_autosave_replay(replay: &SavedReplay) -> anyhow::Result<PathBuf> {
-    save_autosave_replay_in(&replays_dir_or_err()?, replay)
+/// `stats_hash`: what the stats it was played with hash to, empty when unknown.
+pub fn save_autosave_replay(replay: &SavedReplay, stats_hash: &str) -> anyhow::Result<PathBuf> {
+    save_autosave_replay_in(&replays_dir_or_err()?, replay, stats_hash)
 }
 
 /// [`save_autosave_replay`] into `dir`.
-pub fn save_autosave_replay_in(dir: &Path, replay: &SavedReplay) -> anyhow::Result<PathBuf> {
+pub fn save_autosave_replay_in(dir: &Path, replay: &SavedReplay, stats_hash: &str) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let mut replay = replay.clone();
     replay.version = REPLAY_FORMAT_VERSION;
@@ -2639,7 +2650,7 @@ pub fn save_autosave_replay_in(dir: &Path, replay: &SavedReplay) -> anyhow::Resu
     }
     let stem = format!("autosave_{}", replay.timestamp_unix);
     let path = unique_replay_path(dir, &stem, None);
-    replay.write(&path)?;
+    replay.write_stamped(&path, stats_hash)?;
     prune_autosaves_in(dir, MAX_AUTOSAVE_REPLAYS)?;
     Ok(path)
 }
@@ -2673,11 +2684,12 @@ pub fn rename_saved_replay(path: &Path, new_name: &str) -> anyhow::Result<PathBu
         anyhow::bail!("a replay name cannot be blank");
     }
     let mut replay = load_saved_replay(path)?;
+    let stats_hash = oc2rec::read_stats_hash(path);
     replay.name = name.clone();
     replay.is_autosave = false;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let target = unique_replay_path(dir, &file_stem_for(&name), Some(path));
-    replay.write(&target)?;
+    replay.write_stamped(&target, &stats_hash)?;
     if target != path {
         std::fs::remove_file(path)?;
     }
@@ -2769,6 +2781,25 @@ fn replay_caution(replay: &SavedReplay, recovery: Option<&oc2rec::Recovery>, bui
     (!replay.build.is_empty() && !poz2_version::builds_match(&replay.build, build)).then(|| {
         format!("recorded by build {}, so it may play out differently", poz2_version::display_wire(&replay.build))
     })
+}
+
+/// The name of a replay with the map's `title` where an autosave of an earlier build has the
+/// path of its file.
+pub(crate) fn with_map_title(name: &str, map_path: &str, title: &str) -> String {
+    let base = map_path.strip_suffix(".sgb").unwrap_or(map_path);
+    if base.is_empty() { name.to_string() } else { name.replace(map_path, title).replace(base, title) }
+}
+
+/// What a match shows when it was recorded with other numbers than this game plays with.
+pub(crate) const OLDER_BALANCE: &str = "Recorded on an older balance build \u{2014} playback may diverge";
+
+/// [`OLDER_BALANCE`] when the replay was `recorded` by another build or with other `stats`
+/// than are in use `here`. Files from before the stats were noted go by their build alone, and
+/// one that names neither says nothing.
+pub(crate) fn older_balance_banner(build: &str, build_here: &str, stats: &str, stats_here: &str) -> Option<&'static str> {
+    let other_build = !build.is_empty() && !poz2_version::builds_match(build, build_here);
+    let other_stats = !stats.is_empty() && !stats_here.is_empty() && stats != stats_here;
+    (other_build || other_stats).then_some(OLDER_BALANCE)
 }
 
 /// Remove a replay file.
@@ -3000,7 +3031,7 @@ pub struct LobbyState {
     /// Replay folder. `None` lists nothing (unit tests).
     replays_dir: Option<PathBuf>,
     /// Rows of the Replays modal, newest first. Refreshed when it opens.
-    replay_entries: Vec<SavedReplayEntry>,
+    pub(crate) replay_entries: Vec<SavedReplayEntry>,
     /// Highlighted row of [`Self::replay_entries`].
     replay_selected: Option<usize>,
     /// The replay the player chose to watch. `main.rs` takes it to start playback.
@@ -3008,6 +3039,8 @@ pub struct LobbyState {
     pub pending_replay: Option<SavedReplay>,
     /// [`Self::pending_replay`] is what could be read of a damaged file.
     pub pending_replay_damaged: bool,
+    /// What the stats [`Self::pending_replay`] was recorded with hash to, empty when unknown.
+    pub pending_replay_stats: String,
     /// The moment and seat being chosen in the Replays sheet to play on from.
     pub takeover: Option<Takeover>,
     /// [`Self::pending_replay`] is not to be watched but played on from here.
@@ -3212,12 +3245,15 @@ impl LobbyState {
         self.open && !self.match_behind && matches!(self.net, NetMode::Offline)
     }
 
-    /// The name of the map at `path`; the path itself for one the catalog lacks.
+    /// The name of the map at `path`; one the catalog lacks is called by its file.
     pub(crate) fn map_title_of(&self, path: &str) -> String {
         match catalog_entry(self, path) {
             Some(entry) => parchment_map_name(entry),
             None if path.is_empty() => "No map selected".to_string(),
-            None => path.to_string(),
+            None => {
+                let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                map_names::map_stem_title(file.strip_suffix(".sgb").unwrap_or(file))
+            }
         }
     }
 
@@ -3434,6 +3470,7 @@ impl LobbyState {
             replay_selected: None,
             pending_replay: None,
             pending_replay_damaged: false,
+            pending_replay_stats: String::new(),
             takeover: None,
             pending_takeover: None,
             ranked: RankedDraftPanel::default(),
@@ -3713,12 +3750,16 @@ pub enum LobbyButton {
 pub enum LobbyTextRole {
     MapCount,
     MapLine(u8),
+    /// Its source, climate and size, at the end of the line.
+    MapFacts(u8),
     Page,
     MapTitle,
     Faction(u8),
     Controller(u8),
     /// Under a player's name in an online lobby: rank, connection and readiness.
     SeatLine(u8),
+    /// The host's seat and the player's own, in a server's room.
+    SeatOwner(u8),
     Start,
     /// What keeps the match from starting, over the Start button.
     Blocker,
@@ -3731,8 +3772,8 @@ pub enum LobbyTextRole {
     FilterPlayers(u8),
     FilterClimate(u8),
     MapInfoName,
-    MapInfoPlayers,
-    MapInfoClimate,
+    /// Size, climate and source under it.
+    MapInfoFacts,
     LoadoutChipText {
         slot: u8,
         which: u8,
@@ -3748,7 +3789,7 @@ pub enum LobbyTextRole {
     LoadoutHint,
     /// Section title in the bulletin list. `0..5` follows early infantry through heavy armor.
     LoadoutTier(u8),
-    /// `SELECT ARMY | <seat name>` over the faction picker.
+    /// Whose army is picked, beside the title of the picker.
     FactionPickerTitle,
     LoadingTitle,
     /// `TEAM 1 (AXIS)`: a roster header.
@@ -3765,16 +3806,20 @@ pub enum LobbyTextRole {
     Archetype(u8),
     /// Milestone 45b: `Lvl N` on a CPU seat.
     AiLevel(u8),
-    /// One row of the generals dropdown. `0` is Standard AI, `1` Random General.
+    /// The name in a row of the generals window. `0` is Standard AI, `1` Random General.
     ArchetypeOption(u8),
-    /// What the hovered general is known for, under the dropdown's title.
-    ArchetypeTooltip,
+    /// How the general in that row fights, in two or three words.
+    ArchetypeStyle(u8),
+    /// What they are known for, in one line.
+    ArchetypeLine(u8),
     /// `Community` filter toggle in the map browser.
     CommunityMaps,
     /// `Automatch (24)` filter toggle in the map browser.
     AutomatchMaps,
-    /// Name, map, armies, length and `[Auto]` / `[Saved]` on a replays row.
+    /// What a replays row is called.
     ReplayLine(u8),
+    /// Its size, length and tag, at the end of the row.
+    ReplayFacts(u8),
     /// Count and the autosave rule over the replays list.
     ReplaysSummary,
     /// The rename field under the replays list.
@@ -3938,6 +3983,19 @@ pub struct LobbyUi<'w, 's> {
             Without<MapLoadingOverlay>,
         ),
     >,
+    pub place_q: Query<
+        'w,
+        's,
+        (&'static SeatPlace, &'static mut Node),
+        (
+            Without<LobbyButton>,
+            Without<LobbyRoot>,
+            Without<LobbySlotRow>,
+            Without<SlotChipRow>,
+            Without<LobbyOverlayLayer>,
+            Without<MapLoadingOverlay>,
+        ),
+    >,
     pub layer_q: Query<
         'w,
         's,
@@ -4047,6 +4105,7 @@ struct LobbyPaneUi<'w, 's> {
             Without<LobbyRoot>,
             Without<LobbySlotRow>,
             Without<SlotChipRow>,
+            Without<SeatPlace>,
             Without<LobbyOverlayLayer>,
             Without<MapLoadingOverlay>,
         ),
@@ -4061,6 +4120,7 @@ struct LobbyPaneUi<'w, 's> {
             Without<LobbyRoot>,
             Without<LobbySlotRow>,
             Without<SlotChipRow>,
+            Without<SeatPlace>,
             Without<LobbyOverlayLayer>,
             Without<MapLoadingOverlay>,
         ),
@@ -4219,14 +4279,14 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
             });
             spawn_version_banner(root);
             spawn_version_corner(root);
-            spawn_map_modal(root);
-            spawn_replays_modal(root);
+            map_picker::spawn_map_picker(root);
+            replays_window::spawn_replays_window(root, state.replays_dir.as_deref());
             online::spawn_online_modals(root);
             spawn_loadout_modal(root);
             spawn_loadout_context_menu(root);
             loadout_drag::spawn_ghost(root);
-            spawn_faction_modal(root, icons);
-            spawn_archetype_menu(root);
+            army_picker::spawn_army_picker(root, icons);
+            general_picker::spawn_archetype_menu(root);
             match_rules_sheet::spawn_rules_sheet(root);
             spawn_m41_draft_modal(root);
         });
@@ -4569,6 +4629,9 @@ pub fn handle_lobby_ui_and_network(
         set_display(&mut node, shown);
     }
     sync_loadout_panes(&mut ui.plates.panes, &lobby);
+    for (place, mut node) in &mut ui.place_q {
+        set_display(&mut node, place.kept(&lobby));
+    }
     for (row, mut node) in &mut ui.row_q {
         let shown = slot_active(&lobby, row.0 as usize) || session_view::open_seat(&lobby, row.0 as usize);
         set_display(&mut node, shown);
@@ -4688,8 +4751,9 @@ fn spawn_title_banner(root: &mut ChildSpawnerCommands<'_>) {
     ))
     .with_children(|banner| {
         label(banner, TITLE, 30.0, PAPER);
-        host_mode::spawn_host_switch(banner);
+        // Beside the title: it comes with a connection, and the switch ends with the map.
         crate::net_status::spawn_ping_chip(banner);
+        host_mode::spawn_host_switch(banner);
     });
 }
 
@@ -4892,20 +4956,27 @@ fn spawn_player_card(col: &mut ChildSpawnerCommands<'_>, slot: u8) {
             if slot.is_multiple_of(2) {
                 spawn_switch_arrow(line, slot);
             }
-            let remove = (LobbyButton::Remove(slot), ThemedButton::Tool, Hint::line("Take this seat out."));
-            let node = Node { align_self: AlignSelf::FlexStart, ..pick_node(Val::Px(SWITCH_ARROW_PX), 0.0) };
-            line.spawn((Button, remove, node, BackgroundColor(AXIS), BorderColor::all(STEEL_EDGE), FocusPolicy::Block))
-                .with_children(|b| pick_label(b, "\u{d7}", 22.0, ()));
+            let place = Node { width: Val::Px(SWITCH_ARROW_PX), flex_shrink: 0.0, align_self: AlignSelf::FlexStart, ..default() };
+            line.spawn((SeatPlace(LobbyButton::Remove(slot)), place)).with_children(|place| {
+                let remove = (LobbyButton::Remove(slot), ThemedButton::Tool, Hint::line("Take this seat out."));
+                let node = pick_node(Val::Percent(100.0), 0.0);
+                place
+                    .spawn((Button, remove, node, BackgroundColor(AXIS), BorderColor::all(STEEL_EDGE), FocusPolicy::Block))
+                    .with_children(|b| pick_label(b, "\u{d7}", 22.0, ()));
+            });
         });
         card.spawn(row_node(PICK_GAP)).with_children(|line| {
             spawn_seat_pick(line, LobbyButton::Faction(slot), "Soviet", LobbyTextRole::Faction(slot), ALLIES);
-            spawn_seat_pick(line, LobbyButton::Controller(slot), "Human", LobbyTextRole::Controller(slot), STEEL_EDGE);
+            line.spawn((SeatPlace(LobbyButton::Controller(slot)), half_node())).with_children(|half| {
+                spawn_seat_pick(half, LobbyButton::Controller(slot), "Human", LobbyTextRole::Controller(slot), STEEL_EDGE);
+            });
         });
         card.spawn(row_node(PICK_GAP)).with_children(|line| {
-            spawn_seat_pick(line, LobbyButton::Archetype(slot), "Standard AI", LobbyTextRole::Archetype(slot), BRASS);
+            line.spawn((SeatPlace(LobbyButton::Archetype(slot)), half_node())).with_children(|half| {
+                spawn_seat_pick(half, LobbyButton::Archetype(slot), "Standard AI", LobbyTextRole::Archetype(slot), BRASS);
+            });
             // Milestone 45b: the CPU seat's zero-cheat skill, `-` / `Lvl N (tier)` / `+` on one line.
-            let half = Node { width: Val::Auto, flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..row_node(0.0) };
-            line.spawn(half).with_children(|level| {
+            line.spawn(half_node()).with_children(|level| {
                 spawn_level_step(level, LobbyButton::AiLevelDown(slot), "\u{2212}");
                 spawn_pick(level, LobbyButton::AiLevel(slot), "Lvl 10 (Club)", LobbyTextRole::AiLevel(slot), BRASS, false);
                 spawn_level_step(level, LobbyButton::AiLevelUp(slot), "+");
@@ -4936,6 +5007,26 @@ fn spawn_player_card(col: &mut ChildSpawnerCommands<'_>, slot: u8) {
         // Air tells one seat from the next; steel has a plate for each.
         card.spawn((OnlyIn::Flat, Node { height: Val::Px(10.0), display: Display::None, ..default() }));
     });
+}
+
+/// Where that button of a seat's card stands. A computer's card keeps the place while the button is
+/// not the player's to press: in a server's room there is less to choose, and nothing moves up.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SeatPlace(LobbyButton);
+
+impl SeatPlace {
+    fn kept(self, state: &LobbyState) -> bool {
+        let slot = match self.0 {
+            LobbyButton::Remove(slot) | LobbyButton::Controller(slot) | LobbyButton::Archetype(slot) => usize::from(slot),
+            _ => return true,
+        };
+        state.lobby.slots.get(slot).is_some_and(|seat| seat_is_ai(&seat.controller)) || button_style(state, &[], self.0).2
+    }
+}
+
+/// One of the two halves of a line of choices.
+fn half_node() -> Node {
+    Node { width: Val::Auto, flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..row_node(0.0) }
 }
 
 /// Room between two choices beside each other on a seat's card, and their height, px.
@@ -5113,17 +5204,19 @@ const MAP_FRAME_PAD: f32 = 16.0;
 /// The line round it in a flat theme, where the picture has the room of the frame as well.
 const MAP_OUTLINE: f32 = 1.0;
 
-/// The frame of a map preview; the sidebar's follows the window ([`match_pane::map_size`]).
+/// The frame of a map preview; the sidebar's follows the window ([`match_pane::map_size`]), another
+/// has the size it was given.
 #[derive(Component)]
 pub struct LobbyMapFrame {
     sidebar: bool,
+    size: f32,
 }
 
 /// The lobby minimap frame; `start_spots` lays the Team Pick start markers over it.
 fn spawn_minimap_with(parent: &mut ChildSpawnerCommands<'_>, draft: bool, size: f32, start_spots: bool) {
     parent
         .spawn((
-            LobbyMapFrame { sidebar: start_spots },
+            LobbyMapFrame { sidebar: start_spots, size },
             Skin::Map,
             Chrome::Plate(Plate::MapFrame),
             Node {
@@ -5227,304 +5320,6 @@ fn spawn_parchment_block(parent: &mut ChildSpawnerCommands<'_>, role: LobbyTextR
         });
 }
 
-fn spawn_map_modal(root: &mut ChildSpawnerCommands<'_>) {
-    root.spawn((
-        LobbyOverlayLayer::MapModal,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            display: Display::None,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BackgroundColor(MODAL_SCRIM),
-        ZIndex(8),
-        GlobalZIndex(205),
-        FocusPolicy::Block,
-    ))
-    .with_children(|scrim| {
-        scrim
-            .spawn((
-                // M81: a click on the scrim round this panel closes the picker
-                // ([`close_map_picker_on_outside_click`]).
-                LobbyMapModalPanel,
-                Node {
-                    width: Val::Percent(86.0),
-                    height: Val::Percent(88.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Stretch,
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    row_gap: Val::Px(6.0),
-                    ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(BRASS_DIM),
-            ))
-            .with_children(|modal| {
-                heading(modal, "SELECT MAP");
-                plain_text(modal, "", 12.0, MUTED, LobbyTextRole::MapCount);
-                spawn_filter_row(
-                    modal,
-                    &[
-                        (LobbyButton::Players(0), LobbyTextRole::FilterPlayers(0)),
-                        (LobbyButton::Players(2), LobbyTextRole::FilterPlayers(2)),
-                        (LobbyButton::Players(4), LobbyTextRole::FilterPlayers(4)),
-                        (LobbyButton::Players(6), LobbyTextRole::FilterPlayers(6)),
-                        (LobbyButton::Players(8), LobbyTextRole::FilterPlayers(8)),
-                    ],
-                );
-                // Lower bar: climate, then the two source toggles. `Automatch` composes
-                // with the size row above (a size tab becomes that ranked queue).
-                spawn_filter_row(modal, MAP_BROWSER_LOWER_FILTERS);
-                // `min_height: 0` lets the list shrink below its rows inside the
-                // column, so it scrolls with the wheel instead of pushing the preview
-                // off the modal.
-                modal
-                    .spawn((
-                        ListScroll::Maps,
-                        ScrollPosition::default(),
-                        Node {
-                            width: Val::Percent(100.0),
-                            flex_grow: 1.0,
-                            flex_shrink: 1.0,
-                            min_height: Val::Px(0.0),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Stretch,
-                            overflow: Overflow::scroll_y(),
-                            row_gap: Val::Px(LOADOUT_SCROLL_GAP),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|list| {
-                        for row in 0..PAGE_SIZE as u8 {
-                            spawn_button(
-                                list,
-                                LobbyButton::Map(row),
-                                "",
-                                Some(LobbyTextRole::MapLine(row)),
-                                Val::Percent(100.0),
-                                28.0,
-                                13.0,
-                                ROW_BG,
-                                STEEL_EDGE,
-                            );
-                        }
-                    });
-                modal.spawn(row_node(6.0)).with_children(|pager| {
-                    spawn_button(
-                        pager,
-                        LobbyButton::Prev,
-                        "< Prev",
-                        None,
-                        Val::Px(92.0),
-                        28.0,
-                        13.0,
-                        ROW_BG,
-                        STEEL_EDGE,
-                    );
-                    plain_text(pager, "1 / 1", 13.0, PAPER, LobbyTextRole::Page);
-                    spawn_button(
-                        pager,
-                        LobbyButton::Next,
-                        "Next >",
-                        None,
-                        Val::Px(92.0),
-                        28.0,
-                        13.0,
-                        ROW_BG,
-                        STEEL_EDGE,
-                    );
-                });
-                modal.spawn(row_node(8.0)).with_children(|preview| {
-                    preview
-                        .spawn((Node {
-                            width: Val::Px(230.0),
-                            height: Val::Px(230.0),
-                            flex_shrink: 0.0,
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },))
-                        .with_children(|map| {
-                            spawn_minimap(map, true, 210.0);
-                        });
-                    preview
-                        .spawn((
-                            Node {
-                                flex_grow: 1.0,
-                                height: Val::Px(230.0),
-                                flex_direction: FlexDirection::Column,
-                                justify_content: JustifyContent::Center,
-                                padding: UiRect::all(Val::Px(10.0)),
-                                border: UiRect::all(Val::Px(2.0)),
-                                row_gap: Val::Px(4.0),
-                                ..default()
-                            },
-                            BackgroundColor(PARCHMENT),
-                            BorderColor::all(PARCHMENT_DARK),
-                        ))
-                        .with_children(|info| {
-                            plain_text(info, "", 15.0, INK, LobbyTextRole::MapInfoName);
-                            plain_text(info, "", 14.0, INK, LobbyTextRole::MapInfoPlayers);
-                            plain_text(info, "", 14.0, INK, LobbyTextRole::MapInfoClimate);
-                        });
-                    preview
-                        .spawn((Node {
-                            width: Val::Px(120.0),
-                            height: Val::Px(230.0),
-                            flex_direction: FlexDirection::Column,
-                            justify_content: JustifyContent::SpaceBetween,
-                            ..default()
-                        },))
-                        .with_children(|actions| {
-                            // M81: no Confirm button. A click on a map selects it at
-                            // once; Close, Esc or a click outside keeps it.
-                            label(actions, MAP_PICKER_HINT, 12.0, MUTED);
-                            spawn_button(
-                                actions,
-                                LobbyButton::MapCancel,
-                                "Close",
-                                None,
-                                Val::Percent(100.0),
-                                40.0,
-                                14.0,
-                                PLATE_BG,
-                                STEEL_EDGE,
-                            );
-                        });
-                });
-            });
-    });
-}
-
-/// Saved replays: newest first, `[Auto]` or `[Saved]`, with Watch / Rename / Delete.
-fn spawn_replays_modal(root: &mut ChildSpawnerCommands<'_>) {
-    root.spawn((
-        LobbyOverlayLayer::ReplaysModal,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            display: Display::None,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BackgroundColor(MODAL_SCRIM),
-        ZIndex(208),
-        GlobalZIndex(208),
-        FocusPolicy::Block,
-    ))
-    .with_children(|scrim| {
-        scrim
-            .spawn((
-                Node {
-                    width: Val::Px(1180.0),
-                    max_width: Val::Percent(94.0),
-                    height: Val::Percent(91.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Stretch,
-                    padding: UiRect::all(Val::Px(FRAME_PX + 10.0)),
-                    row_gap: Val::Px(6.0),
-                    ..default()
-                },
-                Chrome::Plate(Plate::RivetedFrame),
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(STEEL_EDGE),
-            ))
-            .with_children(|modal| {
-                spawn_paper_header(modal, "REPLAYS");
-                plain_text(modal, "", 12.0, MUTED, LobbyTextRole::ReplaysSummary);
-                modal
-                    .spawn(Node {
-                        width: Val::Percent(100.0),
-                        flex_grow: 1.0,
-                        flex_basis: Val::Px(0.0),
-                        min_height: Val::Px(0.0),
-                        column_gap: Val::Px(10.0),
-                        ..default()
-                    })
-                    .with_children(|panes| {
-                        panes
-                            .spawn((
-                                ListScroll::Replays,
-                                ScrollPosition::default(),
-                                Node {
-                                    flex_grow: 1.0,
-                                    flex_basis: Val::Px(0.0),
-                                    min_width: Val::Px(0.0),
-                                    min_height: Val::Px(0.0),
-                                    flex_direction: FlexDirection::Column,
-                                    align_items: AlignItems::Stretch,
-                                    overflow: Overflow::scroll_y(),
-                                    row_gap: Val::Px(LOADOUT_SCROLL_GAP),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|list| {
-                                for row in 0..REPLAY_ROWS as u8 {
-                                    spawn_button(
-                                        list,
-                                        LobbyButton::ReplayRow(row),
-                                        "",
-                                        Some(LobbyTextRole::ReplayLine(row)),
-                                        Val::Percent(100.0),
-                                        28.0,
-                                        13.0,
-                                        ROW_BG,
-                                        STEEL_EDGE,
-                                    );
-                                }
-                            });
-                        crate::replay_takeover::spawn_replay_details(panes);
-                    });
-                plain_text(modal, "", 13.0, BRASS, LobbyTextRole::ReplayRenameText);
-                modal.spawn(row_node(6.0)).with_children(|actions| {
-                    for (button, caption) in [
-                        (LobbyButton::ReplayRename, "Rename"),
-                        (LobbyButton::ReplayDelete, "Delete"),
-                        (LobbyButton::ReplayFolder, "Open Replays Folder"),
-                    ] {
-                        let width = if button == LobbyButton::ReplayFolder { 210.0 } else { 140.0 };
-                        spawn_button(
-                            actions,
-                            button,
-                            caption,
-                            None,
-                            Val::Px(width),
-                            36.0,
-                            14.0,
-                            ROW_BG,
-                            BRASS,
-                        );
-                    }
-                    actions.spawn(Node {
-                        flex_grow: 1.0,
-                        ..default()
-                    });
-                    spawn_button(
-                        actions,
-                        LobbyButton::CloseReplays,
-                        "Close",
-                        None,
-                        Val::Px(184.0),
-                        40.0,
-                        15.0,
-                        PLATE_BG,
-                        STEEL_EDGE,
-                    );
-                });
-            });
-    });
-}
-
 /// A sheet's title on torn dossier paper.
 pub(crate) fn spawn_paper_header(parent: &mut ChildSpawnerCommands<'_>, text: &str) {
     parent
@@ -5620,146 +5415,6 @@ fn spawn_loadout_modal(root: &mut ChildSpawnerCommands<'_>) {
             Veil::Right.spawn(shade, Val::Percent(60.0));
         });
     });
-}
-
-/// One army card's width in the picker, px.
-pub(crate) const FACTION_CARD_W: f32 = 150.0;
-/// The picker's least width: five cards, four 8 px gaps, padding and border.
-pub(crate) const FACTION_PICKER_MIN_W: f32 = 5.0 * FACTION_CARD_W + 4.0 * 8.0 + 2.0 * 14.0 + 2.0 * 2.0;
-
-/// The row of army cards in the picker (one row, never wrapped).
-#[derive(Component)]
-pub struct FactionPickerRow;
-
-/// Army picker: one card per faction, opened from a seat's faction button.
-fn spawn_faction_modal(root: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
-    root.spawn((
-        LobbyOverlayLayer::FactionModal,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            display: Display::None,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BackgroundColor(MODAL_SCRIM),
-        ZIndex(212),
-        GlobalZIndex(212),
-        FocusPolicy::Block,
-    ))
-    .with_children(|scrim| {
-        scrim
-            .spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::all(Val::Px(14.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    row_gap: Val::Px(10.0),
-                    // Wide enough for five 150 px cards and their gaps.
-                    min_width: Val::Px(FACTION_PICKER_MIN_W),
-                    max_width: Val::Percent(98.0),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb(0.07, 0.075, 0.08)),
-                BorderColor::all(BRASS),
-            ))
-            .with_children(|modal| {
-                plain_text(
-                    modal,
-                    "SELECT ARMY",
-                    18.0,
-                    BRASS,
-                    LobbyTextRole::FactionPickerTitle,
-                );
-                // M75 (BUG-420): all five armies on one row; the cards narrow before
-                // they would wrap the fifth onto a row of its own.
-                modal
-                    .spawn((
-                        FactionPickerRow,
-                        Node {
-                            flex_direction: FlexDirection::Row,
-                            flex_wrap: FlexWrap::NoWrap,
-                            justify_content: JustifyContent::Center,
-                            column_gap: Val::Px(8.0),
-                            row_gap: Val::Px(8.0),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|row| {
-                        for (index, faction) in Faction::all().into_iter().enumerate() {
-                            spawn_faction_card(row, icons, index as u8, faction);
-                        }
-                    });
-                spawn_button(
-                    modal,
-                    LobbyButton::CloseFactionPicker,
-                    "Cancel",
-                    None,
-                    Val::Px(120.0),
-                    32.0,
-                    14.0,
-                    ROW_BG,
-                    BRASS,
-                );
-            });
-    });
-}
-
-fn spawn_faction_card(
-    parent: &mut ChildSpawnerCommands<'_>,
-    icons: &UiIconBank,
-    index: u8,
-    faction: Faction,
-) {
-    let side = if faction.is_allies() {
-        "Allies"
-    } else {
-        "Axis"
-    };
-    let commanders = faction.default_commanders().len();
-    parent
-        .spawn((
-            Button,
-            LobbyButton::FactionPick(index),
-            Node {
-                width: Val::Px(FACTION_CARD_W),
-                min_width: Val::Px(0.0),
-                flex_shrink: 1.0,
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                padding: UiRect::all(Val::Px(8.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                row_gap: Val::Px(4.0),
-                ..default()
-            },
-            BackgroundColor(ROW_BG),
-            BorderColor::all(STEEL_EDGE),
-            FocusPolicy::Block,
-        ))
-        .with_children(|card| {
-            let crest_node = Node {
-                width: Val::Px(96.0),
-                height: Val::Px(96.0),
-                flex_shrink: 0.0,
-                ..default()
-            };
-            match icons.get(faction_crest_symbol(faction.code(), false)) {
-                Some(image) => {
-                    card.spawn((ImageNode::new(image), crest_node, Pickable::IGNORE));
-                }
-                None => {
-                    card.spawn((crest_node, Pickable::IGNORE));
-                }
-            }
-            label(card, faction_label(faction.code()), 15.0, PAPER);
-            label(card, side, 11.0, BRASS);
-            label(card, &format!("{commanders} commanders"), 10.0, MUTED);
-        });
 }
 
 /// Row under the equipped slots. `flex_basis: 0` plus `min_height: 0` takes the
@@ -5986,139 +5641,6 @@ fn spawn_loadout_context_menu(root: &mut ChildSpawnerCommands<'_>) {
     });
 }
 
-/// Stacking layer of the AI personality scrim and its full-screen close button.
-const ARCHETYPE_MENU_Z: i32 = 206;
-/// The personality list panel sits one global layer above the scrim. Bevy sorts
-/// UI stacking roots by `(GlobalZIndex, ZIndex)`: at the scrim's own layer the panel
-/// (`ZIndex(2)`) sorted under the scrim (`ZIndex(206)`), so the invisible close button
-/// took every click meant for a personality and the seat stayed Standard.
-const ARCHETYPE_PANEL_Z: i32 = ARCHETYPE_MENU_Z + 1;
-
-fn spawn_archetype_menu(root: &mut ChildSpawnerCommands<'_>) {
-    root.spawn((
-        LobbyOverlayLayer::ArchetypeMenu,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            display: Display::None,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.02, 0.02, 0.025, 0.35)),
-        ZIndex(ARCHETYPE_MENU_Z),
-        GlobalZIndex(ARCHETYPE_MENU_Z),
-        FocusPolicy::Block,
-    ))
-    .with_children(|scrim| {
-        scrim.spawn((
-            Button,
-            LobbyButton::CloseArchetypeMenu,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.01)),
-            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.0)),
-            FocusPolicy::Block,
-        ));
-        scrim
-            .spawn((
-                Node {
-                    width: Val::Px(360.0),
-                    max_height: Val::Percent(70.0),
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(Val::Px(10.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    row_gap: Val::Px(6.0),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb(0.07, 0.075, 0.08)),
-                BorderColor::all(BRASS),
-                FocusPolicy::Block,
-                ZIndex(2),
-                GlobalZIndex(ARCHETYPE_PANEL_Z),
-            ))
-            .with_children(|panel| {
-                label(panel, "AI GENERAL", 16.0, BRASS);
-                panel
-                    .spawn(Node { height: Val::Px(34.0), flex_shrink: 0.0, ..default() })
-                    .with_children(|line| {
-                        line.spawn((
-                            Text::new(GENERALS_HINT),
-                            TextFont { font_size: FontSize::Px(12.0), ..default() },
-                            TextColor(PAPER),
-                            LobbyTextRole::ArchetypeTooltip,
-                            FocusPolicy::Pass,
-                        ));
-                    });
-                panel
-                    .spawn((
-                        Button,
-                        LobbyButton::ArchetypeList,
-                        ArchetypeListScroll,
-                        ScrollPosition::default(),
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Px(250.0),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(ARCHETYPE_SCROLL_GAP),
-                            overflow: Overflow::scroll_y(),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.04, 0.045, 0.05, 0.5)),
-                        BorderColor::all(STEEL_EDGE),
-                        FocusPolicy::Block,
-                    ))
-                    .with_children(|list| {
-                        for index in 0..ARCHETYPE_MENU_ROWS as u8 {
-                            spawn_button(
-                                list,
-                                LobbyButton::ArchetypeOption(index),
-                                "",
-                                Some(LobbyTextRole::ArchetypeOption(index)),
-                                Val::Percent(100.0),
-                                28.0,
-                                13.0,
-                                ROW_BG,
-                                STEEL_EDGE,
-                            );
-                        }
-                    });
-            });
-    });
-}
-
-fn spawn_filter_row(
-    parent: &mut ChildSpawnerCommands<'_>,
-    buttons: &[(LobbyButton, LobbyTextRole)],
-) {
-    parent.spawn(row_node(4.0)).with_children(|row| {
-        for (button, role) in buttons {
-            // The two sources carry a count.
-            let counted = matches!(button, LobbyButton::ToggleCommunityMaps | LobbyButton::ToggleAutomatchMaps);
-            spawn_button(
-                row,
-                *button,
-                "",
-                Some(*role),
-                Val::Px(if counted { 136.0 } else { 88.0 }),
-                26.0,
-                12.0,
-                ROW_BG,
-                STEEL_EDGE,
-            );
-        }
-    });
-}
-
 /// The left side of the body: the rosters over the utility bar.
 fn left_side_node() -> Node {
     Node {
@@ -6237,17 +5759,6 @@ fn row_node(gap: f32) -> Node {
         column_gap: Val::Px(gap),
         ..default()
     }
-}
-
-fn heading(parent: &mut ChildSpawnerCommands<'_>, text: &str) {
-    parent.spawn((
-        Text::new(text),
-        TextFont {
-            font_size: FontSize::Px(18.0),
-            ..default()
-        },
-        TextColor(BRASS),
-    ));
 }
 
 fn plain_text(
@@ -6640,6 +6151,12 @@ fn refresh_replays(state: &mut LobbyState) {
         .as_deref()
         .map(list_saved_replays_in)
         .unwrap_or_default();
+    // Files from before the title was recorded name the map by its path.
+    let titles: Vec<String> = state.replay_entries.iter().map(|e| state.map_title_of(&e.map_path)).collect();
+    for (entry, title) in state.replay_entries.iter_mut().zip(titles) {
+        entry.name = with_map_title(&entry.name, &entry.map_path, &title);
+        entry.map_name = title;
+    }
     state.replay_selected = keep
         .and_then(|path| state.replay_entries.iter().position(|e| e.path == path))
         .or(if state.replay_entries.is_empty() {
@@ -6670,6 +6187,7 @@ fn watch_selected_replay(state: &mut LobbyState) {
             }
             state.pending_replay = Some(replay);
             state.pending_replay_damaged = recovery.is_some();
+            state.pending_replay_stats = oc2rec::read_stats_hash(&entry.path);
             state.replays_modal_open = false;
         }
         Err(err) => state.status_text = format!("Could not open {} ({err}).", entry.name),
@@ -7747,13 +7265,6 @@ impl MatchRuleField {
     }
 }
 
-/// Heading over the rules most hosts look at.
-pub const STANDARD_HEADING: &str = "STANDARD MATCH RULES";
-/// Heading over the rules a casual host never needs to touch.
-pub const ADVANCED_RULES_HEADING: &str = "ADVANCED MATCH RULES";
-/// What the QoL rule covers, under its row.
-pub const QOL_RULE_NOTE: &str = "Auto-Reinforce / Auto-Repair, for every player";
-
 /// The lobby's victory choices, in click order.
 pub const VICTORY_MODE_STEPS: [poz2_sim::VictoryMode; 4] = [
     poz2_sim::VictoryMode::VictoryPoints(250),
@@ -8051,9 +7562,17 @@ impl LobbyState {
         changed
     }
 
+    /// The map of the match on the loading screen.
+    fn loading_map_path(&self) -> Option<&str> {
+        let loading = self.loading_match.as_ref().filter(|_| self.loading_visible)?;
+        Some(loading.lobby.map_path.as_str()).filter(|path| !path.is_empty())
+    }
+
     /// One-line rules summary for the loading screen and post-game.
     pub fn match_rules_summary(&self) -> String {
-        let r = self.active_match_rules();
+        // A replay is loaded with the rules it was played by, not with those of the lobby.
+        let loading = self.loading_match.as_ref().filter(|_| self.loading_visible);
+        let r = loading.map_or_else(|| self.active_match_rules(), |m| m.lobby.rules.clone());
         let mut parts = vec![
             match_rule_value_text(&r, MatchRuleField::VictoryMode),
             format!("{} Resources", match_rule_value_text(&r, MatchRuleField::Resources)),
@@ -9169,56 +8688,9 @@ pub struct LobbyRulesPanel;
 /// Gap between a rule's label and its value button. M81: 6 px let the longest label
 /// run up against its button; 18 px is the least clear space any row now has.
 const RULE_ROW_GAP: f32 = 18.0;
-/// Space between two Match Rules rows.
-const RULE_ROW_SPACING: f32 = 5.0;
-/// Font of a rule's label.
-pub const RULE_LABEL_FONT: f32 = 12.0;
 /// The typed-tax row's label (was "Custom Transfer Tax (type 0-50%)", 278 px of row in
 /// a 274 px panel).
 pub const CUSTOM_TAX_LABEL: &str = "Custom Tax (0-50%)";
-
-/// One Match Rules row: `text` on the left in a clipped, growing cell, then `value`.
-fn spawn_rule_row(
-    rules: &mut ChildSpawnerCommands<'_>,
-    text: &str,
-    value: impl FnOnce(&mut ChildSpawnerCommands<'_>),
-) {
-    rules
-        .spawn((
-            LobbyRuleRow,
-            Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(RULE_ROW_GAP),
-                ..default()
-            },
-        ))
-        .with_children(|row| {
-            row.spawn(Node {
-                flex_grow: 1.0,
-                flex_shrink: 1.0,
-                flex_basis: Val::Px(0.0),
-                min_width: Val::Px(0.0),
-                overflow: Overflow::clip(),
-                ..default()
-            })
-            .with_children(|cell| {
-                cell.spawn((
-                    LobbyRuleLabel,
-                    Text::new(text),
-                    TextFont {
-                        font_size: FontSize::Px(RULE_LABEL_FONT),
-                        ..default()
-                    },
-                    TextColor(PAPER),
-                    TextLayout::linebreak(LineBreak::NoWrap),
-                    FocusPolicy::Pass,
-                ));
-            });
-            value(row);
-        });
-}
 
 /// A Match Rules row (label + value button).
 #[derive(Component)]
@@ -9641,7 +9113,7 @@ pub fn handle_m41_lobby_panels(
         }
         let color = if let Some(pin) = pin {
             pin
-        } else if lobby.m41_button_on(*button) {
+        } else if match_rules_sheet::stands_out(&lobby, *button).unwrap_or_else(|| lobby.m41_button_on(*button)) {
             M41_ON
         } else if hovered {
             M41_HOVER
@@ -9969,13 +9441,6 @@ fn picker_faction(state: &LobbyState) -> Option<Faction> {
     Faction::from_code(slot_code(state, slot))
 }
 
-fn faction_picker_title(state: &LobbyState) -> String {
-    match state.faction_picker_slot {
-        Some(slot) => format!("SELECT ARMY | {}", player_name_text(state, slot).0),
-        None => "SELECT ARMY".to_string(),
-    }
-}
-
 /// What the open loadout tab lists for the local army, and how much of it this build plays.
 /// Counts come from the sim's retail rosters.
 fn loadout_count_line(state: &LobbyState) -> String {
@@ -10181,15 +9646,11 @@ fn archetype_row_label(arch: &AiArchetype) -> String {
 
 /// What a dropdown row stands for, in one line.
 fn archetype_option_tooltip(state: &LobbyState, index: u8) -> Option<&'static str> {
-    let slot = state.archetype_menu_slot?;
+    state.archetype_menu_slot?;
     match index {
         0 => Some(STANDARD_AI_HINT),
         1 => Some(RANDOM_GENERAL_HINT),
-        _ => {
-            let seat = state.lobby.slots.get(slot as usize)?;
-            let rows = archetypes_for_faction(state, Faction::from_code(&seat.faction_code)?);
-            ai_personas::by_id(&rows.get(index as usize - 2)?.id).map(|general| general.tooltip)
-        }
+        _ => general_picker::general_in_row(state, index).map(|general| general.tooltip),
     }
 }
 
@@ -10251,11 +9712,6 @@ fn archetype_option_text(state: &LobbyState, index: u8) -> (String, Color) {
     let Some(slot) = state.archetype_menu_slot else {
         return (String::new(), MUTED);
     };
-    let Some(seat) = state.lobby.slots.get(slot as usize) else {
-        return (String::new(), MUTED);
-    };
-    let faction = Faction::from_code(&seat.faction_code).unwrap_or(Faction::Soviet);
-    let rows = archetypes_for_faction(state, faction);
     let selected = archetype_option_selected(state, slot, index);
     let color = if selected { GOLD } else { PAPER };
     if index == 0 {
@@ -10264,10 +9720,7 @@ fn archetype_option_text(state: &LobbyState, index: u8) -> (String, Color) {
     if index == 1 {
         return (RANDOM_GENERAL_LABEL.to_string(), color);
     }
-    match rows.get(index as usize - 2) {
-        Some(arch) => (archetype_row_label(arch), color),
-        None => (String::new(), MUTED),
-    }
+    general_picker::general_in_row(state, index).map_or_else(|| (String::new(), MUTED), |general| (general.title.to_string(), color))
 }
 
 fn archetype_option_selected(state: &LobbyState, slot: u8, index: u8) -> bool {
@@ -10460,12 +9913,9 @@ fn community_map_count(state: &LobbyState) -> usize {
     state.catalog.iter().filter(extra).count()
 }
 
-/// `Automatch (24)`, with the `+ ` check mark while the filter is on.
+/// `Automatch (24)`; the bar under it says whether the filter is on.
 fn automatch_filter_label(state: &LobbyState) -> String {
-    check_label(
-        state.show_automatch_maps,
-        &format!("Automatch ({})", automatch_map_count(state)),
-    )
+    format!("Automatch ({})", automatch_map_count(state))
 }
 
 fn page_count(len: usize) -> usize {
@@ -10531,7 +9981,7 @@ fn button_style(
                 .map(|entry| entry.scenario_path == state.draft_map_path)
                 .unwrap_or(false);
             (
-                if on { CRIMSON_BAR } else { ROW_BG },
+                if on { ROW_ON } else { ROW_BG },
                 if on { BRASS } else { STEEL_EDGE },
                 entry.is_some(),
             )
@@ -10543,6 +9993,7 @@ fn button_style(
         LobbyButton::OpenMap => (ROW_BG, BRASS, may_change_map(state)),
         LobbyButton::OpenRules => (ROW_BG, BRASS, true),
         LobbyButton::ResetRules => (ROW_BG, STEEL_EDGE, state.sets_rules()),
+        LobbyButton::CloseRules => (GO, GO_EDGE, true),
         LobbyButton::Faction(slot) => {
             let code = state
                 .lobby
@@ -10731,14 +10182,15 @@ fn button_style(
             let shown = (row as usize) < state.replay_entries.len();
             let on = state.replay_selected == Some(row as usize);
             (
-                if on { CRIMSON_BAR } else { ROW_BG },
+                if on { ROW_ON } else { ROW_BG },
                 if on { BRASS } else { STEEL_EDGE },
                 shown,
             )
         }
         LobbyButton::ReplayWatch | LobbyButton::ReplayDelete => {
             let ready = selected_replay(state).is_some();
-            (if ready { ROW_BG } else { DIM }, BRASS, true)
+            let (bg, edge) = if button == LobbyButton::ReplayWatch { (GO, GO_EDGE) } else { (ROW_BG, BRASS) };
+            (if ready { bg } else { DIM }, edge, true)
         }
         LobbyButton::ReplayFolder => (ROW_BG, BRASS, state.replays_dir.is_some()),
         LobbyButton::ReplayRename => {
@@ -10776,9 +10228,12 @@ fn role_text(
     match role {
         LobbyTextRole::MapCount => (map_count_line(state, maps.len()), MUTED),
         LobbyTextRole::MapLine(row) => match map_on_page(maps, state.page, row) {
-            Some(entry) => (map_line(entry), PAPER),
+            Some(entry) => (clip(&parchment_map_name(entry), 56), PAPER),
             None => (String::new(), MUTED),
         },
+        LobbyTextRole::MapFacts(row) => {
+            (map_on_page(maps, state.page, row).map(map_facts).unwrap_or_default(), MUTED)
+        }
         LobbyTextRole::Page => {
             let pages = page_count(maps.len());
             if pages > 1 {
@@ -10789,6 +10244,11 @@ fn role_text(
         }
         LobbyTextRole::MapTitle if state.session_view.as_ref().is_some_and(|view| view.map_open()) => {
             ("Map to be drawn".to_string(), INK)
+        }
+        // The file of a map this player lacks can have a longer name than there is room for; the
+        // status line has all of it.
+        LobbyTextRole::MapTitle if catalog_entry(state, &state.selected_map_path).is_none() => {
+            (ellipsize_chars(&selected_title(state), MAP_FILE_CHARS), INK)
         }
         LobbyTextRole::MapTitle => (selected_title(state), INK),
         LobbyTextRole::Faction(slot) if hidden_armies::army_hidden(state, slot as usize) => {
@@ -10814,6 +10274,7 @@ fn role_text(
             (label.to_string(), PAPER)
         }
         LobbyTextRole::SeatLine(slot) => seat_line(state, slot as usize),
+        LobbyTextRole::SeatOwner(slot) => (session_view::seat_owner(state, slot as usize).to_string(), MUTED),
         LobbyTextRole::Blocker => (match_pane::start_blocker(state).unwrap_or_default(), PAPER),
         LobbyTextRole::RulesOwner => (match_rules_sheet::owner_line(state).to_string(), MUTED),
         LobbyTextRole::Start if start_countdown::lan_countdown(state).is_some() => {
@@ -10859,11 +10320,10 @@ fn role_text(
         }
         LobbyTextRole::FilterPlayers(which) => filter_player_text(state, which),
         LobbyTextRole::FilterClimate(which) => filter_climate_text(state, which),
-        LobbyTextRole::MapInfoName => (format!("Map Name     {}", draft_entry_name(state)), INK),
-        LobbyTextRole::MapInfoPlayers => {
-            (format!("Players      {}", draft_players_label(state)), INK)
+        LobbyTextRole::MapInfoName => (draft_entry_name(state), PAPER),
+        LobbyTextRole::MapInfoFacts => {
+            (catalog_entry(state, &state.draft_map_path).map(map_facts).unwrap_or_default(), MUTED)
         }
-        LobbyTextRole::MapInfoClimate => (format!("Climate      {}", draft_climate(state)), INK),
         LobbyTextRole::LoadoutChipText { slot, which } if is_local_human(state, slot as usize) => chip_text(state, which),
         LobbyTextRole::LoadoutChipText { slot, which } => seats::mate_tile_text(state, slot, which),
         LobbyTextRole::EquippedSlotText(which) => equipped_slot_text(state, which),
@@ -10878,8 +10338,13 @@ fn role_text(
             (title.to_string(), GOLD)
         }
         LobbyTextRole::ArchetypeOption(index) => archetype_option_text(state, index),
-        LobbyTextRole::ArchetypeTooltip => (state.hover_hint.unwrap_or(GENERALS_HINT).to_string(), PAPER),
-        LobbyTextRole::FactionPickerTitle => (faction_picker_title(state), BRASS),
+        LobbyTextRole::ArchetypeStyle(index) => {
+            (general_picker::general_in_row(state, index).map_or_else(String::new, |general| general.style.to_string()), BRASS)
+        }
+        LobbyTextRole::ArchetypeLine(index) => (archetype_option_tooltip(state, index).unwrap_or_default().to_string(), MUTED),
+        LobbyTextRole::FactionPickerTitle => {
+            (state.faction_picker_slot.map(|slot| player_name_text(state, slot).0).unwrap_or_default(), BRASS)
+        }
         LobbyTextRole::LoadoutCardTitle(index) => card_title(state, index),
         LobbyTextRole::LoadoutMark(index) => {
             let (text, color, _) = loadout_cards::card_badge(state, index);
@@ -10914,7 +10379,7 @@ fn role_text(
         LobbyTextRole::AiLevel(slot) => (ai_level_label(state, slot), PAPER),
         LobbyTextRole::CommunityMaps => {
             let on = state.show_community_maps;
-            (check_label(on, &format!("Community ({})", community_map_count(state))), if on { GOLD } else { PAPER })
+            (format!("Community ({})", community_map_count(state)), if on { GOLD } else { PAPER })
         }
         LobbyTextRole::AutomatchMaps => {
             let on = state.show_automatch_maps;
@@ -10924,6 +10389,9 @@ fn role_text(
             Some(entry) => (replay_line(entry), PAPER),
             None => (String::new(), MUTED),
         },
+        LobbyTextRole::ReplayFacts(row) => {
+            (state.replay_entries.get(row as usize).map(replay_facts).unwrap_or_default(), MUTED)
+        }
         LobbyTextRole::ReplaysSummary => (replays_summary(state), MUTED),
         LobbyTextRole::ReplayRenameText => match state.text_edit {
             Some(TextEditTarget::ReplayName) => (
@@ -10973,53 +10441,46 @@ fn map_count_line(state: &LobbyState, shown: usize) -> String {
     }
 }
 
-/// `[Auto]  Red Ball Express  |  2v2  |  23:14  |  name`; the armies are on the details card.
+/// The map, after the name the player gave the replay when there is one.
 fn replay_line(entry: &SavedReplayEntry) -> String {
+    let map = clip(&entry.map_name, 34);
+    // An autosave is called after its map.
+    if entry.is_autosave { map } else { format!("{}  \u{b7}  {map}", clip(&entry.name, 30)) }
+}
+
+/// `2v2  ·  23:14  ·  Auto`; the armies are on the details card.
+fn replay_facts(entry: &SavedReplayEntry) -> String {
     let secs = entry.duration_secs();
     let length = if secs >= 3600 {
         format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
     } else {
         format!("{}:{:02}", secs / 60, secs % 60)
     };
-    format!(
-        "{}  {}  |  {}  |  {}  |  {}",
-        entry.tag(),
-        clip(&entry.map_name, 26),
-        entry.mode(),
-        length,
-        clip(&entry.name, 30),
-    )
+    format!("{}  \u{b7}  {length}  \u{b7}  {}", entry.mode(), entry.tag().trim_matches(['[', ']']))
 }
 
 fn replays_summary(state: &LobbyState) -> String {
-    let autos = state
-        .replay_entries
-        .iter()
-        .filter(|e| e.is_autosave)
-        .count();
+    if state.replay_entries.is_empty() {
+        return format!("No replays yet. Your last {MAX_AUTOSAVE_REPLAYS} matches are kept here.");
+    }
+    let autos = state.replay_entries.iter().filter(|e| e.is_autosave).count();
     let saved = state.replay_entries.len() - autos;
-    let folder = state
-        .replays_dir
-        .as_deref()
-        .map(|dir| dir.display().to_string())
-        .unwrap_or_else(|| "no replay folder".to_string());
-    format!(
-        "{autos} autosaves (newest {MAX_AUTOSAVE_REPLAYS} kept), {saved} saved  |  Rename keeps a replay for good  |  {folder}"
-    )
+    format!("{autos} autosaves (newest {MAX_AUTOSAVE_REPLAYS} kept), {saved} saved  |  Rename keeps a replay for good")
 }
 
-fn map_line(entry: &MapCatalogEntry) -> String {
-    format!(
-        "{}     {}     {}     {}",
-        parchment_map_name(entry),
-        players_label(entry.max_players),
-        if entry.is_winter { "Winter" } else { "Summer" },
-        MapSource::of(entry).label(),
-    )
+/// `Automatch  ·  Summer  ·  1v1`: what is always as wide comes last, so the lines end alike.
+fn map_facts(entry: &MapCatalogEntry) -> String {
+    let climate = if entry.is_winter { "Winter" } else { "Summer" };
+    format!("{}  \u{b7}  {climate}  \u{b7}  {}", MapSource::of(entry).label(), players_label(entry.max_players))
 }
+
+/// The map the lobby has selected; one that is not installed goes by the name its host gives.
+/// Characters of a map's file name that fit over the map in every theme.
+const MAP_FILE_CHARS: usize = 28;
 
 fn selected_title(state: &LobbyState) -> String {
-    state.map_title_of(&state.selected_map_path)
+    let path = &state.selected_map_path;
+    if path.is_empty() || catalog_entry(state, path).is_some() { state.map_title_of(path) } else { path.clone() }
 }
 
 fn status_banner(state: &LobbyState) -> String {
@@ -11881,7 +11342,7 @@ fn accept_draft_map(state: &mut LobbyState) {
 }
 
 /// The Map Picker's hint, where its Confirm button used to be.
-pub const MAP_PICKER_HINT: &str = "Click a map\nto select it.";
+pub const MAP_PICKER_HINT: &str = "Click a map to select it.";
 
 /// The Select Map panel itself (not the dark scrim round it).
 #[derive(Component)]
@@ -11988,7 +11449,7 @@ fn commander_portrait_symbol(row: &RetailCommander) -> &'static str {
     row.portrait_icon
 }
 
-fn faction_crest_symbol(code: &str, ai: bool) -> &'static str {
+pub(crate) fn faction_crest_symbol(code: &str, ai: bool) -> &'static str {
     let faction = Faction::from_code(code).unwrap_or(Faction::Soviet);
     match (faction, ai) {
         (Faction::Soviet, false) => "Icons_factions_faction_soviet_128",
@@ -12084,7 +11545,7 @@ pub(crate) fn set_display(node: &mut Mut<Node>, shown: bool) {
     }
 }
 
-fn apply_icon_symbol(image: &mut ImageNode, icons: &crate::gui::UiIconBank, symbol: Option<&str>) {
+pub(crate) fn apply_icon_symbol(image: &mut ImageNode, icons: &crate::gui::UiIconBank, symbol: Option<&str>) {
     let next = symbol
         .and_then(|name| icons.get(name))
         .unwrap_or(TRANSPARENT_IMAGE_HANDLE);
@@ -12143,7 +11604,7 @@ pub(crate) fn scenario_minimap(
     load_minimap_handle(vfs, images, &lobby_minimap_path(&vfs.vfs, scenario, listed)?)
 }
 
-fn sync_minimap_cache(
+pub(crate) fn sync_minimap_cache(
     state: &mut LobbyState,
     vfs: Option<&crate::VfsResource>,
     images: &mut Assets<Image>,
@@ -12151,7 +11612,9 @@ fn sync_minimap_cache(
     let Some(vfs) = vfs else {
         return;
     };
-    let selected_path = state.selected_map_path.clone();
+    // The loading screen shows this picture too, and a replay, a session or a restart loads
+    // another map than the one the lobby has selected.
+    let selected_path = state.loading_map_path().unwrap_or(&state.selected_map_path).to_string();
     let selected_catalog_mm = state
         .catalog
         .iter()
@@ -12279,20 +11742,6 @@ fn draft_entry_name(state: &LobbyState) -> String {
     }
 }
 
-fn draft_players_label(state: &LobbyState) -> String {
-    catalog_entry(state, &state.draft_map_path)
-        .map(|entry| players_label(entry.max_players))
-        .unwrap_or_else(|| "-".to_string())
-}
-
-fn draft_climate(state: &LobbyState) -> String {
-    match catalog_entry(state, &state.draft_map_path) {
-        Some(entry) if entry.is_winter => "Winter".to_string(),
-        Some(_) => "Summer".to_string(),
-        None => "-".to_string(),
-    }
-}
-
 fn faction_badge(code: &str) -> &'static str {
     match Faction::from_code(code) {
         Some(Faction::Soviet) => "SOV",
@@ -12337,7 +11786,7 @@ fn player_name_text(state: &LobbyState, slot: u8) -> (String, Color) {
         SlotController::Empty if session_view::is_closed(state, slot as usize) => "Closed".to_string(),
         SlotController::Empty => "Open".to_string(),
     };
-    (name + session_view::name_suffix(state, slot as usize), PAPER)
+    (name, PAPER)
 }
 
 /// The line under a player's name: nothing to say of a seat in a match of one's own.
@@ -12652,7 +12101,7 @@ fn filter_player_text(state: &LobbyState, which: u8) -> (String, Color) {
         8 => "4v4",
         _ => "All",
     };
-    (check_label(on, name), if on { GOLD } else { PAPER })
+    (name.to_string(), if on { GOLD } else { PAPER })
 }
 
 fn filter_climate_text(state: &LobbyState, which: u8) -> (String, Color) {
@@ -12660,21 +12109,13 @@ fn filter_climate_text(state: &LobbyState, which: u8) -> (String, Color) {
     let name = match which {
         1 => "Summer",
         2 => "Winter",
-        _ => "All",
+        _ => "Any season",
     };
-    (check_label(on, name), if on { GOLD } else { PAPER })
+    (name.to_string(), if on { GOLD } else { PAPER })
 }
 
-fn check_label(on: bool, name: &str) -> String {
-    if on {
-        format!("+ {name}")
-    } else {
-        name.to_string()
-    }
-}
-
-fn loading_rules(state: &LobbyState) -> String {
-    match catalog_entry(state, &state.selected_map_path) {
+pub(crate) fn loading_rules(state: &LobbyState) -> String {
+    match catalog_entry(state, state.loading_map_path().unwrap_or(&state.selected_map_path)) {
         Some(entry) => format!(
             "{}   |   {}   |   VP {}  Fuel {}  Mun {}",
             players_label(entry.max_players),
@@ -13765,7 +13206,7 @@ mod tests {
             let mut commands = Commands::new(&mut queue, &world);
             commands
                 .spawn(Node::default())
-                .with_children(spawn_archetype_menu);
+                .with_children(general_picker::spawn_archetype_menu);
         }
         queue.apply(&mut world);
         let order = ui_stack_order(&mut world);
@@ -13781,7 +13222,7 @@ mod tests {
         let list = find(&mut world, LobbyButton::ArchetypeList);
         let pos = |e: Entity| order.iter().position(|x| *x == e).unwrap();
         assert!(pos(list) > pos(close), "the list must stack above the close scrim");
-        for index in 0..ARCHETYPE_MENU_ROWS as u8 {
+        for index in 0..general_picker::ROWS as u8 {
             let row = find(&mut world, LobbyButton::ArchetypeOption(index));
             assert!(
                 pos(row) > pos(close),
@@ -13789,7 +13230,7 @@ mod tests {
             );
         }
         // Stays under the sheets opened on top of it.
-        assert!(ARCHETYPE_PANEL_Z < 208);
+        assert!(general_picker::PANEL_Z < 208);
     }
 
     #[test]
@@ -14307,9 +13748,10 @@ mod tests {
             assert_eq!(text(&state, LobbyTextRole::ArchetypeOption(1)), "Random General");
             let generals = ai_personas::personas_for(faction);
             assert_eq!(archetype_option_count(&state), generals.len() + 2);
-            assert!(generals.len() + 2 <= ARCHETYPE_MENU_ROWS, "{faction:?} fits the list");
+            assert!(generals.len() + 2 <= general_picker::ROWS, "{faction:?} fits the list");
             for (index, general) in (2u8..).zip(generals) {
-                assert_eq!(text(&state, LobbyTextRole::ArchetypeOption(index)), general.row_label());
+                assert_eq!(text(&state, LobbyTextRole::ArchetypeOption(index)), general.title);
+                assert_eq!(text(&state, LobbyTextRole::ArchetypeStyle(index)), general.style);
                 assert_eq!(archetype_option_tooltip(&state, index), Some(general.tooltip));
                 assert!(button_style(&state, &[], LobbyButton::ArchetypeOption(index)).2);
             }
@@ -14369,7 +13811,7 @@ mod tests {
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         apply_button(&mut state, LobbyButton::Archetype(1));
         let general = &ai_personas::personas_for(Faction::Wehrmacht)[0];
-        assert_eq!(role_text(&state, &[], LobbyTextRole::ArchetypeTooltip).0, GENERALS_HINT);
+        assert_eq!(role_text(&state, &[], LobbyTextRole::ArchetypeLine(2)).0, general.tooltip, "each row says it by itself");
         let mut app = App::new();
         app.insert_resource(state);
         app.add_systems(Update, update_lobby_hover_hint);
@@ -14377,7 +13819,6 @@ mod tests {
         app.update();
         let state = app.world().resource::<LobbyState>();
         assert_eq!(state.hover_hint, Some(general.tooltip));
-        assert_eq!(role_text(state, &[], LobbyTextRole::ArchetypeTooltip).0, general.tooltip);
     }
 
     #[test]
@@ -14908,7 +14349,7 @@ mod tests {
 
         // Written to disk and read back through the normal loader.
         let dir = scratch_dir("replay-loadouts");
-        let path = save_autosave_replay_in(&dir, &replay).unwrap();
+        let path = save_autosave_replay_in(&dir, &replay, "").unwrap();
         assert_eq!(load_saved_replay(&path).unwrap().player_loadouts, replay.player_loadouts);
 
         // An `.oc2rec` from before Milestone 20 has no `player_loadouts` key.
@@ -14953,7 +14394,7 @@ mod tests {
     fn replay_save_and_load_round_trip() {
         let dir = scratch_dir("replay-rt");
         let replay = sample_replay(1_700_000_000, "Red Ball Express");
-        let path = save_autosave_replay_in(&dir, &replay).unwrap();
+        let path = save_autosave_replay_in(&dir, &replay, "").unwrap();
         assert_eq!(
             path.file_name().unwrap().to_str().unwrap(),
             "autosave_1700000000.pz2rec"
@@ -14990,7 +14431,7 @@ mod tests {
         }
         assert_eq!(json["setup"]["seed"], 0xDEAD_BEEF_0000_0001u64);
         // Saving the same replay twice is byte-identical (deterministic output).
-        let again = save_autosave_replay_in(&dir, &replay).unwrap();
+        let again = save_autosave_replay_in(&dir, &replay, "").unwrap();
         assert_ne!(again, path);
         assert_eq!(
             std::fs::read(&again).unwrap(),
@@ -15002,11 +14443,9 @@ mod tests {
         let row = &rows[0];
         assert_eq!(row.duration_secs(), 754);
         assert_eq!(row.tag(), "[Auto]");
-        let line = replay_line(row);
-        assert!(line.starts_with("[Auto]  Red Ball Express"), "{line}");
+        assert_eq!(replay_line(row), "Red Ball Express");
         // The armies are on the details card beside the list.
-        assert!(line.contains("|  2v2  |"), "{line}");
-        assert!(line.contains("12:34"), "{line}");
+        assert_eq!(replay_facts(row), "2v2  \u{b7}  12:34  \u{b7}  Auto");
         // Legacy `.oc2rec` replays from v0.85.0 and earlier are still listed and readable.
         let legacy_path = dir.join("legacy_match.oc2rec");
         std::fs::copy(&path, &legacy_path).unwrap();
@@ -15028,7 +14467,7 @@ mod tests {
     #[test]
     fn m86_a_damaged_replay_is_listed_and_plays_up_to_the_damage() {
         let dir = scratch_dir("replay-cut");
-        let whole = save_autosave_replay_in(&dir, &sample_replay(1_700_000_000, "Red Ball Express")).unwrap();
+        let whole = save_autosave_replay_in(&dir, &sample_replay(1_700_000_000, "Red Ball Express"), "").unwrap();
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["autosave_1700000000.pz2rec"], "no temporary file is left behind");
         // Cut inside the last order: the orders of tick 9 are not all known, so 9 is the end.
@@ -15066,7 +14505,7 @@ mod tests {
         // Three early autosaves; the oldest is renamed and so protected.
         let mut first = Vec::new();
         for ts in 1_000..1_003u64 {
-            first.push(save_autosave_replay_in(&dir, &sample_replay(ts, "Nordwind")).unwrap());
+            first.push(save_autosave_replay_in(&dir, &sample_replay(ts, "Nordwind"), "").unwrap());
         }
         let keeper = rename_saved_replay(&first[0], "Best Comeback").unwrap();
         assert_eq!(keeper, dir.join("Best_Comeback.pz2rec"));
@@ -15081,7 +14520,7 @@ mod tests {
 
         // 25 more autosaves: 2 + 25 = 27, so the 7 oldest autosaves go.
         for ts in 2_000..2_025u64 {
-            save_autosave_replay_in(&dir, &sample_replay(ts, "City 17")).unwrap();
+            save_autosave_replay_in(&dir, &sample_replay(ts, "City 17"), "").unwrap();
         }
         let rows = list_saved_replays_in(&dir);
         let autos: Vec<u64> = rows
@@ -15123,7 +14562,7 @@ mod tests {
 
         // Many more autosaves still never delete the protected files.
         for ts in 3_000..3_030u64 {
-            save_autosave_replay_in(&dir, &sample_replay(ts, "Steppes")).unwrap();
+            save_autosave_replay_in(&dir, &sample_replay(ts, "Steppes"), "").unwrap();
         }
         assert!(keeper.exists() && sneaky.exists());
         let rows = list_saved_replays_in(&dir);
@@ -15140,7 +14579,7 @@ mod tests {
             (30, "Whiteball Express"),
             (20, "Minsk Pocket"),
         ] {
-            save_autosave_replay_in(&dir, &sample_replay(ts, map)).unwrap();
+            save_autosave_replay_in(&dir, &sample_replay(ts, map), "").unwrap();
         }
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         state.replays_dir = Some(dir.clone());
@@ -15187,7 +14626,7 @@ mod tests {
         let renamed = selected_replay(&state).expect("renamed row stays highlighted");
         assert_eq!(renamed.name, "First Win");
         assert!(!renamed.is_autosave);
-        assert!(replay_line(renamed).starts_with("[Saved]"));
+        assert!(replay_line(renamed).starts_with("First Win") && replay_facts(renamed).ends_with("Saved"));
         assert!(dir.join("First_Win.pz2rec").exists());
 
         // Backspace edits the old name instead.
@@ -15498,7 +14937,7 @@ mod tests {
         );
         assert_eq!(
             sanitize_display_name(&role_text(&state, &[], LobbyTextRole::AutomatchMaps).0),
-            "+ Automatch (6)"
+            "Automatch (6)"
         );
         assert!(map_count_line(&state, 6).starts_with("6 automatch maps"));
 
@@ -15526,7 +14965,7 @@ mod tests {
         assert_eq!(four_v_four, ["La Gleize", "Whiteball Express", "Red Ball Express"]);
         assert_eq!(
             sanitize_display_name(&role_text(&state, &[], LobbyTextRole::AutomatchMaps).0),
-            "+ Automatch (3)"
+            "Automatch (3)"
         );
         apply_button(&mut state, LobbyButton::Players(6));
         // By ranked bracket, not player count.
@@ -15564,7 +15003,7 @@ mod tests {
         let names = shown_names(&state);
         assert_eq!(names[names.len() - 2..], ["Semois", "Arena"], "{names:?}");
         assert_eq!(names[0], "Crossing in the Woods", "each group keeps the catalog's order");
-        assert!(role_text(&state, &filtered_maps(&state), LobbyTextRole::MapLine(7)).0.ends_with("Community"));
+        assert!(role_text(&state, &filtered_maps(&state), LobbyTextRole::MapFacts(7)).0.starts_with("Community"));
         assert_eq!(state.map_scroll_target, Some(4.0 * LIST_ROW_PITCH), "Semois is line 6: two lines over it show");
 
         // A filter that hides it: the list starts at the top, the match keeps its map.
@@ -15574,7 +15013,7 @@ mod tests {
         assert_eq!((state.selected_map_path.as_str(), state.draft_map_path.as_str()), (semois, semois));
         assert!(!shown_names(&state).contains(&"Semois".to_string()));
         apply_button(&mut state, LobbyButton::Climate(1));
-        assert_eq!(community(&state), "+ Community (0)", "the arena is a winter map");
+        assert_eq!(community(&state), "Community (0)", "the arena is a winter map");
         apply_button(&mut state, LobbyButton::Players(6));
         apply_button(&mut state, LobbyButton::ToggleAutomatchMaps);
         assert_eq!(filtered_maps(&state).len(), 0);
@@ -15586,7 +15025,7 @@ mod tests {
         }
         let row = shown_names(&state).iter().position(|n| n == "Semois").unwrap() as u8;
         let maps = filtered_maps(&state);
-        assert_eq!(button_style(&state, &maps, LobbyButton::Map(row)).0, CRIMSON_BAR, "still the lit line");
+        assert_eq!(button_style(&state, &maps, LobbyButton::Map(row)).0, ROW_ON, "still the lit line");
     }
 
     #[test]
@@ -15682,7 +15121,9 @@ mod tests {
             .into_iter()
             .map(|n| sanitize_display_name(&filter_player_text(&state, n).0))
             .collect();
-        assert_eq!(tabs, ["+ All", "1v1", "2v2", "3v3", "4v4"]);
+        assert_eq!(tabs, ["All", "1v1", "2v2", "3v3", "4v4"]);
+        let lit = [0u8, 2, 4, 6, 8].map(|n| filter_player_text(&state, n).1 == GOLD);
+        assert_eq!(lit, [true, false, false, false, false], "the chosen one is told by its light");
         apply_button(&mut state, LobbyButton::Players(8));
         let four_v_four = shown_names(&state);
         assert_eq!(
@@ -18294,13 +17735,12 @@ mod bug144_lobby_layout_tests {
         assert_eq!(world.get::<Node>(side[footer]).unwrap().flex_shrink, 0.0);
         let foot = children_of(&world, side[footer]);
         assert!(world.get::<match_pane::LobbyStartWarning>(foot[0]).is_some(), "the warning stands over Start");
-        let buttons: Vec<Option<&LobbyButton>> = foot[1..].iter().map(|e| world.get::<LobbyButton>(*e)).collect();
-        assert_eq!(
-            buttons,
-            [LobbyButton::Resume, LobbyButton::StartDraft, LobbyButton::Start].each_ref().map(Some),
-            "Start is the last control (BUG-225)"
-        );
-        let start_node = world.get::<Node>(foot[3]).unwrap();
+        let [slot, start] = foot[1..] else { panic!("the place of the room's code and Start, no more") };
+        assert!(world.get::<match_pane::ModeSlot>(slot).is_some(), "kept over Start");
+        let buttons: Vec<LobbyButton> = children_of(&world, slot).iter().filter_map(|e| world.get::<LobbyButton>(*e).copied()).collect();
+        assert_eq!(buttons, [LobbyButton::Resume, LobbyButton::StartDraft]);
+        assert_eq!(world.get::<LobbyButton>(start), Some(&LobbyButton::Start), "Start is the last control (BUG-225)");
+        let start_node = world.get::<Node>(start).unwrap();
         assert_eq!(start_node.width, Val::Percent(100.0));
         assert!(px(start_node.height) >= 50.0, "Start is the bold primary button");
     }
@@ -18656,10 +18096,6 @@ mod bug144_lobby_layout_tests {
         assert!(!texts.iter().any(|t| t.eq_ignore_ascii_case("confirm")), "no Confirm caption");
         assert!(texts.iter().any(|t| t == MAP_PICKER_HINT));
         single::<LobbyMapModalPanel>(&mut world);
-        // The hint's two lines fit the 120 px column the Confirm button stood in.
-        for line in MAP_PICKER_HINT.lines() {
-            assert!(label_width_px(line, 12.0) <= 120.0, "{line:?}");
-        }
     }
 
     #[test]
@@ -18938,10 +18374,10 @@ mod bug269_sidebar_layout_tests {
             let mut places: Vec<(i32, f32)> =
                 values.iter().map(|b| rect(&app, *b)).map(|r| (r.min.x.round() as i32, r.min.y / ui)).collect();
             places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            let standard = places.iter().filter(|(x, _)| *x == places[0].0).count();
-            assert_eq!(standard, match_rules_sheet::STANDARD_RULES.len() + 1, "{w}x{h}: the short column");
+            let left = places.iter().filter(|(x, _)| *x == places[0].0).count();
+            assert_eq!(left * 2, places.len(), "{w}x{h}: as many on the left as on the right");
             for pair in places.windows(2).filter(|pair| pair[0].0 == pair[1].0) {
-                assert!(pair[1].1 - pair[0].1 >= RULE_VALUE_H + RULE_ROW_SPACING - 1.0 / ui, "{w}x{h}: rows {pair:?}");
+                assert!(pair[1].1 - pair[0].1 >= RULE_VALUE_H + 5.0 - 1.0 / ui, "{w}x{h}: rows {pair:?}");
             }
             app.world_mut().get_mut::<Node>(rules_layer).unwrap().display = Display::None;
             app.update();
