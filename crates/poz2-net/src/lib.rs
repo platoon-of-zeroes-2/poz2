@@ -13,6 +13,7 @@
 //! rotation draft ([`draft`]) and private Elo ([`PrivateEloStore`]). The relay core
 //! ([`SessionCore`]) is sim-agnostic and IO-free.
 
+mod ai_brackets;
 pub mod automatch;
 mod chat;
 mod client;
@@ -49,9 +50,10 @@ mod sides;
 mod start_countdown;
 mod stats_check;
 
+pub use ai_brackets::{AI_BRACKETS, AiBrackets};
 pub use automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
-    PARTY_CODE_LEN, PartyBook, PartyMember, PartyProfile, PartyView, QueueStatus, QueuedPlayer, SearchOptions,
+    PARTY_CODE_LEN, PartyBook, PartyMember, PartyProfile, PartyView, PoolArmy, QueueStatus, QueuedPlayer, SearchOptions,
     SearchStatus, normalize_party_code,
 };
 pub use chat::{CHAT_BURST, CHAT_WINDOW_MS, MAX_CHAT_CHARS};

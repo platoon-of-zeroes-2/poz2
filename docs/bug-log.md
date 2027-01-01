@@ -2193,3 +2193,19 @@ Every value below is read from the installed game; none is copied here. The offl
 - The OKW Jaeger officers' G43, which three of the five men carry as an item.
 - The wall panels of the commander's concrete bunker are there as the work ends; retail lets them drop (`pannels_drop`).
 - USF posts are activated at the headquarters, and the British Company Post is offered on the Platoon Post's card.
+
+### Unattended Stage 6: army pools, AI ranks, stances of infantry, AI teammates (#73, #113, #116, #151)
+
+| Asked for | What was built | Its test |
+| --- | --- | --- |
+| Queue with several armies (#113) | A search carries a pool of armies for each side beside the one army older builds know. Ratings are matched by the mean of the pool; the army is drawn from the seed of the match and brings its own commanders and bulletins. | The `issue113_` tests of `automatch.rs`; `the_army_the_match_drew_brings_its_own_saved_loadout`. |
+| AI opponents by rank (#116) | Four brackets of five ranks, as many as the player ticks. One level is drawn for the whole AI team from what every player would take. | `ai_brackets.rs`, `online_search_tests.rs`. |
+| A stance of its own for submachine guns (#73) | `combat/weapon_profile.rs` compares what the weapons a squad holds do at 10 m and at 30 m. No unit is named. | `live_retail_squads_are_classed_by_what_they_carry`. |
+| AI teammates that follow pings (#151) | `match_play/team_calls.rs` keeps the calls in the match state, `ai_team_calls.rs` answers them. | `team_calls_tests.rs`. |
+
+**Not in retail, on purpose**
+
+- Stormtroopers count as standard infantry until they have their MP40 package: their files give them rifles.
+- Volksgrenadiers with StG 44 close in to 9 m under Smart close-in, and the AI's do so too when it orders an attack.
+- Capture is a ping retail does not have.
+- Attack, Defend and Capture pings keep their looks with Distinct Tactical Pings off, as the AI teammates tell them apart.

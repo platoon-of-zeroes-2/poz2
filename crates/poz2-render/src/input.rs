@@ -939,39 +939,28 @@ pub struct PingKeyPresses {
 /// The ping a key press places: `(kind sent to the sim, local chat label)`. An empty
 /// label is the classic "Pinged position" line.
 ///
-/// Distinct Tactical Pings Off (the retail default): every ping is
-/// [`poz2_sim::TacticalPingKind::Default`]; the hotkeys keep their local labels.
-/// On: Ctrl+A Attack, Ctrl+D Defend, Ctrl+H Need Help, Ctrl+X Danger, Ctrl+C the classic
-/// ping, and Alt+click the [`PlayerControlState::ping_selector`] kind.
+/// Ctrl+A Attack, Ctrl+D Defend and Ctrl+C Capture always go out as what they are: the AI
+/// teammates act on them (#151). With Distinct Tactical Pings Off (the retail default)
+/// Alt+click is the classic ping, [`poz2_sim::TacticalPingKind::Default`]. On: Ctrl+H Need
+/// Help, Ctrl+X Danger, and Alt+click the [`PlayerControlState::ping_selector`] kind.
 pub fn resolve_ping_press(
     distinct: bool,
     keys: PingKeyPresses,
     selector: poz2_sim::TacticalPingKind,
 ) -> Option<(poz2_sim::TacticalPingKind, &'static str)> {
     use poz2_sim::TacticalPingKind as K;
-    if !distinct {
-        return if keys.attack {
-            Some((K::Default, "ATTACK"))
-        } else if keys.defend {
-            Some((K::Default, "DEFEND"))
-        } else if keys.capture {
-            Some((K::Default, "CAPTURE"))
-        } else if keys.alt_click {
-            Some((K::Default, ""))
-        } else {
-            None
-        };
-    }
     if keys.attack {
         Some((K::Attack, "ATTACK"))
     } else if keys.defend {
         Some((K::Defend, "DEFEND"))
+    } else if keys.capture {
+        Some((K::Capture, "CAPTURE"))
+    } else if !distinct {
+        keys.alt_click.then_some((K::Default, ""))
     } else if keys.need_help {
         Some((K::NeedHelp, "NEED HELP"))
     } else if keys.danger {
         Some((K::Danger, "DANGER"))
-    } else if keys.capture {
-        Some((K::Default, "CAPTURE"))
     } else if keys.alt_click {
         let kind = typed_ping_selector(selector);
         Some((kind, typed_ping_label(kind)))
@@ -997,6 +986,7 @@ pub fn typed_ping_label(kind: poz2_sim::TacticalPingKind) -> &'static str {
         poz2_sim::TacticalPingKind::Defend => "DEFEND",
         poz2_sim::TacticalPingKind::NeedHelp => "NEED HELP",
         poz2_sim::TacticalPingKind::Danger => "DANGER",
+        poz2_sim::TacticalPingKind::Capture => "CAPTURE",
     }
 }
 
@@ -12527,16 +12517,16 @@ mod m41_input_tests {
     }
 
     #[test]
-    fn classic_pings_send_the_default_kind_for_every_hotkey() {
+    fn the_calls_to_the_ai_go_out_as_what_they_are_with_classic_pings_too() {
         let press = |f: fn(&mut PingKeyPresses)| {
             let mut k = PingKeyPresses::default();
             f(&mut k);
             k
         };
         assert_eq!(resolve_ping_press(false, PingKeyPresses::default(), K::Attack), None);
-        assert_eq!(resolve_ping_press(false, press(|k| k.attack = true), K::Attack), Some((K::Default, "ATTACK")));
-        assert_eq!(resolve_ping_press(false, press(|k| k.defend = true), K::Attack), Some((K::Default, "DEFEND")));
-        assert_eq!(resolve_ping_press(false, press(|k| k.capture = true), K::Attack), Some((K::Default, "CAPTURE")));
+        assert_eq!(resolve_ping_press(false, press(|k| k.attack = true), K::Attack), Some((K::Attack, "ATTACK")));
+        assert_eq!(resolve_ping_press(false, press(|k| k.defend = true), K::Attack), Some((K::Defend, "DEFEND")));
+        assert_eq!(resolve_ping_press(false, press(|k| k.capture = true), K::Attack), Some((K::Capture, "CAPTURE")));
         assert_eq!(resolve_ping_press(false, press(|k| k.alt_click = true), K::Danger), Some((K::Default, "")));
         // Need Help / Danger only exist with typed pings on.
         assert_eq!(resolve_ping_press(false, press(|k| k.need_help = true), K::Attack), None);
@@ -12554,7 +12544,7 @@ mod m41_input_tests {
         assert_eq!(resolve_ping_press(true, press(|k| k.defend = true), K::Default), Some((K::Defend, "DEFEND")));
         assert_eq!(resolve_ping_press(true, press(|k| k.need_help = true), K::Default), Some((K::NeedHelp, "NEED HELP")));
         assert_eq!(resolve_ping_press(true, press(|k| k.danger = true), K::Default), Some((K::Danger, "DANGER")));
-        assert_eq!(resolve_ping_press(true, press(|k| k.capture = true), K::Default), Some((K::Default, "CAPTURE")));
+        assert_eq!(resolve_ping_press(true, press(|k| k.capture = true), K::Default), Some((K::Capture, "CAPTURE")));
         // Alt+click places the selected kind; an unset selector reads as Attack.
         assert_eq!(resolve_ping_press(true, press(|k| k.alt_click = true), K::Default), Some((K::Attack, "ATTACK")));
         assert_eq!(resolve_ping_press(true, press(|k| k.alt_click = true), K::NeedHelp), Some((K::NeedHelp, "NEED HELP")));

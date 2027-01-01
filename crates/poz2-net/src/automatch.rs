@@ -19,8 +19,12 @@
 //! [`AutomatchConfig::party_bonus`] more Elo per friend; the ladder itself knows nothing of
 //! that.
 //!
+//! Issue #113: for either side a search may name several armies
+//! ([`AutomatchSearch::allied_pool`], [`AutomatchSearch::axis_pool`]). Such an entry is matched by
+//! the mean of their ratings, and which of them the player gets is drawn when the match is made.
+//!
 //! A search against the AI ([`AutomatchRequest::vs_ai`]) never meets the others: players of one
-//! side who want the same level play together, and once their team is full, or the first of them
+//! side who would take the same level ([`AiBrackets`]) play together, and once their team is full, or the first of them
 //! has waited [`AutomatchConfig::vs_ai_fill_ms`], the AI takes every place left.
 //!
 //! Players whose match was called off by somebody else come back to the front
@@ -42,8 +46,9 @@ use poz2_sim::AiLevel;
 use poz2_version::{same_name, split_tag, tag_is_of, tell_apart};
 use serde::{Deserialize, Serialize};
 
+use crate::ai_brackets::{AiBrackets, draw_level};
 use crate::draft::{MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool, splitmix64};
-use crate::ladder::{Rated, faction_is_allied, normalize_faction};
+use crate::ladder::{LADDER_FACTIONS, Rated, faction_is_allied, normalize_faction};
 use crate::stats_check::clean_hash;
 
 /// What a player asks the queue for.
@@ -75,6 +80,48 @@ pub struct AutomatchRequest {
     /// The AI's level, 1..=20.
     #[serde(default = "default_ai_difficulty")]
     pub ai_difficulty: u8,
+    /// The armies to draw from when there are several, [`AutomatchRequest::faction`] among them.
+    /// The matchmaker fills this in from [`AutomatchSearch::allied_pool`] or
+    /// [`AutomatchSearch::axis_pool`]; it is never on the wire.
+    #[serde(skip)]
+    pub pool: Vec<PoolArmy>,
+    /// The levels the player would take, from [`SearchOptions::ai_brackets`] in the same way.
+    #[serde(skip)]
+    pub ai_brackets: AiBrackets,
+}
+
+/// One of the armies a player may be given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PoolArmy {
+    /// Normalized ladder faction code.
+    pub faction: String,
+    /// The player's ladder Elo with it in the queue searched. Without one, the entry's own counts.
+    #[serde(default)]
+    pub elo: Option<f64>,
+}
+
+/// The armies of `pool` on the side of `army`, each once and in ladder order, and the one that
+/// speaks for them to whoever asks for a single one: `army`, if it is among them. Names nobody
+/// knows and armies of the other side are left out. Without at least two armies to choose from there
+/// is no pool.
+fn side_pool(army: &str, pool: &[String]) -> (String, Vec<String>) {
+    let Some(allied) = faction_is_allied(army) else {
+        return (army.to_string(), Vec::new());
+    };
+    let named: BTreeSet<String> = pool.iter().filter_map(|text| normalize_faction(text)).collect();
+    let mut armies: Vec<String> = LADDER_FACTIONS
+        .into_iter()
+        .filter(|code| faction_is_allied(code) == Some(allied) && named.contains(*code))
+        .map(str::to_string)
+        .collect();
+    let first = match normalize_faction(army) {
+        Some(code) if armies.is_empty() || armies.contains(&code) => army.to_string(),
+        _ => armies.first().cloned().unwrap_or_else(|| army.to_string()),
+    };
+    if armies.len() < 2 {
+        armies.clear();
+    }
+    (first, armies)
 }
 
 fn default_ai_difficulty() -> u8 {
@@ -93,6 +140,8 @@ impl Default for AutomatchRequest {
             pubkey_hex: None,
             vs_ai: false,
             ai_difficulty: default_ai_difficulty(),
+            pool: Vec::new(),
+            ai_brackets: AiBrackets::NONE,
         }
     }
 }
@@ -115,6 +164,16 @@ pub struct AutomatchSearch {
     /// against the AI of this level. Without effect when [`AutomatchRequest::vs_ai`] is set.
     #[serde(default)]
     pub also_vs_ai: Option<u8>,
+    /// Issue #113: the Allied armies the player would take. When the match is made and they fight
+    /// for the Allies, they get one of these, each as likely as the next. It narrows nothing by
+    /// itself: the sides searched are those of [`AutomatchRequest::faction`] and
+    /// [`Self::side_factions`], which also say what a server from before v0.99.2 gives the player.
+    /// Empty, or without an Allied army in it: the one named there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allied_pool: Vec<String>,
+    /// The same for the Axis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axis_pool: Vec<String>,
 }
 
 /// What a search asks for beyond its queues and armies. It travels beside an [`AutomatchSearch`]
@@ -130,6 +189,11 @@ pub struct SearchOptions {
     /// Watch Live list and to turn spectators away.
     #[serde(default = "default_true")]
     pub allow_spectators: bool,
+    /// Issue #116: for a search against the AI, the levels to draw from. Empty: the one level of
+    /// [`AutomatchRequest::ai_difficulty`] or [`AutomatchSearch::also_vs_ai`], which is also what a
+    /// server from before v0.99.2 goes by.
+    #[serde(default, skip_serializing_if = "AiBrackets::is_empty")]
+    pub ai_brackets: AiBrackets,
 }
 
 fn default_true() -> bool {
@@ -138,7 +202,7 @@ fn default_true() -> bool {
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        Self { mode_vetoes: Vec::new(), allow_spectators: true }
+        Self { mode_vetoes: Vec::new(), allow_spectators: true, ai_brackets: AiBrackets::NONE }
     }
 }
 
@@ -182,7 +246,11 @@ impl From<AutomatchRequest> for AutomatchSearch {
 impl AutomatchSearch {
     /// Whether an [`AutomatchRequest`] cannot say the same.
     pub fn is_plain(&self) -> bool {
-        self.extra_modes.is_empty() && self.side_factions.is_empty() && self.also_vs_ai.is_none()
+        self.extra_modes.is_empty()
+            && self.side_factions.is_empty()
+            && self.also_vs_ai.is_none()
+            && self.allied_pool.is_empty()
+            && self.axis_pool.is_empty()
     }
 
     /// Every queue searched, the first choice first.
@@ -218,7 +286,13 @@ impl AutomatchSearch {
         Ok(armies)
     }
 
-    /// One plain request per queue and army, for [`AutomatchQueue::enqueue_options`]. Each map
+    /// The pool for the side of `army`, as [`side_pool`] reads it.
+    fn pool_beside(&self, army: &str) -> (String, Vec<String>) {
+        let allied = faction_is_allied(army) == Some(true);
+        side_pool(army, if allied { &self.allied_pool } else { &self.axis_pool })
+    }
+
+    /// One plain request per queue and side, for [`AutomatchQueue::enqueue_options`]. Each map
     /// veto goes to the queues whose pool has that map.
     pub fn options(&self) -> Result<Vec<AutomatchRequest>, String> {
         self.options_with(&SearchOptions::default())
@@ -244,11 +318,14 @@ impl AutomatchSearch {
         for (mode, pool) in modes.iter().zip(&pools) {
             let shared = || vetoes.iter().filter(|v| pool.contains(v)).cloned().collect();
             let struck = own_vetoes.remove(mode).unwrap_or_else(shared);
-            for faction in &factions {
+            for army in &factions {
+                let (faction, pool) = self.pool_beside(army);
                 out.push(AutomatchRequest {
                     mode: *mode,
-                    faction: faction.clone(),
+                    faction,
                     vetoes: struck.clone(),
+                    pool: pool.into_iter().map(|faction| PoolArmy { faction, elo: None }).collect(),
+                    ai_brackets: extra.ai_brackets,
                     ..self.request.clone()
                 });
             }
@@ -297,7 +374,7 @@ impl Default for AutomatchConfig {
     }
 }
 
-/// A player waiting in a queue: one queue and army of their search.
+/// A player waiting in a queue: one queue and side of their search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueuedPlayer {
     pub conn: u64,
@@ -320,9 +397,15 @@ pub struct QueuedPlayer {
     /// The key the player proved.
     #[serde(default)]
     pub pubkey_hex: Option<String>,
-    /// Searching for a match against the AI of this level.
+    /// The armies one of which the player gets when the match is made ([`AutomatchQueue::try_match`]).
+    /// Empty when `faction` is the only one. Then `elo` is the mean of theirs.
+    #[serde(default)]
+    pub pool: Vec<PoolArmy>,
+    /// Searching for a match against the AI of this level, or of one of `ai_brackets`.
     #[serde(default)]
     pub ai_difficulty: Option<u8>,
+    #[serde(default)]
+    pub ai_brackets: AiBrackets,
     /// Do not wait for more players against the AI.
     #[serde(default)]
     pub launch_now: bool,
@@ -358,6 +441,23 @@ impl QueuedPlayer {
         }
     }
 
+    /// The levels of the AI the player would take. None for an entry that looks for players.
+    fn ai_levels(&self) -> u32 {
+        self.ai_difficulty.map_or(0, |level| self.ai_brackets.mask_or(level))
+    }
+
+    /// Give the player one of the armies in their pool, drawn with the seed of the match.
+    fn draw_army(&mut self, seed: u64) {
+        if self.pool.is_empty() {
+            return;
+        }
+        let at = splitmix64(seed ^ splitmix64(self.conn ^ 0x00F4_C710)) % self.pool.len() as u64;
+        let army = self.pool.swap_remove(at as usize);
+        self.pool.clear();
+        self.elo = army.elo.unwrap_or(self.elo);
+        self.faction = army.faction;
+    }
+
     /// Whether the two can share a match: the same build and the same stats.
     fn plays_like(&self, other: &QueuedPlayer) -> bool {
         poz2_version::builds_match(&self.client_version, &other.client_version) && self.stats_hash == other.stats_hash
@@ -391,6 +491,9 @@ pub struct SearchStatus {
     /// The level of the AI the player would also, or only, play against.
     #[serde(default)]
     pub vs_ai: Option<u8>,
+    /// The brackets that level is drawn from ([`SearchOptions::ai_brackets`]).
+    #[serde(default, skip_serializing_if = "AiBrackets::is_empty")]
+    pub ai_brackets: AiBrackets,
 }
 
 /// How many players wait for other players in one queue, by the sides they would take. Nobody is
@@ -425,12 +528,13 @@ pub struct AutomatchPairing {
     pub map: String,
     pub seed: u64,
     /// Team 0 (Allies in a regular match) and team 1 (Axis). Against the AI the players are
-    /// team 0, whichever side they fight on, and team 1 is empty.
+    /// team 0, whichever side they fight on, and team 1 is empty. Everybody has the one army they
+    /// play here.
     pub teams: [Vec<QueuedPlayer>; 2],
     /// The level of the AI that takes every place left.
     pub ai_difficulty: Option<u8>,
     /// Every entry the matched players had, those of this match included: all have left the
-    /// queues, and [`AutomatchQueue::requeue`] takes them back.
+    /// queues, and [`AutomatchQueue::requeue`] takes them back. They still have their whole pools.
     pub tickets: Vec<QueuedPlayer>,
 }
 
@@ -672,8 +776,8 @@ impl AutomatchQueue {
         if conns.iter().any(|conn| sides(*conn) != sides(first.conn)) {
             return Err("a party fights on one side: all Allies, all Axis, or everybody ready for both".into());
         }
-        let queues = |conn: u64| -> BTreeSet<(TeamSize, Option<u8>, bool)> {
-            tickets.iter().filter(|t| t.conn == conn).map(|t| (t.mode, t.ai_difficulty, t.allied)).collect()
+        let queues = |conn: u64| -> BTreeSet<(TeamSize, u32, bool)> {
+            tickets.iter().filter(|t| t.conn == conn).map(|t| (t.mode, t.ai_levels(), t.allied)).collect()
         };
         if conns.iter().any(|conn| queues(*conn) != queues(first.conn)) {
             return Err("a party searches in the same queues".into());
@@ -813,7 +917,9 @@ impl AutomatchQueue {
             stats_hash: clean_hash(&req.stats_hash),
             party,
             pubkey_hex: req.pubkey_hex,
+            pool: req.pool,
             ai_difficulty: req.vs_ai.then(|| AiLevel::new(req.ai_difficulty).get()),
+            ai_brackets: if req.vs_ai { req.ai_brackets } else { AiBrackets::NONE },
             launch_now: false,
             priority_ms: 0,
             ai_opens_ms: 0,
@@ -874,10 +980,15 @@ impl AutomatchQueue {
             if !status.active_modes.contains(&p.mode) {
                 status.active_modes.push(p.mode);
             }
-            if !status.active_factions.contains(&p.faction) {
-                status.active_factions.push(p.faction.clone());
+            for army in std::iter::once(&p.faction).chain(p.pool.iter().map(|army| &army.faction)) {
+                if !status.active_factions.contains(army) {
+                    status.active_factions.push(army.clone());
+                }
             }
             status.vs_ai = status.vs_ai.or(p.ai_difficulty);
+            if status.ai_brackets.is_empty() {
+                status.ai_brackets = p.ai_brackets;
+            }
         }
         status.active_modes.sort();
         (!status.active_modes.is_empty()).then_some(status)
@@ -961,24 +1072,27 @@ impl AutomatchQueue {
         let mut queue: Vec<QueuedPlayer> = self.waiting.iter().filter(|p| p.mode == mode && open(p)).cloned().collect();
         queue.sort_by_key(QueuedPlayer::turn);
         let groups = self.groups(queue);
-        let team = groups.iter().enumerate().find_map(|(at, anchor)| {
+        let (team, levels) = groups.iter().enumerate().find_map(|(at, anchor)| {
             let first = anchor.first();
+            // What everybody in the team would take. Whoever joins may narrow it, never empty it.
+            let mut levels = first.ai_levels();
             let mut team = anchor.players.clone();
             for group in groups.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, g)| g) {
                 let other = group.first();
-                if other.ai_difficulty == first.ai_difficulty
+                if levels & other.ai_levels() != 0
                     && other.allied == first.allied
                     && other.plays_like(first)
                     && team.len() + group.players.len() <= mode.per_team()
                 {
+                    levels &= other.ai_levels();
                     team.extend(group.players.iter().cloned());
                 }
             }
             let done_waiting = first.launch_now || now_ms.saturating_sub(first.since_ms) >= self.cfg.vs_ai_fill_ms;
-            (team.len() == mode.per_team() || done_waiting).then_some(team)
+            (team.len() == mode.per_team() || done_waiting).then_some((team, levels))
         })?;
-        let ai_difficulty = team[0].ai_difficulty;
         let pairing = self.finish_pairing(mode, [team, Vec::new()]);
+        let ai_difficulty = draw_level(levels, pairing.seed);
         Some(AutomatchPairing { ai_difficulty, ..pairing })
     }
 
@@ -1008,9 +1122,10 @@ impl AutomatchQueue {
         groups
     }
 
-    fn finish_pairing(&mut self, mode: TeamSize, teams: [Vec<QueuedPlayer>; 2]) -> AutomatchPairing {
+    fn finish_pairing(&mut self, mode: TeamSize, mut teams: [Vec<QueuedPlayer>; 2]) -> AutomatchPairing {
         self.rng = splitmix64(self.rng);
         let seed = self.rng;
+        teams.iter_mut().flatten().for_each(|p| p.draw_army(seed));
         let vetoes: Vec<&String> = teams.iter().flatten().flat_map(|p| p.vetoes.iter()).collect();
         let map = pick_unvetoed_map(mode, &vetoes, seed);
         AutomatchPairing { mode, map, seed, teams, ai_difficulty: None, tickets: Vec::new() }
@@ -1088,6 +1203,13 @@ pub struct PartyMember {
     /// The army for the other side ([`PartyView::both_sides`]), a normalized ladder code too.
     #[serde(default)]
     pub alt_faction: Option<String>,
+    /// Issue #113: the armies the member may be given on the side of `faction`, that one included.
+    /// Empty when it is the only one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pool: Vec<String>,
+    /// The same on the side of `alt_faction`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_pool: Vec<String>,
 }
 
 /// A party as one of its members sees it.
@@ -1383,8 +1505,9 @@ impl PartyBook {
         Ok(())
     }
 
-    /// Pick the sender's army for the side their [`PartyMember::faction`] is not on, or none.
-    pub fn set_alt_faction(&mut self, conn: u64, faction: Option<&str>) -> Result<(), String> {
+    /// Pick the sender's army for the side their [`PartyMember::faction`] is not on, or none, and
+    /// the `pool` of that side ([`PartyMember::alt_pool`]).
+    pub fn set_alt_faction(&mut self, conn: u64, faction: Option<&str>, pool: &[String]) -> Result<(), String> {
         let faction = faction
             .map(|text| normalize_faction(text).ok_or_else(|| format!("unknown army '{text}'")))
             .transpose()?;
@@ -1397,25 +1520,35 @@ impl PartyBook {
         if faction.as_ref().is_some_and(|f| faction_is_allied(f) == faction_is_allied(&me.faction)) {
             return Err("pick one Allied and one Axis army".into());
         }
-        me.ready &= !both_sides || me.alt_faction == faction;
+        let (faction, pool) = match faction {
+            Some(army) => {
+                let (army, pool) = side_pool(&army, pool);
+                (Some(army), pool)
+            }
+            None => (None, Vec::new()),
+        };
+        me.ready &= !both_sides || (me.alt_faction == faction && me.alt_pool == pool);
         me.alt_faction = faction;
+        me.alt_pool = pool;
         Ok(())
     }
 
-    /// Pick the sender's army. The ready check starts over for them. Whoever has an army for the
-    /// other side too and moves over to that side keeps their old one for the side they left.
-    pub fn set_faction(&mut self, conn: u64, faction: &str) -> Result<(), String> {
+    /// Pick the sender's army and the `pool` of its side ([`PartyMember::pool`]). The ready check
+    /// starts over for them. Whoever has an army for the other side too and moves over to that side
+    /// keeps what they had for the side they left.
+    pub fn set_faction(&mut self, conn: u64, faction: &str, pool: &[String]) -> Result<(), String> {
         let faction = normalize_faction(faction).ok_or_else(|| format!("unknown army '{faction}'"))?;
         let (party, me) = self.member_mut(conn)?;
         if party.queued {
             return Err(IN_QUEUE.into());
         }
         let me = &mut party.members[me].seen;
-        me.ready &= me.faction == faction;
-        let old = std::mem::replace(&mut me.faction, faction);
+        let (faction, pool) = side_pool(&faction, pool);
+        me.ready &= me.faction == faction && me.pool == pool;
+        let old = (std::mem::replace(&mut me.faction, faction), std::mem::replace(&mut me.pool, pool));
         let same_side = |a: &str, b: &str| faction_is_allied(a) == faction_is_allied(b);
         if me.alt_faction.as_ref().is_some_and(|alt| same_side(alt, &me.faction)) {
-            me.alt_faction = Some(old);
+            (me.alt_faction, me.alt_pool) = (Some(old.0), old.1);
         }
         Ok(())
     }
@@ -1452,7 +1585,11 @@ impl PartyBook {
             };
             let alt = m.seen.alt_faction.iter().filter(|_| both_sides);
             let side_factions = alt.flat_map(|alt| [m.seen.faction.clone(), alt.clone()]).collect();
-            (m.conn, AutomatchSearch { request, side_factions, ..Default::default() })
+            let (mut allied_pool, mut axis_pool) = (m.seen.pool.clone(), m.seen.alt_pool.clone());
+            if faction_is_allied(&m.seen.faction) != Some(true) {
+                std::mem::swap(&mut allied_pool, &mut axis_pool);
+            }
+            (m.conn, AutomatchSearch { request, side_factions, allied_pool, axis_pool, ..Default::default() })
         });
         Ok((code, tickets.collect()))
     }
@@ -1519,6 +1656,8 @@ fn member(conn: u64, who: &PartyProfile, pubkey_hex: Option<&str>) -> Result<Mem
             faction: normalize_faction(&who.faction).ok_or_else(|| format!("unknown army '{}'", who.faction))?,
             ready: false,
             alt_faction: None,
+            pool: Vec::new(),
+            alt_pool: Vec::new(),
         },
     })
 }
@@ -1912,7 +2051,7 @@ mod tests {
             request: req(name, modes[0], armies[0], &[]),
             extra_modes: modes[1..].to_vec(),
             side_factions: armies.iter().map(|a| a.to_string()).collect(),
-            also_vs_ai: None,
+            ..Default::default()
         }
     }
 
@@ -2298,11 +2437,11 @@ mod tests {
         let view = book.view_for(2).unwrap();
         assert!(view.both_sides && !view.members[1].ready, "Bob agreed to something else");
         assert!(view.blocked.unwrap().contains("Ann has not picked an Axis army"));
-        assert!(book.set_alt_faction(1, Some("aef")).is_err(), "the same side");
-        assert!(book.set_alt_faction(1, Some("martians")).is_err());
-        book.set_alt_faction(1, Some("Ostheer")).unwrap();
+        assert!(book.set_alt_faction(1, Some("aef"), &[]).is_err(), "the same side");
+        assert!(book.set_alt_faction(1, Some("martians"), &[]).is_err());
+        book.set_alt_faction(1, Some("Ostheer"), &[]).unwrap();
         assert!(book.view_for(1).unwrap().blocked.unwrap().contains("Bob has not picked an Allied army"));
-        book.set_alt_faction(2, Some("USF")).unwrap();
+        book.set_alt_faction(2, Some("USF"), &[]).unwrap();
         assert!(book.tickets(1, &[]).unwrap_err().contains("Waiting for Bob"));
         book.set_ready(2, true).unwrap();
         let (_, tickets) = book.tickets(1, &[]).unwrap();
@@ -2311,14 +2450,14 @@ mod tests {
 
         // Another army for the other side is something else to agree to, and one that is on the
         // other side trades places.
-        book.set_alt_faction(2, Some("british")).unwrap();
+        book.set_alt_faction(2, Some("british"), &[]).unwrap();
         assert!(!book.view_for(2).unwrap().members[1].ready);
-        book.set_faction(2, "aef").unwrap();
+        book.set_faction(2, "aef", &[]).unwrap();
         let bob = book.view_for(2).unwrap().members[1].clone();
         assert_eq!((bob.faction.as_str(), bob.alt_faction.as_deref()), ("aef", Some("west_german")));
 
         book.set_queued(&code, true, false);
-        assert!(book.set_alt_faction(2, None).is_err() && book.set_both_sides(1, false).is_err());
+        assert!(book.set_alt_faction(2, None, &[]).is_err() && book.set_both_sides(1, false).is_err());
         book.set_queued(&code, false, true);
         book.set_both_sides(1, false).unwrap();
         book.set_ready(2, true).unwrap();
@@ -2381,13 +2520,13 @@ mod tests {
 
         assert!(book.tickets(2, &[]).is_err(), "only the leader");
         assert!(book.tickets(1, &[]).unwrap_err().contains("different sides"));
-        book.set_faction(2, "soviet").unwrap();
+        book.set_faction(2, "soviet", &[]).unwrap();
         assert!(book.tickets(1, &[]).unwrap_err().contains("Waiting for Bob"));
         book.set_ready(2, true).unwrap();
         let (_, tickets) = book.tickets(1, &["x".into()]).unwrap();
         assert_eq!(tickets.iter().map(|(c, s)| (*c, s.request.faction.as_str(), s.request.vetoes.len())).collect::<Vec<_>>(), [(1, "aef", 1), (2, "soviet", 0)]);
         book.set_queued(&code, true, false);
-        assert!(book.join(3, &code, &profile("Cid", TeamSize::TwoVTwo, "soviet", "1"), None).is_err() && book.set_faction(1, "british").is_err());
+        assert!(book.join(3, &code, &profile("Cid", TeamSize::TwoVTwo, "soviet", "1"), None).is_err() && book.set_faction(1, "british", &[]).is_err());
         book.set_ready(2, false).unwrap();
         assert!(!book.view_for(1).unwrap().queued, "a member who is not ready stops the search");
 
@@ -2413,5 +2552,223 @@ mod tests {
         assert_eq!(book.disband(2), Ok(vec![2, 4]));
         assert_eq!(book.view_for(4), None);
         assert_eq!(book.leave(4), None);
+    }
+
+    fn codes(armies: &[&str]) -> Vec<String> {
+        armies.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// A 1v1 search for both sides with these pools, its first armies named the old way too.
+    fn pooled(name: &str, allied: &[&str], axis: &[&str]) -> AutomatchSearch {
+        let named: Vec<&str> = allied.iter().take(1).chain(axis.iter().take(1)).copied().collect();
+        AutomatchSearch { allied_pool: codes(allied), axis_pool: codes(axis), ..wide(name, &[OneVOne], &named) }
+    }
+
+    #[test]
+    fn issue113_what_a_pool_means() {
+        let drawn = |army: &str, pool: &[&str]| side_pool(army, &codes(pool));
+        // Names as players write them, each army once, in ladder order.
+        assert_eq!(drawn("aef", &["UKF", "USF", "aef"]), ("aef".into(), codes(&["aef", "british"])));
+        // Nothing to choose from: as if there were no pool.
+        for pool in [&[][..], &["soviet"], &["martians"], &["german", "okw"], &["soviet", "german"]] {
+            assert_eq!(drawn("soviet", pool), ("soviet".into(), Vec::new()), "{pool:?}");
+        }
+        // The pool has the last word about the army that speaks for it.
+        assert_eq!(drawn("soviet", &["british"]), ("british".into(), Vec::new()));
+        assert_eq!(drawn("soviet", &["british", "aef"]), ("aef".into(), codes(&["aef", "british"])));
+        assert_eq!(drawn("martians", &["british", "aef"]), ("martians".into(), Vec::new()));
+
+        // A pool opens no side by itself.
+        let mut search = pooled("Ann", &["soviet", "british"], &["german", "okw"]);
+        assert!(!search.is_plain());
+        let sides = |s: &AutomatchSearch| -> Vec<(String, usize)> {
+            s.options().unwrap().into_iter().map(|r| (r.faction, r.pool.len())).collect()
+        };
+        assert_eq!(sides(&search), [("soviet".into(), 2), ("german".into(), 2)]);
+        search.side_factions.clear();
+        assert_eq!(sides(&search), [("soviet".into(), 2)]);
+    }
+
+    /// The fields older builds do not know are left out when they say nothing, and the older ones
+    /// always say enough to play.
+    #[test]
+    fn issue113_older_builds_read_a_pooled_search_and_theirs_still_reads() {
+        #[derive(Deserialize)]
+        struct OldSearch {
+            #[serde(flatten)]
+            request: AutomatchRequest,
+            side_factions: Vec<String>,
+        }
+        let search = pooled("Ann", &["aef", "british"], &["west_german", "german"]);
+        let wire = serde_json::to_string(&search).unwrap();
+        let old: OldSearch = serde_json::from_str(&wire).unwrap();
+        assert_eq!((old.request.faction.as_str(), old.side_factions), ("aef", codes(&["aef", "west_german"])));
+        assert_eq!(serde_json::from_str::<AutomatchSearch>(&wire).unwrap(), search);
+
+        let plain = serde_json::to_string(&wide("Ann", &[OneVOne], &["soviet"])).unwrap();
+        let member = PartyMember { name: "Ann".into(), faction: "aef".into(), ready: false, alt_faction: None, pool: Vec::new(), alt_pool: Vec::new() };
+        let member = serde_json::to_string(&member).unwrap();
+        let options = serde_json::to_string(&SearchOptions::default()).unwrap();
+        for text in [&plain, &member, &options] {
+            assert!(!text.contains("pool") && !text.contains("brackets"), "{text}");
+        }
+        assert!(serde_json::from_str::<AutomatchSearch>(&plain).unwrap().allied_pool.is_empty());
+        let old = r#"{"name":"Ann","faction":"aef","ready":true,"alt_faction":"german"}"#;
+        assert!(serde_json::from_str::<PartyMember>(old).unwrap().pool.is_empty());
+        let old = r#"{"mode_vetoes":[],"allow_spectators":true}"#;
+        assert_eq!(serde_json::from_str::<SearchOptions>(old).unwrap(), SearchOptions::default());
+    }
+
+    #[test]
+    fn issue113_every_army_of_a_pool_comes_up_as_often() {
+        let all = pooled("Ann", &["soviet", "aef", "british"], &["german", "west_german"]);
+        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 5);
+        for _ in 0..3_000 {
+            join(&mut q, 1, &all, 1000.0, 0);
+            join(&mut q, 2, &AutomatchSearch { request: req("Bob", OneVOne, "aef", &[]), ..all.clone() }, 1000.0, 0);
+            let made = q.try_match(0).remove(0);
+            for (team, allied) in [(0, true), (1, false)] {
+                let p = &made.teams[team][0];
+                assert!(p.allied == allied && faction_is_allied(&p.faction) == Some(allied), "{}", p.faction);
+                assert!(p.pool.is_empty(), "one army is left");
+                *seen.entry(p.faction.clone()).or_default() += 1;
+            }
+            assert!(made.tickets.iter().all(|t| t.pool.len() >= 2), "{:?}", made.tickets);
+        }
+        assert_eq!(seen.len(), 5, "{seen:?}");
+        for (army, n) in seen {
+            let wanted = if faction_is_allied(&army) == Some(true) { 850..1150 } else { 1350..1650 };
+            assert!(wanted.contains(&n), "{army}: {n}");
+        }
+    }
+
+    /// The same server seed gives the same armies, and two players do not share one draw.
+    #[test]
+    fn issue113_the_draw_follows_the_seed_of_the_match() {
+        let armies = |seed: u64| {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), seed);
+            let allied = AutomatchSearch { extra_modes: Vec::new(), ..pooled("x", &["soviet", "aef", "british"], &[]) };
+            for conn in 0..4u64 {
+                let request = AutomatchRequest { mode: TwoVTwo, vs_ai: true, ..req(&format!("p{conn}"), TwoVTwo, "soviet", &[]) };
+                join(&mut q, conn, &AutomatchSearch { request, ..allied.clone() }, 1000.0, 0);
+            }
+            let made = q.try_match(0);
+            made.iter().flat_map(|m| m.teams[0].iter().map(|p| p.faction.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(armies(11), armies(11));
+        assert!((0..20).any(|seed| armies(seed)[0] != armies(seed)[1]));
+    }
+
+    /// The mean of the pool finds the opponents, the rating of the army drawn counts afterwards.
+    #[test]
+    fn issue113_a_pool_is_matched_by_its_mean() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 5);
+        let mut option = pooled("Ann", &["soviet", "british"], &[]).options().unwrap().remove(0);
+        option.pool[0].elo = Some(1000.0);
+        option.pool[1].elo = Some(1400.0);
+        q.enqueue(1, option, 1200.0, 0).unwrap();
+        q.enqueue(2, req("Low", OneVOne, "german", &[]), 1000.0, 0).unwrap();
+        assert!(q.try_match(0).is_empty(), "200 away from the mean");
+        q.enqueue(3, req("Mid", OneVOne, "german", &[]), 1200.0, 0).unwrap();
+        let made = q.try_match(0).remove(0);
+        let ann = &made.teams[0][0];
+        assert_eq!(made.teams[1][0].name, "Mid");
+        assert_eq!(ann.elo, if ann.faction == "soviet" { 1000.0 } else { 1400.0 });
+        assert_eq!(made.mean_elo(0), ann.elo);
+
+        // Called off: the whole pool is back.
+        q.requeue(made.tickets.iter().filter(|t| t.conn == 1).cloned().collect()).unwrap();
+        assert_eq!(q.search_status(1).unwrap().active_factions, ["soviet", "british"]);
+    }
+
+    #[test]
+    fn issue113_each_member_of_a_party_has_a_pool_of_their_own() {
+        let mut book = PartyBook::new(4);
+        let code = book.create(1, &profile("Ann", TwoVTwo, "soviet", "0.78.0"), None).unwrap();
+        book.join(2, &code, &profile("Bob", TwoVTwo, "okw", "0.78.0"), None).unwrap();
+        book.set_both_sides(1, true).unwrap();
+        book.set_faction(1, "soviet", &codes(&["soviet", "british", "german"])).unwrap();
+        book.set_alt_faction(1, Some("german"), &[]).unwrap();
+        book.set_faction(2, "okw", &codes(&["okw", "german"])).unwrap();
+        book.set_alt_faction(2, Some("aef"), &codes(&["soviet", "aef", "british"])).unwrap();
+        book.set_ready(2, true).unwrap();
+        // The same again changes nothing, another pool asks again.
+        book.set_faction(2, "west_german", &codes(&["german", "west_german"])).unwrap();
+        assert!(book.view_for(1).unwrap().members[1].ready);
+        book.set_alt_faction(2, Some("aef"), &codes(&["aef", "british"])).unwrap();
+        assert!(!book.view_for(1).unwrap().members[1].ready);
+        book.set_ready(2, true).unwrap();
+        let view = book.view_for(1).unwrap();
+        assert_eq!(view.members[0].pool, ["soviet", "british"]);
+        assert_eq!((view.members[1].pool.len(), view.members[1].alt_pool.len()), (2, 2));
+
+        let (_, tickets) = book.tickets(1, &[]).unwrap();
+        assert_eq!((&tickets[1].1.allied_pool, &tickets[1].1.axis_pool), (&codes(&["aef", "british"]), &codes(&["german", "west_german"])));
+        let (mut anns, mut bobs, mut odd) = (BTreeSet::new(), BTreeSet::new(), 0);
+        for seed in 0..40 {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), seed);
+            let members = tickets.iter().flat_map(|(conn, s)| s.options().unwrap().into_iter().map(|r| (*conn, r, 1000.0)));
+            q.enqueue_party(&code, members.collect(), 0).unwrap();
+            party(&mut q, "Z", 10, TwoVTwo, &["german", "german"], 1000.0, 0);
+            let made = q.try_match(0).remove(0);
+            assert_eq!(sides(&made, &code), [0, 0]);
+            let army = |conn: u64| made.players().find(|p| p.conn == conn).unwrap().faction.clone();
+            odd += usize::from(army(1) != army(2));
+            anns.insert(army(1));
+            bobs.insert(army(2));
+        }
+        assert_eq!((anns, bobs), (BTreeSet::from(["soviet".into(), "british".into()]), BTreeSet::from(["aef".into(), "british".into()])));
+        assert!(odd > 0);
+
+        // Moving over to the other side takes the pools along.
+        book.set_faction(2, "aef", &[]).unwrap();
+        let bob = book.view_for(2).unwrap().members[1].clone();
+        assert!((bob.faction.as_str(), bob.pool.len()) == ("aef", 0) && bob.alt_faction.as_deref() == Some("west_german") && bob.alt_pool.len() == 2);
+    }
+
+    /// Issue #116: a search against the AI for these brackets, and for `level` with older servers.
+    fn bracketed(name: &str, mode: TeamSize, bits: u8, level: u8) -> AutomatchRequest {
+        AutomatchRequest { ai_brackets: AiBrackets::from(bits), ..vs_ai(name, mode, "soviet", level) }
+    }
+
+    #[test]
+    fn issue116_the_level_is_drawn_from_what_the_whole_team_would_take() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 2);
+        let mut seen = BTreeSet::new();
+        for _ in 0..300 {
+            q.enqueue(1, bracketed("Ann", OneVOne, 0b1100, 13), 1000.0, 0).unwrap();
+            seen.insert(q.try_match(0)[0].ai_difficulty.unwrap());
+        }
+        assert_eq!(seen, (11..=20).collect(), "every level of both brackets");
+
+        // Ann takes 6 to 15, Bob 11 to 20, Cid from an older build only 12.
+        for _ in 0..50 {
+            q.enqueue(1, bracketed("Ann", ThreeVThree, 0b0110, 8), 1000.0, 0).unwrap();
+            q.enqueue(2, bracketed("Bob", ThreeVThree, 0b1100, 13), 1000.0, 1).unwrap();
+            q.enqueue(4, vs_ai("Low", ThreeVThree, "soviet", 3), 1000.0, 2).unwrap();
+            assert!(q.try_match(3).is_empty());
+            q.enqueue(3, vs_ai("Cid", ThreeVThree, "soviet", 12), 1000.0, 3).unwrap();
+            let made = q.try_match(4).remove(0);
+            assert_eq!((made.teams[0].len(), made.ai_difficulty), (3, Some(12)));
+        }
+        // Nothing in common: everybody waits for somebody else.
+        q = AutomatchQueue::new(AutomatchConfig::default(), 2);
+        q.enqueue(1, bracketed("Ann", TwoVTwo, 0b0001, 3), 1000.0, 0).unwrap();
+        q.enqueue(2, bracketed("Bob", TwoVTwo, 0b0010, 8), 1000.0, 0).unwrap();
+        assert!(q.try_match(0).is_empty());
+        assert_eq!(q.search_status(1).unwrap().ai_brackets, AiBrackets::from(1));
+    }
+
+    #[test]
+    fn issue116_the_brackets_reach_only_the_search_against_the_ai() {
+        let search = AutomatchSearch { also_vs_ai: Some(8), ..wide("Ann", &[OneVOne], &["soviet"]) };
+        let extra = SearchOptions { ai_brackets: AiBrackets::from(0b0010), ..Default::default() };
+        let options = search.options_with(&extra).unwrap();
+        let mut q = AutomatchQueue::new(AutomatchConfig { vs_ai_fill_ms: 1_000, ..Default::default() }, 3);
+        q.enqueue_options(1, options.into_iter().map(|r| (r, 1000.0)).collect(), 0).unwrap();
+        let for_players: Vec<_> = q.waiting.iter().map(|p| (p.ai_difficulty.is_some(), p.ai_brackets.is_empty())).collect();
+        assert_eq!(for_players, [(false, true), (true, false)]);
+        assert!((6..=10).contains(&q.try_match(1_000)[0].ai_difficulty.unwrap()));
     }
 }

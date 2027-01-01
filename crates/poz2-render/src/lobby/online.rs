@@ -25,7 +25,7 @@
 //! Slow network work (relay handshakes, hole punching, server queries) runs on background
 //! threads; the frame loop only polls channels.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -35,9 +35,9 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_map::MapCatalogEntry;
 use poz2_net::{
-    AutomatchRequest, AutomatchSearch, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
+    AiBrackets, AutomatchRequest, AutomatchSearch, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
     LadderStanding, MatchListing, MatchStatus, MatchmakerConfig, MatchmakerServer, ModeQueueCount, P2P_CONNECT_TIMEOUT, P2pNetwork,
-    P2pTunnelGuest, P2pTunnelHost, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, SearchOptions, SearchStatus, ServerRoomCode, TeamSize, faction_label, matchmaker_addr_for,
+    P2pTunnelGuest, P2pTunnelHost, PartyMember, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, SearchOptions, SearchStatus, ServerRoomCode, TeamSize, faction_label, matchmaker_addr_for,
     normalize_matchmaker_addr, rank_title, ranked_map_pool, session_addr_on,
 };
 use poz2_sim::AiLevel;
@@ -47,7 +47,7 @@ use super::host_mode::{self, HostMode, HostSwitch};
 use super::player_auth::{AuthState, PlayerAuth, is_social, starts_search};
 use super::{
     BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyState, MUTED,
-    NetMode, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, ai_level_tier, button_hover_style, host_match,
+    NetMode, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, button_hover_style, host_match,
     join_match, map_names::map_name, set_display, widgets, window,
 };
 use crate::party_and_ladder::{self, Sheet, SocialState};
@@ -70,9 +70,6 @@ pub const VETO_BUTTONS: usize = 16;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 /// Environment variable naming a community directory (a URL or a local JSON file).
 pub const DIRECTORY_ENV: &str = "POZ2_SERVER_DIRECTORY";
-
-/// The AI levels with a name of their own; the stepper beside them reaches the rest.
-pub(crate) const AI_PRESETS: [(&str, u8); 5] = [("Easy", 4), ("Standard", 8), ("Hard", 12), ("Expert", 16), ("Brutal", 20)];
 
 pub(crate) const GOOD: Color = Color::srgb(0.45, 0.86, 0.40);
 pub(crate) const BAD: Color = Color::srgb(0.97, 0.34, 0.27);
@@ -221,10 +218,14 @@ pub struct OnlineState {
     pub am_mode: TeamSize,
     /// The sizes searched for beside [`Self::am_mode`].
     pub am_extra_modes: Vec<TeamSize>,
-    /// Index into [`LADDER_FACTIONS`]: the army of the side the War Room looks at.
+    /// Index into [`LADDER_FACTIONS`]: the army the War Room looks at, whose kit and ladder are
+    /// shown. It is always one of those searched with.
     pub am_faction: usize,
     /// The army kept for the other side; see [`Self::army_of`].
     am_other_faction: usize,
+    /// Issue #113: armies ticked beside those two. The match draws one of its side
+    /// ([`Self::pool_of`]).
+    am_ticked: BTreeSet<usize>,
     /// Search as the other side too, and take whichever match comes first.
     pub am_both_sides: bool,
     /// The maps struck from each ranked queue, at most three of each. A queue is never blocked by
@@ -247,11 +248,12 @@ pub struct OnlineState {
     pub am_ping_ms: Option<u32>,
     am_ping_sent: Option<(u32, Instant)>,
     pub am_status: String,
-    /// Search for a match against the AI only, at [`Self::am_ai_level`].
+    /// Search for a match against the AI only, at a level of [`Self::am_ai_brackets`].
     pub am_vs_ai: bool,
     /// Search for players, and take a match against the AI when none come.
     pub am_also_ai: bool,
-    pub am_ai_level: u8,
+    /// Issue #116: the levels to draw the AI's from.
+    pub am_ai_brackets: AiBrackets,
     /// Who waits in each queue, as the server last said. Empty when it does not say.
     pub queue_pulse: Vec<ModeQueueCount>,
     /// What the running search is for.
@@ -345,6 +347,7 @@ impl Default for OnlineState {
             am_extra_modes: Vec::new(),
             am_faction: 0,
             am_other_faction: 1,
+            am_ticked: BTreeSet::new(),
             am_both_sides: false,
             am_vetoes: BTreeMap::new(),
             veto_tab: TeamSize::OneVOne,
@@ -360,7 +363,7 @@ impl Default for OnlineState {
             am_status: "Pick your match sizes, your armies and up to three maps to veto.".into(),
             am_vs_ai: false,
             am_also_ai: false,
-            am_ai_level: AiLevel::DEFAULT,
+            am_ai_brackets: AiBrackets::of_level(AiLevel::DEFAULT),
             queue_pulse: Vec::new(),
             searching_for: SearchStatus::default(),
             searching_vs_ai: false,
@@ -414,7 +417,43 @@ impl OnlineState {
         self.am_both_sides || side == self.am_side()
     }
 
-    /// The armies searched with, the first choice first.
+    /// The armies ticked for `side`, in ladder order: what the match may draw there. Never none.
+    pub fn pool_of(&self, side: Side) -> Vec<usize> {
+        let first = self.army_of(side);
+        let of_side = |i: &usize| Side::of(LADDER_FACTIONS[*i]) == side && (*i == first || self.am_ticked.contains(i));
+        (0..LADDER_FACTIONS.len()).filter(of_side).collect()
+    }
+
+    /// The same for the matchmaker, which needs no list where there is nothing to draw.
+    pub(crate) fn pool_codes(&self, side: Side) -> Vec<String> {
+        let pool = self.pool_of(side);
+        if pool.len() < 2 { Vec::new() } else { pool.into_iter().map(|i| LADDER_FACTIONS[i].to_string()).collect() }
+    }
+
+    /// Every army the next match may be played with, those of the side looked at first.
+    pub(crate) fn ticked_armies(&self) -> Vec<usize> {
+        let mut sides = vec![self.am_side()];
+        sides.extend(self.am_both_sides.then(|| other_side(self.am_side())));
+        sides.into_iter().flat_map(|side| self.pool_of(side)).collect()
+    }
+
+    /// Those as the matchmaker calls them.
+    pub(crate) fn ticked_codes(&self) -> Vec<String> {
+        self.ticked_armies().into_iter().map(|i| LADDER_FACTIONS[i].to_string()).collect()
+    }
+
+    /// Tick `pool` for `side` and nothing else there. `first` is the one of them looked at.
+    pub(crate) fn set_pool(&mut self, side: Side, pool: &[usize], first: usize) {
+        self.am_ticked.retain(|i| Side::of(LADDER_FACTIONS[*i]) != side);
+        self.am_ticked.extend(pool);
+        if side == self.am_side() {
+            self.am_faction = first;
+        } else {
+            self.am_other_faction = first;
+        }
+    }
+
+    /// The army that speaks for each side searched, the first choice first.
     pub fn armies(&self) -> Vec<&'static str> {
         let other = if self.am_side() == Side::Allies { Side::Axis } else { Side::Allies };
         let mut armies = vec![self.faction()];
@@ -461,6 +500,7 @@ impl OnlineState {
         SearchOptions {
             mode_vetoes: if apart { lists.collect() } else { Vec::new() },
             allow_spectators: self.allow_spectators,
+            ai_brackets: if self.wants_ai() { self.am_ai_brackets } else { AiBrackets::NONE },
         }
     }
 
@@ -472,22 +512,35 @@ impl OnlineState {
         }
     }
 
-    /// What the party's server says this player has picked: an army, and one for the other side
-    /// too. A party that searches for both leaves the War Room at the side it looks at.
-    pub(crate) fn follow_party(&mut self, army: &str, other: Option<&str>, both_sides: bool) {
-        let looked_at = self.am_side();
-        let index = |code: &str| LADDER_FACTIONS.iter().position(|f| *f == code);
-        if let Some(army) = index(army) {
-            self.look_at_side(Side::of(LADDER_FACTIONS[army]));
-            self.am_faction = army;
+    /// Look at army `i`, if it is one of those ticked for a side that is searched.
+    fn look_at_army(&mut self, i: usize) {
+        if self.ticked_armies().contains(&i) {
+            self.look_at_side(Side::of(LADDER_FACTIONS[i]));
+            // The one looked at until now stays ticked.
+            let before = std::mem::replace(&mut self.am_faction, i);
+            self.am_ticked.insert(before);
         }
-        if let Some(other) = other.and_then(index) {
-            self.am_other_faction = other;
+    }
+
+    /// What the party's server says this player has picked: armies, and some for the other side
+    /// too. `before` is what it said last. A party that searches for both leaves the War Room at the
+    /// side it looks at, and at the army, while that is one of them.
+    pub(crate) fn follow_party(&mut self, me: &PartyMember, before: Option<&PartyMember>, both_sides: bool) {
+        let looked_at = self.am_side();
+        let index = |code: &String| LADDER_FACTIONS.iter().position(|f| f == code);
+        let same = before.is_some_and(|b| b.faction == me.faction);
+        let same_alt = before.is_some_and(|b| b.alt_faction == me.alt_faction);
+        for (army, pool, same) in [(Some(&me.faction), &me.pool, same), (me.alt_faction.as_ref(), &me.alt_pool, same_alt)] {
+            let Some(army) = army.and_then(index) else { continue };
+            let side = Side::of(LADDER_FACTIONS[army]);
+            self.look_at_side(side);
+            let pool: Vec<usize> = pool.iter().filter_map(index).collect();
+            let keep = same && pool.contains(&self.am_faction);
+            self.set_pool(side, &pool, if keep { self.am_faction } else { army });
         }
         self.am_both_sides = both_sides;
-        if both_sides {
-            self.look_at_side(looked_at);
-        }
+        let own = Side::of(&me.faction);
+        self.look_at_side(if both_sides || own == Side::Neutral { looked_at } else { own });
     }
 
     /// Queue for `side` as well, or no longer. One side always stays.
@@ -501,14 +554,37 @@ impl OnlineState {
         }
     }
 
-    /// Take army `i` for its side, and search as that side.
-    fn choose_army(&mut self, i: usize) {
+    /// Tick army `i` for its side, or take the tick back: the match draws one of those ticked. One
+    /// always stays. Whoever was not searching as that side does so with this army alone.
+    fn toggle_army(&mut self, i: usize) {
         let Some(code) = LADDER_FACTIONS.get(i) else { return };
-        if !self.side_on(Side::of(code)) {
-            self.am_both_sides = true;
+        let side = Side::of(code);
+        let pool = self.pool_of(side);
+        let was_on = self.side_on(side);
+        self.am_both_sides |= !was_on;
+        self.look_at_side(side);
+        if !was_on {
+            self.set_pool(side, &[], i);
+        } else if !pool.contains(&i) {
+            self.am_ticked.insert(i);
+            self.look_at_army(i);
+        } else if let Some(next) = pool.into_iter().find(|other| *other != i) {
+            self.am_ticked.remove(&i);
+            if self.am_faction == i {
+                self.am_faction = next;
+            }
         }
-        self.look_at_side(Side::of(code));
-        self.am_faction = i;
+    }
+
+    /// The same where only one side can be chosen: an army of the other one is a move over to it.
+    pub(crate) fn toggle_army_of_one_side(&mut self, i: usize) {
+        let side = LADDER_FACTIONS.get(i).map(|code| Side::of(code));
+        if side == Some(self.am_side()) {
+            self.toggle_army(i);
+        } else if let Some(side) = side {
+            self.look_at_side(side);
+            self.set_pool(side, &[], i);
+        }
     }
 
     /// Search for `mode` too, or no longer. One size always stays.
@@ -726,10 +802,11 @@ impl OnlineState {
         };
         let armies = match search.active_factions.is_empty() {
             true => vec![faction_label(self.faction())],
-            false => search.active_factions.iter().map(|f| faction_label(f)).collect(),
+            false => armies_in_short(&search.active_factions),
         };
-        let ai = self.searching_vs_ai.then(|| "vs. AI".to_string());
-        let ai = ai.or_else(|| search.vs_ai.map(|_| "players or AI".to_string()));
+        let levels = search.ai_brackets.label();
+        let ai = self.searching_vs_ai.then_some("vs. AI").or(search.vs_ai.map(|_| "players or AI"));
+        let ai = ai.map(|ai| if levels.is_empty() { ai.to_string() } else { format!("{ai} {levels}") });
         [list(modes, ", "), list(armies, " / "), ai].into_iter().flatten().collect()
     }
 
@@ -1664,13 +1741,34 @@ pub(crate) fn wanted_search(online: &OnlineState, lobby: &LobbyState) -> Automat
             stats_hash: lobby.stats_hash.clone(),
             pubkey_hex: lobby.pubkey_hex(),
             vs_ai: online.am_vs_ai,
-            ai_difficulty: online.am_ai_level,
+            ai_difficulty: online.am_ai_brackets.stand_in(),
+            ..Default::default()
         },
         extra_modes: online.modes().into_iter().filter(|mode| *mode != online.am_mode).collect(),
         // One army is said by the request alone, which every server understands.
         side_factions: if armies.len() > 1 { armies.iter().map(|a| a.to_string()).collect() } else { Vec::new() },
-        also_vs_ai: online.am_also_ai.then_some(online.am_ai_level),
+        also_vs_ai: online.am_also_ai.then(|| online.am_ai_brackets.stand_in()),
+        allied_pool: if online.side_on(Side::Allies) { online.pool_codes(Side::Allies) } else { Vec::new() },
+        axis_pool: if online.side_on(Side::Axis) { online.pool_codes(Side::Axis) } else { Vec::new() },
     }
+}
+
+pub(crate) fn other_side(side: Side) -> Side {
+    if side == Side::Allies { Side::Axis } else { Side::Allies }
+}
+
+/// `Soviet`, `Random Axis (2)`: a side with one army by its name, one with more by how many.
+fn armies_in_short(codes: &[String]) -> Vec<&'static str> {
+    let of = |side: Side| codes.iter().filter(move |code| Side::of(code) == side);
+    let first = codes.first().map_or(Side::Allies, |code| Side::of(code));
+    let sides = [first, other_side(first)].into_iter().filter(|side| of(*side).next().is_some());
+    let name = |side: Side| match (side, of(side).count()) {
+        (Side::Allies, 2) => "Random Allies (2)",
+        (Side::Allies, 3) => "Random Allies (3)",
+        (Side::Axis, 2) => "Random Axis (2)",
+        _ => of(side).next().map_or("", |code| faction_label(code)),
+    };
+    sides.map(name).collect()
 }
 
 /// The player starts a search of the kind the panel is set to.
@@ -1678,8 +1776,9 @@ pub(crate) fn search_begins(online: &mut OnlineState) {
     online.searching_vs_ai = online.am_vs_ai;
     online.searching_for = SearchStatus {
         active_modes: online.modes(),
-        active_factions: online.armies().into_iter().map(str::to_string).collect(),
-        vs_ai: online.wants_ai().then_some(online.am_ai_level),
+        active_factions: online.ticked_codes(),
+        vs_ai: online.wants_ai().then(|| online.am_ai_brackets.stand_in()),
+        ai_brackets: online.search_options().ai_brackets,
     };
     online.am_notice = None;
     online.requeue_expected = false;
@@ -2148,12 +2247,10 @@ pub enum M78Button {
     AmOpponents(bool),
     /// Search as this side too.
     AmSide(Side),
-    /// Show this side's loadout and ladder.
-    AmTab(Side),
-    /// Index into [`AI_PRESETS`].
-    AmAiPreset(u8),
-    AmAiLower,
-    AmAiHigher,
+    /// Show the loadout and ladder of this one of the armies ticked.
+    AmKit(u8),
+    /// One of the brackets of AI levels ([`AiBrackets`]).
+    AmAiBracket(u8),
     /// Computers take the seats of the teammates still missing.
     AmLaunchNow,
     LinkSteam,
@@ -2177,8 +2274,10 @@ pub enum M78Text {
     AmBulletinEffect(u8),
     /// Whose loadout is shown.
     AmArmyTitle,
-    /// `Selected: Soviet`.
+    /// `Selected: Soviet`, or `Random (2)` with several armies ticked.
     AmSelected(Side),
+    /// An army on its [`M78Button::AmKit`], where there is no crest of it.
+    AmKitName(u8),
     AmFactionName(u8),
     /// The big `#1` and the line under it.
     AmPosition,
@@ -2367,12 +2466,13 @@ pub(crate) fn chosen(online: &OnlineState, b: M78Button) -> bool {
         M78Button::AmOpponents(true) => online.wants_ai(),
         M78Button::AmOpponents(false) => online.wants_players(),
         M78Button::AmSide(side) => online.side_on(side),
-        M78Button::AmTab(side) => side == online.am_side(),
+        M78Button::AmKit(i) => usize::from(i) == online.am_faction,
+        M78Button::AmAiBracket(i) => online.am_ai_brackets.has(usize::from(i)),
         M78Button::AmFaction(i) => {
             let i = usize::from(i);
             LADDER_FACTIONS.get(i).is_some_and(|code| {
                 let side = Side::of(code);
-                online.side_on(side) && online.army_of(side) == i
+                online.side_on(side) && online.pool_of(side).contains(&i)
             })
         }
         _ => false,
@@ -2571,7 +2671,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         }
         M78Button::AmFaction(i) => {
             if !online.searching() {
-                change_army(online, lobby, |online| online.choose_army(usize::from(i)));
+                change_army(online, lobby, |online| online.toggle_army(usize::from(i)));
             }
         }
         M78Button::AmSide(side) => {
@@ -2580,7 +2680,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             }
         }
         // Looking changes nothing about a running search.
-        M78Button::AmTab(side) => change_army(online, lobby, |online| online.look_at_side(side)),
+        M78Button::AmKit(i) => change_army(online, lobby, |online| online.look_at_army(usize::from(i))),
         M78Button::AmVetoTab(i) => {
             if let Some(mode) = TeamSize::AUTOMATCH.get(usize::from(i)) {
                 online.veto_tab = *mode;
@@ -2620,16 +2720,9 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
                 online.toggle_opponents(vs_ai);
             }
         }
-        M78Button::AmAiPreset(i) => {
-            if let Some((_, level)) = AI_PRESETS.get(usize::from(i)).filter(|_| !online.searching()) {
-                online.am_ai_level = *level;
-            }
-        }
-        M78Button::AmAiLower | M78Button::AmAiHigher => {
+        M78Button::AmAiBracket(i) => {
             if !online.searching() {
-                let up = button == M78Button::AmAiHigher;
-                let level = if up { online.am_ai_level.saturating_add(1) } else { online.am_ai_level.saturating_sub(1) };
-                online.am_ai_level = AiLevel::new(level).get();
+                online.am_ai_brackets = online.am_ai_brackets.toggled(usize::from(i));
             }
         }
         M78Button::AmLaunchNow => {
@@ -2893,7 +2986,7 @@ pub fn sync_online_ui(
 /// A checked choice in brass, an open one in plain steel; a running search keeps its choices.
 fn picked(online: &OnlineState, b: M78Button) -> (Color, Color, bool) {
     let on = chosen(online, b);
-    let look = matches!(b, M78Button::AmTab(_));
+    let look = matches!(b, M78Button::AmKit(_));
     match (on, online.searching() && !look) {
         (true, _) => (BRASS_DIM, GO_EDGE, true),
         (false, true) => (OFF_BG, STEEL_EDGE, true),
@@ -2952,9 +3045,10 @@ fn online_button_style(
             (fill, edge, shown)
         }
         M78Button::AmSide(_) => picked(online, b),
-        M78Button::AmTab(_) => {
+        M78Button::AmKit(i) => {
             let (fill, edge, _) = picked(online, b);
-            (fill, edge, online.am_both_sides)
+            let armies = online.ticked_armies();
+            (fill, edge, armies.len() > 1 && armies.contains(&usize::from(i)))
         }
         // The card of the army that is not chosen steps back.
         M78Button::AmFaction(_) if chosen(online, b) => (BRASS_DIM, GO_EDGE, true),
@@ -2982,13 +3076,7 @@ fn online_button_style(
         M78Button::AmServer => (ROW_BG, STEEL_EDGE, online.servers.len() > 1 && !online.searching()),
         M78Button::AmLoadout => (ROW_BG, BRASS, !online.searching()),
         // While a search runs, only what it searches for stays.
-        M78Button::AmOpponents(_) => picked(online, b),
-        M78Button::AmAiPreset(i) => {
-            let on = AI_PRESETS.get(usize::from(i)).is_some_and(|(_, level)| *level == online.am_ai_level);
-            let (fill, edge, _) = selected(on, ROW_BG);
-            (fill, edge, !online.searching())
-        }
-        M78Button::AmAiLower | M78Button::AmAiHigher => (ROW_BG, BRASS, !online.searching()),
+        M78Button::AmOpponents(_) | M78Button::AmAiBracket(_) => picked(online, b),
         M78Button::AmLaunchNow => (GO, GO_EDGE, online.can_launch_with_ai()),
         M78Button::LinkSteam | M78Button::AmRefresh => (ROW_BG, BRASS, lobby.identity.is_some() && !online.steam_linked()),
         M78Button::OpenAutomatch => (BRASS_DIM, GO_EDGE, true),
@@ -3033,10 +3121,7 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             Some((notice, good)) => (notice.clone(), if *good { GO_EDGE } else { BAD }),
             None => (String::new(), GO_EDGE),
         },
-        M78Text::AmAiLevel => {
-            let level = online.am_ai_level;
-            (format!("Level {level} ({})", ai_level_tier(level)), PAPER)
-        }
+        M78Text::AmAiLevel => (format!("Ranks {}", online.am_ai_brackets.label()), PAPER),
         // The badge says it all.
         M78Text::AmIdentity if online.steam_linked() && online.automatch_open => (String::new(), GOOD),
         M78Text::AmIdentity if !online.link_note.is_empty() => (online.link_note.clone(), PAPER),
@@ -3057,12 +3142,20 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
         }
         M78Text::AmArmyTitle => {
             let army = faction_label(online.faction()).to_uppercase();
-            // Beside the tabs of both sides there is no room for more.
-            (if online.am_both_sides { army } else { format!("{army} LOADOUT") }, BRASS)
+            // Beside the crests of several armies there is no room for more.
+            (if online.ticked_armies().len() > 1 { army } else { format!("{army} LOADOUT") }, BRASS)
         }
         M78Text::AmSelected(side) => {
-            let army = faction_label(LADDER_FACTIONS[online.army_of(side)]);
-            if online.side_on(side) { (format!("Selected: {army}"), GO_EDGE) } else { ("Not searching".into(), MUTED) }
+            let line = match online.pool_of(side).as_slice() {
+                _ if !online.side_on(side) => return ("Not searching".into(), MUTED),
+                [army] => format!("Selected: {}", faction_label(LADDER_FACTIONS[*army])),
+                several => format!("Random ({})", several.len()),
+            };
+            (line, GO_EDGE)
+        }
+        M78Text::AmKitName(i) => {
+            let name = ["SOV", "WEHR", "USF", "OKW", "UKF"][usize::from(i).min(LADDER_FACTIONS.len() - 1)];
+            (name.into(), if chosen(online, M78Button::AmKit(i)) { GO_EDGE } else { PAPER })
         }
         M78Text::AmFactionName(i) => {
             let name = faction_label(LADDER_FACTIONS[usize::from(i).min(LADDER_FACTIONS.len() - 1)]);
@@ -3253,7 +3346,12 @@ pub fn stage_war_room_demo(online: &mut OnlineState) {
     online.am_status = "Find a match when you are ready.".into();
     online.am_both_sides = true;
     online.am_other_faction = LADDER_FACTIONS.iter().position(|code| *code == "west_german").unwrap_or_default();
+    // All three Allies and both Axis armies.
+    online.am_ticked = (0..LADDER_FACTIONS.len()).collect();
     online.am_extra_modes = vec![TeamSize::TwoVTwo];
+    // Against the AI as well, at its upper two brackets.
+    online.am_also_ai = true;
+    online.am_ai_brackets = AiBrackets::NONE.toggled(2).toggled(3);
     online.auth.finished(AuthState::Verified { steam_linked: true, global_elo: 1183.0 });
     let count = |mode, allied, axis, flex| ModeQueueCount { mode, allied, axis, flex };
     online.queue_pulse = vec![

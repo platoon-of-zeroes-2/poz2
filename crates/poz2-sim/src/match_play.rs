@@ -25,6 +25,9 @@ pub mod retail_camera;
 pub(crate) mod soak_regression_tests;
 pub mod surrender_vote;
 pub mod tactical_pings;
+pub mod team_calls;
+#[cfg(test)]
+mod team_calls_tests;
 #[cfg(test)]
 pub(crate) mod team_sides_tests;
 pub mod voice_triggers;

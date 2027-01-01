@@ -243,7 +243,7 @@ fn a_party_searches_with_its_leaders_options() {
         extra_modes: Vec::new(),
         also_vs_ai: None,
         vs_ai: Some(5),
-        options: SearchOptions { mode_vetoes: vec![(TeamSize::TwoVTwo, maps.to_vec())], allow_spectators: false },
+        options: SearchOptions { mode_vetoes: vec![(TeamSize::TwoVTwo, maps.to_vec())], allow_spectators: false, ..Default::default() },
     };
     let pool = ranked_map_pool(TeamSize::TwoVTwo);
     ann.client.send(search(&pool[..4])).unwrap();

@@ -357,7 +357,7 @@ fn two_friends_on_both_sides_take_the_match_that_pops_first() {
     let view = friends[0].party("both sides", |v| v.both_sides);
     assert!(view.blocked.unwrap().contains("Axis army"));
     for (friend, army) in friends.iter().zip(["german", "okw"]) {
-        friend.send(DirectoryMsg::PartyAltFaction { faction: Some(army.into()) });
+        friend.send(DirectoryMsg::PartyAltFaction { faction: Some(army.into()), pool: Vec::new() });
     }
     friends[1].send(DirectoryMsg::PartyReady { ready: true });
     let view = friends[0].party("ready party", |v| v.blocked.is_none());

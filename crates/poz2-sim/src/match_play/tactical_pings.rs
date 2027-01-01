@@ -18,6 +18,8 @@ pub enum TacticalPingKind {
     Defend,
     NeedHelp,
     Danger,
+    /// "Take this point" (#151). Last, so the older kinds keep their numbers.
+    Capture,
 }
 
 /// A ping a teammate shows ([`SimWorld::last_tactical_pings`]).
@@ -67,6 +69,7 @@ impl SimWorld {
             x,
             z,
         });
+        self.note_team_call(player, kind, x, z);
         true
     }
 

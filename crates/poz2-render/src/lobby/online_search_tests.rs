@@ -64,14 +64,23 @@ fn sizes_sides_and_opponents_each_keep_at_least_one() {
     assert_eq!(online.armies(), ["soviet"], "the last side stays");
     press(&mut online, M78Button::AmSide(Side::Axis));
     assert!(online.side_on(Side::Allies) && online.side_on(Side::Axis));
-    // A card picks the army of its side, and leaves the other side's alone.
+    // A card ticks an army of its side, and leaves the other side's alone (issue #113).
     press(&mut online, M78Button::AmFaction(army("west_german")));
     press(&mut online, M78Button::AmFaction(army("british")));
-    let mut armies = online.armies();
-    armies.sort_unstable();
-    assert_eq!(armies, ["british", "west_german"]);
+    assert_eq!(online.pool_codes(Side::Allies), ["soviet", "british"]);
+    assert_eq!(online.pool_codes(Side::Axis), ["german", "west_german"]);
+    // The last one of a side stays, and one army is no list to draw from.
+    for code in ["soviet", "british", "british"] {
+        press(&mut online, M78Button::AmFaction(army(code)));
+    }
+    assert_eq!(online.pool_of(Side::Allies), [usize::from(army("british"))]);
+    assert!(online.pool_codes(Side::Allies).is_empty());
     press(&mut online, M78Button::AmSide(Side::Allies));
-    assert_eq!(online.armies(), ["west_german"]);
+    assert_eq!(online.ticked_codes(), ["german", "west_german"], "only the side that is on");
+    // An army of the side that is off turns it on again, with that army alone.
+    press(&mut online, M78Button::AmFaction(army("aef")));
+    assert_eq!((online.side_on(Side::Allies), online.faction()), (true, "aef"));
+    assert_eq!(online.pool_of(Side::Allies), [usize::from(army("aef"))]);
 
     press(&mut online, M78Button::AmOpponents(false));
     assert!(online.wants_players(), "somebody to play against stays");
@@ -79,6 +88,38 @@ fn sizes_sides_and_opponents_each_keep_at_least_one() {
     assert!(online.wants_players() && online.wants_ai());
     press(&mut online, M78Button::AmOpponents(false));
     assert!(!online.wants_players() && online.am_vs_ai);
+    for (bracket, label) in [(1, "6\u{2013}10"), (3, "6\u{2013}10, 16\u{2013}20"), (1, "16\u{2013}20"), (3, "16\u{2013}20")] {
+        press(&mut online, M78Button::AmAiBracket(bracket));
+        assert_eq!(online.am_ai_brackets.label(), label);
+    }
+}
+
+/// Whose loadout is shown is one thing, which armies are ticked another.
+#[test]
+fn the_kit_of_every_ticked_army_can_be_looked_at() {
+    let mm = matchmaker();
+    let (mut online, mut state) = (full_search(), lobby(&mm));
+    let all = online.ticked_armies();
+    assert_eq!(all.len(), 5);
+    // Every one is looked at once before, so that each step below is a change.
+    for &i in &all {
+        apply_online_button(&mut online, &mut state, M78Button::AmKit(i as u8));
+    }
+    for &i in &all {
+        apply_online_button(&mut online, &mut state, M78Button::AmKit(i as u8));
+        assert_eq!(online.am_faction, i);
+        apply_online_button(&mut online, &mut state, M78Button::AmLoadout);
+        assert_eq!(crate::lobby::local_faction(&state).code(), LADDER_FACTIONS[i], "the loadout window edits that army");
+        let (mut before, mut now) = (all.clone(), online.ticked_armies());
+        before.sort_unstable();
+        now.sort_unstable();
+        assert_eq!(before, now, "nothing is ticked or unticked by it");
+    }
+    // One that is not ticked has no kit to show.
+    apply_online_button(&mut online, &mut state, M78Button::AmFaction(army("soviet")));
+    let at = online.am_faction;
+    apply_online_button(&mut online, &mut state, M78Button::AmKit(army("soviet")));
+    assert_eq!(online.am_faction, at);
 }
 
 /// A search of one kind goes out in the words every server knows, a wider one in the new ones.
@@ -102,26 +143,66 @@ fn a_wide_search_says_everything_and_a_plain_one_stays_plain() {
     sides.sort_unstable();
     assert_eq!(sides, ["soviet", "west_german"]);
     assert!(wide.side_factions.contains(&wide.request.faction));
-    assert_eq!((wide.request.vs_ai, wide.also_vs_ai), (false, Some(online.am_ai_level)));
+    assert_eq!((wide.request.vs_ai, wide.also_vs_ai), (false, Some(8)), "the middle of 6 to 10, for a server without brackets");
+    assert_eq!((wide.allied_pool.as_slice(), wide.axis_pool.len()), (&[][..], 2));
+    assert_eq!(online.search_options().ai_brackets.label(), "6\u{2013}10");
 
     // The server puts the player in all of those queues, and tells who waits in each.
     apply_online_button(&mut online, &mut state, M78Button::AmFind);
     let start = Instant::now();
     let counted = |online: &OnlineState| online.queue_pulse.iter().filter(|c| c.flex == 1).count();
-    while online.queue.is_none() || online.searching_for.active_factions.len() < 2 || counted(&online) != 2 {
+    while online.queue.is_none() || online.searching_for.active_factions.len() < 3 || counted(&online) != 2 {
         assert!(start.elapsed() < Duration::from_secs(20), "{} {:?}", online.am_status, online.queue_pulse);
         poll_automatch(&mut online, &mut state);
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(online.searching_for.active_modes, [TeamSize::OneVOne, TeamSize::TwoVTwo]);
     let line = online.search_line().unwrap();
-    assert!(line.contains("1v1, 2v2") && line.contains("Soviet") && line.contains("OKW"), "{line}");
-    // Nothing about it changes while it runs, and looking at the other army is no change.
-    for b in [M78Button::AmMode(3), M78Button::AmSide(Side::Allies), M78Button::AmFaction(army("aef")), M78Button::AmTab(Side::Axis)] {
+    assert!(line.contains("1v1, 2v2") && line.contains("Soviet") && line.contains("Random Axis (2)"), "{line}");
+    assert!(line.contains("players or AI 6\u{2013}10"), "{line}");
+    // Nothing about it changes while it runs, and looking at another army is no change.
+    for b in [M78Button::AmMode(3), M78Button::AmSide(Side::Allies), M78Button::AmFaction(army("aef")), M78Button::AmAiBracket(0), M78Button::AmKit(army("german"))] {
         apply_online_button(&mut online, &mut state, b);
     }
-    assert_eq!((online.modes().len(), online.armies().len(), online.faction()), (2, 2, "west_german"));
+    assert_eq!((online.modes().len(), online.ticked_armies().len(), online.faction()), (2, 3, "german"));
+    assert!(!online.am_ai_brackets.has(0));
     assert!(online.searching());
+}
+
+/// What the party's server says of the player's armies is what the War Room shows. One of before
+/// v0.99.2 names a single army a side, and the pool is that army.
+#[test]
+fn the_party_server_has_the_last_word_about_the_pool() {
+    let member = |faction: &str, pool: &[&str]| PartyMember {
+        name: "Anna".into(),
+        faction: faction.into(),
+        alt_faction: None,
+        pool: pool.iter().map(ToString::to_string).collect(),
+        alt_pool: Vec::new(),
+        ready: false,
+    };
+    let mut online = OnlineState::default();
+    let both = member("soviet", &["soviet", "british"]);
+    online.follow_party(&both, None, false);
+    assert_eq!((online.faction(), online.pool_codes(Side::Allies).len()), ("soviet", 2));
+    // The army looked at stays while the server still has it.
+    online.look_at_army(usize::from(army("british")));
+    online.follow_party(&member("soviet", &["soviet", "aef", "british"]), Some(&both), false);
+    assert_eq!((online.faction(), online.pool_codes(Side::Allies).len()), ("british", 3));
+    online.follow_party(&member("aef", &[]), Some(&both), false);
+    assert_eq!((online.faction(), online.pool_of(Side::Allies)), ("aef", vec![usize::from(army("aef"))]));
+    // Over to the other side, and an army nobody knows is nothing.
+    online.follow_party(&member("german", &["german", "italian"]), None, false);
+    assert_eq!((online.faction(), online.ticked_codes()), ("german", vec!["german".to_string()]));
+}
+
+#[test]
+fn a_search_line_names_one_army_and_counts_several() {
+    let short = |codes: &[&str]| armies_in_short(&codes.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(short(&["soviet"]), ["Soviet"]);
+    assert_eq!(short(&["german", "west_german", "aef"]), ["Random Axis (2)", "USF"]);
+    assert_eq!(short(&["soviet", "german", "aef", "british"]), ["Random Allies (3)", faction_label("german")]);
+    assert!(short(&[]).is_empty());
 }
 
 /// The War Room as the game runs it, with the wordiest maps of all four queues.
@@ -168,6 +249,7 @@ pub(crate) fn full_search() -> OnlineState {
     online.am_extra_modes = TeamSize::AUTOMATCH[1..].to_vec();
     online.am_both_sides = true;
     online.am_other_faction = usize::from(army("west_german"));
+    online.am_ticked = (0..LADDER_FACTIONS.len()).collect();
     online.veto_tab = TeamSize::FourVFour;
     online.am_vetoes = [(TeamSize::FourVFour, online.veto_pool().into_iter().take(3).collect())].into();
     online.queue_pulse = TeamSize::AUTOMATCH
@@ -272,7 +354,10 @@ fn the_war_room_fits((w, h): (f32, f32), scale: HudScale) {
         {
             let mut online = app.world_mut().resource_mut::<OnlineState>();
             online.am_also_ai = true;
-            online.searching_for.vs_ai = Some(online.am_ai_level);
+            // The longest name a set of brackets has.
+            online.am_ai_brackets = AiBrackets::of_level(1).toggled(2);
+            online.searching_for.vs_ai = Some(online.am_ai_brackets.stand_in());
+            online.searching_for.ai_brackets = online.am_ai_brackets;
             assert!(online.can_launch_with_ai() && online.am_notice.is_some());
         }
         settle(&mut app);
@@ -325,7 +410,12 @@ fn the_loadout_of_every_army_stays_in_its_rail() {
     for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
         for both in [true, false] {
             let mut online = full_search();
-            (online.am_both_sides, online.am_faction, online.am_other_faction) = (both, i, usize::from(army("aef")));
+            (online.am_both_sides, online.am_faction) = (both, i);
+            let other = if Side::of(code) == Side::Allies { "west_german" } else { "aef" };
+            online.am_other_faction = usize::from(army(other));
+            if !both {
+                online.am_ticked.clear();
+            }
             let mut app = war_room(1920.0, 1080.0, online);
             rails_hold_what_is_in_them(&mut app, &format!("{code}, both sides {both}"));
         }
@@ -335,7 +425,9 @@ fn the_loadout_of_every_army_stays_in_its_rail() {
 /// What is chosen cannot be mistaken: a bright crest over a brass line, named beside the side.
 #[test]
 fn the_chosen_armies_are_marked_and_named() {
-    let mut app = war_room(1920.0, 1080.0, full_search());
+    let mut online = full_search();
+    online.am_ticked.clear();
+    let mut app = war_room(1920.0, 1080.0, online);
     assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Allies)), "Selected: USF");
     assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Axis)), "Selected: OKW");
     for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
@@ -352,17 +444,39 @@ fn the_chosen_armies_are_marked_and_named() {
     assert_eq!(plate_of(&app, find), Some(Plate::SteelBrass));
     wear(&mut app, UiThemeId::SmokedMinimal);
     assert_eq!(plate_of(&app, find), None);
-    // One side off: its label says so, and the loadout needs no tabs.
+    // Several armies of a side: as many as the match draws from, and a kit button for each.
+    let kits = |app: &mut App| -> Vec<u8> {
+        let shown = with::<M78Button>(app).into_iter().filter(|e| rect_of(app.world(), *e).is_some());
+        let mut kits: Vec<u8> = shown
+            .filter_map(|e| match app.world().get(e) {
+                Some(M78Button::AmKit(i)) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        kits.sort_unstable();
+        kits
+    };
     let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
-    let mut online = app.world_mut().resource_mut::<OnlineState>();
-    apply_online_button(&mut online, &mut state, M78Button::AmSide(Side::Axis));
-    settle(&mut app);
-    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Axis)), "Not searching");
-    for e in with::<M78Button>(&mut app) {
-        if matches!(app.world().get(e), Some(M78Button::AmTab(_))) {
-            assert_eq!(rect_of(app.world(), e), None);
-        }
+    let mut press = |app: &mut App, b| {
+        apply_online_button(&mut app.world_mut().resource_mut::<OnlineState>(), &mut state, b);
+        settle(app);
+    };
+    let (soviet, aef, british) = (army("soviet"), army("aef"), army("british"));
+    assert_eq!(kits(&mut app), [aef, army("west_german")]);
+    press(&mut app, M78Button::AmFaction(soviet));
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Allies)), "Random (2)");
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Axis)), "Selected: OKW");
+    press(&mut app, M78Button::AmFaction(british));
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Allies)), "Random (3)");
+    assert_eq!(kits(&mut app).len(), 4);
+    for i in [soviet, british] {
+        press(&mut app, M78Button::AmFaction(i));
     }
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Allies)), "Selected: USF");
+    // One side off: its label says so, and one army needs no buttons to tell kits apart.
+    press(&mut app, M78Button::AmSide(Side::Axis));
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Axis)), "Not searching");
+    assert_eq!(kits(&mut app), Vec::<u8>::new());
 }
 
 /// A card of the loadout says everything about what is on it while the pointer rests there.
@@ -531,7 +645,13 @@ fn asking_for_the_ai_moves_nothing_in_the_rail() {
         assert!(before.len() >= 9, "{before:?}");
         app.world_mut().resource_mut::<OnlineState>().am_also_ai = true;
         settle(&mut app);
-        button_of(&mut app, M78Button::AmAiPreset(0));
+        for i in 0..4 {
+            button_of(&mut app, M78Button::AmAiBracket(i));
+        }
+        assert_eq!(rail_parts(&mut app), before, "{w}x{h}");
+        // Nor does a list of brackets as long as it gets.
+        app.world_mut().resource_mut::<OnlineState>().am_ai_brackets = AiBrackets::of_level(1).toggled(2);
+        settle(&mut app);
         assert_eq!(rail_parts(&mut app), before, "{w}x{h}");
     }
 }
@@ -544,7 +664,10 @@ fn every_army_wears_its_crest() {
     use crate::lobby::war_room::ArmyCrest;
     let retail = crate::ui_chrome_tests::retail().is_some();
     for (w, h) in SIZES {
-        let mut app = war_room(w, h, full_search());
+        let mut online = full_search();
+        online.am_ticked.clear();
+        online.am_both_sides = false;
+        let mut app = war_room(w, h, online);
         for pictures in [true, false] {
             if !pictures {
                 app.insert_resource(UiIconBank::default());
@@ -571,7 +694,7 @@ fn every_army_wears_its_crest() {
                 let Some(place) = place else { continue };
                 assert!(!overlap(place, name) && card.contains(place.min) && card.contains(place.max), "{w}x{h}: {code} {place:?}");
                 let image = app.world().get::<ImageNode>(badge).unwrap();
-                let picked = ["aef", "west_german"].contains(&code);
+                let picked = code == "aef";
                 assert_eq!(image.color.alpha() > 0.9, picked, "{code}: the others step back");
                 worn.push(image.image.clone());
             }

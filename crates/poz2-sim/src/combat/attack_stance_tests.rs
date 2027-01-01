@@ -43,6 +43,9 @@ fn every_role_of_every_army_has_its_class() {
         ] {
             let id = w.spawn_squad(0, role).unwrap_or_else(|| panic!("{army:?} {role:?}"));
             let sq = &w.squads[&id];
+            // What infantry carries makes two classes of it (`weapon_profile_tests`).
+            let close = crate::combat::weapon_profile::fights_close_up(sq);
+            let class = if class == C::Infantry && close { C::CloseInfantry } else { class };
             assert_eq!(C::of_squad(sq), class, "{army:?} {role:?} {}", sq.display_name);
             // A squad without a blueprint stem is told by its name.
             let mut unnamed = sq.clone();
@@ -58,11 +61,9 @@ fn every_role_of_every_army_has_its_class() {
 #[test]
 fn live_retail_units_have_their_class() {
     let Some(l) = live() else { return };
-    let classes: [(C, &[&str]); 6] = [
-        (C::Infantry, &[
-            "conscript_squad_mp", "sniper_team_mp", "panzer_grenadier_squad_mp", "ranger_squad_commander_mp",
-            "assault_pioneer_squad_mp", "commando_squad_mp",
-        ]),
+    let classes: [(C, &[&str]); 7] = [
+        (C::Infantry, &["conscript_squad_mp", "sniper_team_mp", "ranger_squad_commander_mp"]),
+        (C::CloseInfantry, &["panzer_grenadier_squad_mp", "assault_pioneer_squad_mp", "commando_squad_mp"]),
         (C::TeamWeapon, &[
             "m1910_maxim_heavy_machine_gun_squad_mp", "hm-120_38_mortar_squad_mp", "pak40_75mm_at_gun_squad_mp",
             "m1_75mm_pack_howitzer_squad_mp", "le_ig_18_inf_support_gun_squad_mp",

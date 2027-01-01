@@ -278,8 +278,13 @@ pub enum DirectoryMsg {
     PartyKick { name: String },
     /// C→S. Leader: which queue the party is for.
     PartyMode { mode: TeamSize },
-    /// C→S. The sender's army.
-    PartyFaction { faction: String },
+    /// C→S. The sender's army, and the armies of the same side they may be given instead
+    /// ([`crate::PartyMember::pool`]). A matchmaker older than v0.99.2 goes by `faction` alone.
+    PartyFaction {
+        faction: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pool: Vec<String>,
+    },
     /// C→S. Leader: search for both sides at once, each member with one Allied and one Axis army
     /// ([`PartyView::both_sides`]), or for the side of [`DirectoryMsg::PartyFaction`] alone. The
     /// members are asked for their ready again. A matchmaker older than v0.96.1 does not know this
@@ -289,6 +294,8 @@ pub enum DirectoryMsg {
     PartyAltFaction {
         #[serde(default)]
         faction: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pool: Vec<String>,
     },
     /// C→S. The sender's ready check. Taking it back also takes the party out of the queue.
     PartyReady { ready: bool },
@@ -764,6 +771,7 @@ mod tests {
         let options = SearchOptions {
             mode_vetoes: vec![(TeamSize::TwoVTwo, vec!["4p_vaux_farmlands".into()])],
             allow_spectators: false,
+            ..Default::default()
         };
         let msg = DirectoryMsg::search_with(search.clone(), options.clone());
         assert_eq!(msg, DirectoryMsg::SearchAutomatchWith { search: search.clone(), options });

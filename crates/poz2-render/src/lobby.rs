@@ -30,7 +30,7 @@ use poz2_sim::ai::AiArchetype;
 use poz2_sim::ai_personas::{self, RANDOM_GENERAL_ID, RANDOM_GENERAL_LABEL};
 use poz2_sim::protocol::{RetailBulletin, RetailCommander};
 use poz2_sim::{
-    AiLevel, AttackStance, BulletinSupport, CommanderId, Faction, IntelBulletinId, MatchSetup, PlayerId,
+    AiLevel, AiStance, AttackStance, BulletinSupport, CommanderId, Faction, IntelBulletinId, MatchSetup, PlayerId,
     SIM_TICK_HZ, SimCommand, StanceUnitClass, TeamId,
 };
 
@@ -723,6 +723,9 @@ pub struct UserProfileStore {
     /// Milestone 45b: each CPU seat's own skill level (1-20), keyed by seat `player_id`.
     #[serde(default)]
     pub seat_ai_levels: BTreeMap<u8, u8>,
+    /// How each AI teammate is asked to play, the first one under 0 (#151).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ai_mate_stances: BTreeMap<u8, AiStance>,
     /// Milestone 54: the Company of Heroes 2 folder picked on the "Locate Company of
     /// Heroes 2" screen (read back by `poz2_vfs` discovery before the Steam search).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -752,6 +755,7 @@ impl Default for UserProfileStore {
             match_rules: poz2_sim::MatchRules::lobby_default(),
             cpu_ai_level: AiLevel::DEFAULT,
             seat_ai_levels: BTreeMap::new(),
+            ai_mate_stances: BTreeMap::new(),
             coh2_dir: None,
             server_addr: None,
             player_name: None,
@@ -1069,8 +1073,16 @@ pub struct GameOptions {
     /// another one gives it to each kind of unit when it loads ([`Self::clamped`]).
     pub attack_stance: AttackStance,
     /// The kinds of unit whose default stance is not Classic. Sent as
-    /// `SimCommand::SetClassAttackStance` at match start and on every change.
+    /// `SimCommand::SetClassAttackStance` at match start and on every change
+    /// ([`Self::stance_defaults`]).
     pub class_attack_stances: BTreeMap<StanceUnitClass, AttackStance>,
+    /// Issue #73: the same for infantry with submachine guns, assault rifles and flamethrowers.
+    /// It stands apart from the others, as a client of before v0.99.2 reads its whole file as
+    /// damaged for one kind of unit it does not know. Such a client's file has none: the stance
+    /// the player chose for all infantry holds for these too, and where that is Classic they
+    /// close in ([`Self::clamped`]).
+    #[serde(default)]
+    pub close_infantry_stance: Option<AttackStance>,
     /// Squads reinforce by themselves at a reinforcement point unless a squad is set
     /// otherwise. Sent to the sim as `SimCommand::SetAutoReinforceDefault`; a host can
     /// forbid it for a match (`MatchRules::qol_helpers_allowed`).
@@ -1082,6 +1094,9 @@ pub struct GameOptions {
     pub smart_short_reverse: bool,
     /// Orders can be given while a match without other players is paused.
     pub offline_tactical_pause: bool,
+    /// An AI teammate says in team chat that it takes up a ping (#151). It acts on it either way.
+    #[serde(default = "default_true")]
+    pub ai_ping_answers: bool,
     /// Unit tooltips give exact armor, penetration, damage and veterancy numbers.
     pub expanded_tooltips: bool,
     /// How the match HUD is laid out. Changes at once, in a match too.
@@ -1225,10 +1240,12 @@ impl Default for GameOptions {
             display_mode: DisplayMode::Windowed,
             attack_stance: AttackStance::Classic,
             class_attack_stances: BTreeMap::new(),
+            close_infantry_stance: Some(Self::CLOSE_INFANTRY_STANCE),
             auto_reinforce_default: true,
             auto_repair_default: true,
             smart_short_reverse: true,
             offline_tactical_pause: true,
+            ai_ping_answers: true,
             expanded_tooltips: true,
             hud_layout: HudLayout::Classic,
             unit_bar_position: crate::qol::UnitBarPosition::TopRight,
@@ -1375,6 +1392,8 @@ pub enum OptionsRow {
     AfkAiTakeover,
     /// Milestone 39: typed Attack / Defend / Help / Danger pings (`Off (Classic)` / `On (Typed)`).
     DistinctTacticalPings,
+    /// AI teammates answer pings in team chat (`Off` / `On`).
+    AiPingAnswers,
     /// Milestone 55 (BUG-105): infantry vault sandbag walls on their own (`Off` / `On`).
     AutoVault,
     /// M75 (BUG-419): Windowed / Borderless Fullscreen / Fullscreen (Graphics tab).
@@ -1421,7 +1440,7 @@ pub enum OptionsRow {
 impl OptionsRow {
     /// Every row, tab after tab ([`OptionsRow::tab`]), each tab's rows in the order they are
     /// listed.
-    pub const ALL: [OptionsRow; 51] = [
+    pub const ALL: [OptionsRow; 53] = [
         OptionsRow::UiTheme,
         OptionsRow::HudLayout,
         OptionsRow::HudScale,
@@ -1459,9 +1478,11 @@ impl OptionsRow {
         OptionsRow::AutoRepair,
         OptionsRow::SmartReverse,
         OptionsRow::DistinctTacticalPings,
+        OptionsRow::AiPingAnswers,
         OptionsRow::AfkAiTakeover,
         OptionsRow::OfflineTacticalPause,
         OptionsRow::ClassAttackStance(StanceUnitClass::Infantry),
+        OptionsRow::ClassAttackStance(StanceUnitClass::CloseInfantry),
         OptionsRow::ClassAttackStance(StanceUnitClass::TeamWeapon),
         OptionsRow::ClassAttackStance(StanceUnitClass::LightVehicle),
         OptionsRow::ClassAttackStance(StanceUnitClass::Tank),
@@ -1515,6 +1536,7 @@ impl OptionsRow {
             | OptionsRow::AutoRepair
             | OptionsRow::SmartReverse
             | OptionsRow::DistinctTacticalPings
+            | OptionsRow::AiPingAnswers
             | OptionsRow::AfkAiTakeover
             | OptionsRow::OfflineTacticalPause
             | OptionsRow::ClassAttackStance(_) => OptionsTab::Gameplay,
@@ -1556,11 +1578,13 @@ impl OptionsRow {
             OptionsRow::ExtendedCameraZoom => "Max Zoom Out",
             OptionsRow::AfkAiTakeover => "AFK AI Auto-Takeover",
             OptionsRow::DistinctTacticalPings => "Distinct Tactical Pings",
+            OptionsRow::AiPingAnswers => "AI Ping Acknowledgements",
             OptionsRow::AutoVault => "Auto-Vault",
             OptionsRow::DisplayMode => "Display Mode",
             OptionsRow::UiTheme => "UI Theme",
             OptionsRow::ClassAttackStance(class) => match class {
-                StanceUnitClass::Infantry => "Stance: Infantry",
+                StanceUnitClass::Infantry => "Stance: Standard Infantry",
+                StanceUnitClass::CloseInfantry => "Stance: SMG / CQC Infantry",
                 StanceUnitClass::TeamWeapon => "Stance: Team Weapons",
                 StanceUnitClass::LightVehicle => "Stance: Light Vehicles",
                 StanceUnitClass::Tank => "Stance: Tanks",
@@ -1596,6 +1620,7 @@ impl OptionsRow {
                 | OptionsRow::CameraFacing
                 | OptionsRow::ExtendedCameraZoom
                 | OptionsRow::DistinctTacticalPings
+                | OptionsRow::AiPingAnswers
                 | OptionsRow::AutoVault
                 | OptionsRow::AutoReinforce
                 | OptionsRow::AutoRepair
@@ -1626,6 +1651,9 @@ impl GameOptions {
     /// The master volume of a fresh install. Full volume was far too loud next to everything
     /// else on a player's desk. A saved `options.json` always holds its own volume.
     pub const VOLUME_DEFAULT: f32 = 0.38;
+    /// What squads with submachine guns, assault rifles or flamethrowers do until the player says
+    /// otherwise: they close in on what they attack, as far as it is worth it.
+    pub const CLOSE_INFANTRY_STANCE: AttackStance = AttackStance::SmartCloseIn;
     /// How far the brightness and contrast sliders go either side of the map's own grade.
     pub const GRADE_REACH: f32 = 0.2;
     /// How far the saturation slider goes either side.
@@ -1715,7 +1743,10 @@ impl GameOptions {
             }
             self.attack_stance = AttackStance::Classic;
         }
+        self.class_attack_stances.remove(&StanceUnitClass::CloseInfantry);
         self.class_attack_stances.retain(|_, stance| *stance != AttackStance::Classic);
+        let all_infantry = self.class_attack_stances.get(&StanceUnitClass::Infantry).copied();
+        self.close_infantry_stance.get_or_insert(all_infantry.unwrap_or(Self::CLOSE_INFANTRY_STANCE));
         self
     }
 
@@ -1787,6 +1818,7 @@ impl GameOptions {
             OptionsRow::DistinctTacticalPings => {
                 self.distinct_tactical_pings = !self.distinct_tactical_pings;
             }
+            OptionsRow::AiPingAnswers => self.ai_ping_answers = !self.ai_ping_answers,
             OptionsRow::AutoVault => self.auto_vault = !self.auto_vault,
             OptionsRow::AutoReinforce => {
                 self.auto_reinforce_default = !self.auto_reinforce_default;
@@ -1888,12 +1920,29 @@ impl GameOptions {
 
     /// The default stance of `class`.
     fn class_stance(&self, class: StanceUnitClass) -> AttackStance {
-        self.class_attack_stances.get(&class).copied().unwrap_or(self.attack_stance)
+        let own = match class {
+            StanceUnitClass::CloseInfantry => self.close_infantry_stance,
+            _ => self.class_attack_stances.get(&class).copied(),
+        };
+        own.unwrap_or(self.attack_stance)
+    }
+
+    /// What the match is told about the kinds of unit: those that are not Classic, and always the
+    /// close-quarters infantry, which would follow the other infantry without a word.
+    pub(crate) fn stance_defaults(&self) -> BTreeMap<StanceUnitClass, AttackStance> {
+        let mut stances = self.class_attack_stances.clone();
+        stances.insert(StanceUnitClass::CloseInfantry, self.class_stance(StanceUnitClass::CloseInfantry));
+        stances
     }
 
     /// Step the default stance of `class` through the four stances.
     fn step_class_stance(&mut self, class: StanceUnitClass, steps: i32, wrap: bool) {
-        match step_attack_stance(self.class_stance(class), steps, wrap) {
+        let next = step_attack_stance(self.class_stance(class), steps, wrap);
+        if class == StanceUnitClass::CloseInfantry {
+            self.close_infantry_stance = Some(next);
+            return;
+        }
+        match next {
             AttackStance::Classic => self.class_attack_stances.remove(&class),
             stance => self.class_attack_stances.insert(class, stance),
         };
@@ -1917,6 +1966,7 @@ impl GameOptions {
     pub fn reset_stances(&mut self) {
         self.attack_stance = AttackStance::Classic;
         self.class_attack_stances.clear();
+        self.close_infantry_stance = Some(AttackStance::Classic);
     }
 
     /// Step the AFK timeout by `steps` notches. It stops at the shortest, as Off has a button
@@ -2030,6 +2080,7 @@ impl GameOptions {
                 "Off (Classic)"
             }
             .to_string(),
+            OptionsRow::AiPingAnswers => on_off(self.ai_ping_answers),
             OptionsRow::AutoVault => on_off(self.auto_vault),
             OptionsRow::DisplayMode => self.display_mode.label().to_string(),
             OptionsRow::UiTheme => self.ui_theme.label().to_string(),
@@ -2927,6 +2978,8 @@ pub struct LobbyState {
     pub status_text: String,
     pub net: NetMode,
     pub pending_launch: Option<LaunchMatchRequest>,
+    /// The stances picked here for the AI teammates of the match just launched.
+    pub(crate) picked_stances: crate::ai_teammates::PickedStances,
     /// Legacy sim commanders, kept in step with [`Self::local_retail_commanders`].
     pub local_commanders: [CommanderId; 3],
     /// Retail commanders (`server_id`) equipped by the local human: any three of the
@@ -3234,6 +3287,18 @@ impl LobbyState {
             .collect()
     }
 
+    /// The stance picked for every AI teammate of seat `local`, by the sim player the seat becomes.
+    pub(crate) fn ai_stances_for(&self, lobby: &MatchLobbyConfig, local: u8) -> BTreeMap<u8, AiStance> {
+        let seated = lobby.slots.iter().filter(|seat| seat.controller != SlotController::Empty);
+        (0u8..)
+            .zip(seated)
+            .filter_map(|(pid, seat)| {
+                let mate = seats::mate_number(&lobby.slots, local, seat.player_id)?;
+                Some((pid, *self.profiles.ai_mate_stances.get(&mate)?))
+            })
+            .collect()
+    }
+
     /// A menu is over the battlefield, or the match that comes next is still being read: what
     /// stands there is the match before it.
     pub(crate) fn hides_the_battlefield(&self) -> bool {
@@ -3420,6 +3485,7 @@ impl LobbyState {
             status_text,
             net: NetMode::Offline,
             pending_launch: None,
+            picked_stances: Default::default(),
             local_commanders: CommanderId::for_faction(faction),
             local_retail_commanders: faction.default_retail_commanders(),
             local_bulletins: [None, None, None],
@@ -3718,6 +3784,8 @@ pub enum LobbyButton {
     AiLevelDown(u8),
     /// Milestone 45b: one skill level up for this CPU seat.
     AiLevelUp(u8),
+    /// #151: the next stance for the AI teammate in this seat.
+    AiStance(u8),
     /// One row of the open personality dropdown. `0` is Standard AI.
     ArchetypeOption(u8),
     /// Empty area of the personality list. Keeps the menu open.
@@ -3807,6 +3875,8 @@ pub enum LobbyTextRole {
     Archetype(u8),
     /// Milestone 45b: `Lvl N` on a CPU seat.
     AiLevel(u8),
+    /// `Stance: Balanced` on the seat of an AI teammate.
+    AiStance(u8),
     /// The name in a row of the generals window. `0` is Standard AI, `1` Random General.
     ArchetypeOption(u8),
     /// How the general in that row fights, in two or three words.
@@ -4983,6 +5053,9 @@ fn spawn_player_card(col: &mut ChildSpawnerCommands<'_>, slot: u8) {
                 spawn_level_step(level, LobbyButton::AiLevelUp(slot), "+");
             });
         });
+        card.spawn((SeatPlace(LobbyButton::AiStance(slot)), row_node(PICK_GAP))).with_children(|line| {
+            spawn_seat_pick(line, LobbyButton::AiStance(slot), "Stance: Balanced", LobbyTextRole::AiStance(slot), BRASS);
+        });
         card.spawn((
             SlotChipRow(slot),
             Node {
@@ -5018,6 +5091,7 @@ pub struct SeatPlace(LobbyButton);
 impl SeatPlace {
     fn kept(self, state: &LobbyState) -> bool {
         let slot = match self.0 {
+            LobbyButton::AiStance(slot) => return seats::stance_visible(state, usize::from(slot)),
             LobbyButton::Remove(slot) | LobbyButton::Controller(slot) | LobbyButton::Archetype(slot) => usize::from(slot),
             _ => return true,
         };
@@ -6040,6 +6114,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
         LobbyButton::AiLevel(slot) => step_seat_ai_level(state, slot, AiLevelStep::NextPreset),
         LobbyButton::AiLevelDown(slot) => step_seat_ai_level(state, slot, AiLevelStep::Down),
         LobbyButton::AiLevelUp(slot) => step_seat_ai_level(state, slot, AiLevelStep::Up),
+        LobbyButton::AiStance(slot) => seats::step_stance(state, usize::from(slot)),
         LobbyButton::ArchetypeOption(index) => pick_archetype_option(state, index),
         LobbyButton::ArchetypeList => {}
         LobbyButton::CloseArchetypeMenu => state.archetype_menu_slot = None,
@@ -6306,6 +6381,9 @@ pub fn update_lobby_hover_hint(
         .find_map(|(_, button)| match button {
             LobbyButton::AiLevel(_) | LobbyButton::AiLevelDown(_) | LobbyButton::AiLevelUp(_) => {
                 Some(AI_LEVEL_TOOLTIP)
+            }
+            LobbyButton::AiStance(slot) => {
+                Some(crate::ai_teammates::stance_hint(seats::stance_of(&lobby, usize::from(*slot))))
             }
             LobbyButton::ArchetypeOption(index) => archetype_option_tooltip(&lobby, *index),
             LobbyButton::Archetype(slot) => seat_general_tooltip(&lobby, *slot),
@@ -8200,6 +8278,11 @@ impl LobbyState {
         self.lobby.slots.get(local_slot_index(self)).map(|s| s.player_id)
     }
 
+    /// The army of the local seat.
+    pub(crate) fn local_army_code(&self) -> Option<&str> {
+        self.lobby.slots.get(local_slot_index(self)).map(|s| s.faction_code.as_str())
+    }
+
     /// Milestone 47d: the side of the map the local team starts on.
     pub fn local_start_side(&self) -> u8 {
         if let Some(session) = &self.session_start_picks {
@@ -9882,6 +9965,7 @@ fn button_style(
             (ROW_BG, BRASS, shown && state.session_view.is_none())
         }
         LobbyButton::AiLevel(slot) => (ROW_BG, BRASS, ai_level_visible(state, slot)),
+        LobbyButton::AiStance(slot) => (ROW_BG, BRASS, seats::stance_visible(state, usize::from(slot))),
         LobbyButton::AiLevelDown(slot) | LobbyButton::AiLevelUp(slot) => (ROW_BG, BRASS_DIM, ai_level_visible(state, slot)),
         LobbyButton::Remove(slot) => {
             let shown = match state.session_view.is_none() {
@@ -10231,6 +10315,7 @@ fn role_text(
         LobbyTextRole::RoomSize => (session_view::size_label(state), BUTTON_TEXT),
         LobbyTextRole::Archetype(slot) => (seat_style(state, slot), PAPER),
         LobbyTextRole::AiLevel(slot) => (ai_level_label(state, slot), PAPER),
+        LobbyTextRole::AiStance(slot) => (crate::ai_teammates::stance_label(seats::stance_of(state, usize::from(slot))), PAPER),
         LobbyTextRole::CommunityMaps => {
             let on = state.show_community_maps;
             (format!("Community ({})", community_map_count(state)), if on { GOLD } else { PAPER })
@@ -15187,6 +15272,7 @@ mod m25_options_tests {
         assert_eq!(partial.render_scale, 1.0);
         assert!(partial.xp_kickers);
         assert!(partial.class_attack_stances.is_empty());
+        assert_eq!(partial.close_infantry_stance, Some(AttackStance::SmartCloseIn));
         assert!(partial.face_battlefield_camera, "older files face the battlefield");
         assert_eq!((partial.music_volume, partial.voice_volume, partial.sfx_volume), (1.0, 1.0, 1.0));
         assert_eq!((partial.brightness_gamma, partial.color_contrast, partial.color_saturation), (1.0, 1.0, 1.0));
@@ -15559,6 +15645,39 @@ mod m39_lane_b1_options_tests {
         assert_eq!(o.afk_ai_takeover_secs, GameOptions::AFK_AI_TAKEOVER_MAX_SECS);
     }
 
+    /// Issue #73: a file of before v0.99.2 has one stance for all infantry. Who chose one keeps
+    /// it for both kinds, who did not has the submachine guns close in, and nothing else in the
+    /// file changes. What the player says afterwards stays, Classic too, and an older client can
+    /// still read the file.
+    #[test]
+    fn one_infantry_stance_becomes_two() {
+        let path = temp_options("infantry_stances");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (standard, close) = (StanceUnitClass::Infantry, StanceUnitClass::CloseInfantry);
+        let both = |o: &GameOptions| [standard, close].map(|class| o.class_stance(class));
+        for (old, want) in [
+            (r#"{"Tank": "StandGround"}"#, [AttackStance::Classic, AttackStance::SmartCloseIn]),
+            (r#"{"Tank": "StandGround", "Infantry": "NoFowChase"}"#, [AttackStance::NoFowChase; 2]),
+        ] {
+            let text = format!(r#"{{"master_volume": 0.7, "auto_vault": true, "class_attack_stances": {old}}}"#);
+            std::fs::write(&path, text).unwrap();
+            let mut o = GameOptions::load_from(&path);
+            assert_eq!(both(&o), want, "{old}");
+            assert_eq!(o.class_stance(StanceUnitClass::Tank), AttackStance::StandGround);
+            assert!(o.auto_vault && (o.master_volume - 0.7).abs() < 1e-6);
+
+            while o.class_stance(close) != AttackStance::Classic {
+                o.nudge(OptionsRow::ClassAttackStance(close), -1);
+            }
+            o.save_to(&path).unwrap();
+            assert_eq!(GameOptions::load_from(&path), o, "Classic is a choice too");
+            assert_eq!(o.stance_defaults().get(&close), Some(&AttackStance::Classic), "and the match hears of it");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("CloseInfantry"), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     /// Both newer switches are on for a file that has never heard of them, and an older
     /// file's stance for all units becomes each kind's.
     #[test]
@@ -15576,6 +15695,7 @@ mod m39_lane_b1_options_tests {
         let stance = |o: &GameOptions, class| o.value_text(OptionsRow::ClassAttackStance(class));
         assert_eq!(stance(&o, StanceUnitClass::Tank), "Classic");
         assert_eq!(stance(&o, StanceUnitClass::Infantry), "No fog chase");
+        assert_eq!(stance(&o, StanceUnitClass::CloseInfantry), "No fog chase", "what all infantry did");
         assert_eq!(stance(&o, StanceUnitClass::IndirectFire), "Stand ground");
         o.reset_stances();
         assert!(StanceUnitClass::ALL.iter().all(|c| stance(&o, *c) == "Classic"));
@@ -17446,6 +17566,7 @@ mod bug144_lobby_layout_tests {
                 LobbyTextRole::AiLevel(_) => (1..=20u8)
                     .map(|l| format!("Lvl {l} ({})", ai_level_tier(l)))
                     .collect(),
+                LobbyTextRole::AiStance(_) => AiStance::ALL.map(crate::ai_teammates::stance_label).to_vec(),
                 LobbyTextRole::ModsButton => vec!["MODS".into(), "MODS (99)".into()],
                 LobbyTextRole::RoomSize => vec!["SIZE: 4v4".into()],
                 LobbyTextRole::Start => {
@@ -17680,6 +17801,7 @@ mod bug144_lobby_layout_tests {
                 LobbyButton::AiLevel(slot),
                 LobbyButton::AiLevelDown(slot),
                 LobbyButton::AiLevelUp(slot),
+                LobbyButton::AiStance(slot),
             ] {
                 assert!(buttons.contains(&wanted), "{wanted:?} lost its button");
             }

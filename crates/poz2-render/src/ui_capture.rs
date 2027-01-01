@@ -147,10 +147,11 @@ pub enum UiShot {
     MatchChat,
     /// Both teams side by side for whoever watches. The last, for it empties the player's seat.
     CasterHud,
+    OptionsGameplay,
 }
 
 impl UiShot {
-    pub const ALL: [UiShot; 84] = [
+    pub const ALL: [UiShot; 85] = [
         UiShot::Lobby,
         UiShot::MatchHud,
         UiShot::PauseMenu,
@@ -235,6 +236,7 @@ impl UiShot {
         UiShot::HotkeysClassic,
         UiShot::MatchChat,
         UiShot::CasterHud,
+        UiShot::OptionsGameplay,
     ];
 
     /// Whether the pointer should rest on `action`'s tile in this shot.
@@ -334,6 +336,7 @@ impl UiShot {
             UiShot::HotkeysClassic => "82_hotkeys_classic",
             UiShot::MatchChat => "83_match_chat",
             UiShot::CasterHud => "84_caster_hud",
+            UiShot::OptionsGameplay => "85_options_gameplay",
         }
     }
 
@@ -611,11 +614,13 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
             lobby.open = true;
             ui.options.open = true;
         }
-        UiShot::Options | UiShot::OptionsGraphics => {
+        UiShot::Options | UiShot::OptionsGraphics | UiShot::OptionsGameplay => {
             ui.pause.open = true;
             ui.options.open = true;
-            if shot == UiShot::OptionsGraphics {
-                ui.options.tab = OptionsTab::Graphics;
+            match shot {
+                UiShot::OptionsGraphics => ui.options.tab = OptionsTab::Graphics,
+                UiShot::OptionsGameplay => ui.options.tab = OptionsTab::Gameplay,
+                _ => {}
             }
         }
         UiShot::EncyclopediaSearch
@@ -679,6 +684,9 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
         UiShot::TeamStatus => {
             stage_match(ui);
             ui.sim.world.rules = poz2_sim::MatchRules::allied_logistics();
+            // The computer plays every seat but the player's own, so a teammate shows its stance.
+            let computers = ui.sim.world.players.iter().map(|p| p.id).filter(|id| *id != 0).collect::<Vec<_>>();
+            ui.sim.world.set_computer_players(computers);
             (ui.ctrl.team_overlay.pinned, ui.ctrl.team_overlay.visible) = (true, true);
         }
         UiShot::BattleLog => {

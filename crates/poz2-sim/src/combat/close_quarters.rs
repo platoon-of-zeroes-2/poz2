@@ -90,7 +90,7 @@ impl SimWorld {
         if target.role.is_vehicle() || target.garrisoned_in.is_some() {
             return None;
         }
-        close_range_standoff(sq)
+        crate::combat::weapon_profile::smart_standoff(sq)
     }
 
     /// BUG-170: a close-range squad on an attack-move used to stop as soon as anything

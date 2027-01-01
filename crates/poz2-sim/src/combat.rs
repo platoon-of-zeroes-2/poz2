@@ -87,6 +87,9 @@ pub(crate) mod veterancy_and_ballistics_tests;
 #[cfg(test)]
 mod vehicle_flame_tests;
 pub mod veterancy_progress;
+pub mod weapon_profile;
+#[cfg(test)]
+mod weapon_profile_tests;
 pub mod weapon_cycle;
 #[cfg(test)]
 pub(crate) mod weapon_cycle_and_barrage_tests;

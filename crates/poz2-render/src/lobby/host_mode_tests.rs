@@ -1065,6 +1065,9 @@ fn the_lobby_stands_still((w, h): (f32, f32)) {
         }
     };
     let link = |app: &mut App, link| app.world_mut().resource_mut::<crate::net_status::NetStatus>().link = link;
+    // An AI teammate keeps the stance picked for it too (#151).
+    let mate = (0..4).find(|at| seats::stance_visible(state(&app), *at)).expect("an AI teammate");
+    seats::step_stance(&mut app.world_mut().resource_mut::<LobbyState>(), mate);
     check(&mut app, "vs AI", &mut seen);
 
     press(&mut app, HostMode::Private);
@@ -1086,6 +1089,12 @@ fn the_lobby_stands_still((w, h): (f32, f32)) {
     });
     link(&mut app, crate::net_status::NetLink::Remote { ping_ms: Some(42), connected: true });
     check(&mut app, "public", &mut seen);
+    let mate = (0..4).find(|at| seats::stance_visible(state(&app), *at)).expect("the host still picks");
+    assert_eq!(seats::stance_of(state(&app), mate), poz2_sim::AiStance::Aggressive);
+    let view = state(&app).session_view.as_ref().unwrap();
+    assert!(session_view::picks_stances(&view.session, view.me));
+    let guest = view.session.seats.iter().map(|seat| seat.player_id).find(|id| Some(*id) != view.me);
+    assert!(!session_view::picks_stances(&view.session, guest), "nobody but the host");
 }
 
 #[test]

@@ -160,6 +160,50 @@ pub(super) fn line_up_problem(state: &LobbyState) -> Option<String> {
 // Teammates' loadouts
 // ---------------------------------------------------------------------------------------
 
+/// The how manieth AI teammate of seat `local` sits in seat `id`, by seat number. Its stance goes by
+/// this, so that it is the same in the player's own lobby and in the room made of it on a server.
+pub(super) fn mate_number(slots: &[LobbySlot], local: PlayerId, id: PlayerId) -> Option<u8> {
+    let team = slots.iter().find(|seat| seat.player_id == local)?.team;
+    let mates = || slots.iter().filter(|seat| seat.team == team && seat.controller == SlotController::TacticalAi);
+    mates().any(|seat| seat.player_id == id).then(|| mates().filter(|seat| seat.player_id < id).count() as u8)
+}
+
+/// The [`mate_number`] of the AI in place `idx` of the lobby.
+fn mate_at(state: &LobbyState, idx: usize) -> Option<u8> {
+    let slots = &state.lobby.slots;
+    mate_number(slots, slots.get(local_slot_index(state))?.player_id, slots.get(idx)?.player_id)
+}
+
+/// Seat `idx` is an AI teammate whose stance this player picks here (#151): in their own lobby, and
+/// in a room they host on a server that knows the order. In the match the Team Status panel has it
+/// for everybody.
+pub(super) fn stance_visible(state: &LobbyState, idx: usize) -> bool {
+    let sets_up = match &state.session_view {
+        Some(view) => session_view::picks_stances(&view.session, view.me),
+        None => !state.hosted_elsewhere(),
+    };
+    sets_up && mate_at(state, idx).is_some()
+}
+
+/// How the AI in seat `idx` is asked to play.
+pub(super) fn stance_of(state: &LobbyState, idx: usize) -> AiStance {
+    mate_at(state, idx).and_then(|mate| state.profiles.ai_mate_stances.get(&mate)).copied().unwrap_or_default()
+}
+
+pub(super) fn step_stance(state: &mut LobbyState, idx: usize) {
+    let Some(mate) = mate_at(state, idx).filter(|_| stance_visible(state, idx)) else {
+        return;
+    };
+    let next = stance_of(state, idx).next();
+    if next == AiStance::Balanced {
+        state.profiles.ai_mate_stances.remove(&mate);
+    } else {
+        state.profiles.ai_mate_stances.insert(mate, next);
+    }
+    persist_profiles(state);
+    state.status_text = crate::ai_teammates::stance_hint(next).into();
+}
+
 /// Seat `idx`'s card shows commanders and bulletins: the player's own, or a teammate's who
 /// told the lobby theirs.
 pub(super) fn shows_loadout(state: &LobbyState, idx: usize) -> bool {
@@ -543,6 +587,35 @@ mod tests {
                 assert_eq!(state.pending_launch.as_ref().unwrap().lobby.swap_map_sides, swapped);
             }
         }
+    }
+
+    /// #151: an AI teammate has its stance on its card, an enemy has none, and the match gets what
+    /// was picked for the right army.
+    #[test]
+    fn an_ai_teammates_stance_is_picked_on_its_card() {
+        let mut state = lobby_of(3);
+        let own = own_place(&state);
+        let team = state.lobby.slots[own].team;
+        for seat in state.lobby.slots.iter_mut().filter(|seat| seat.controller == SlotController::Empty) {
+            seat.controller = SlotController::TacticalAi;
+        }
+        let shown: Vec<usize> = (0..8).filter(|at| button_style(&state, &[], LobbyButton::AiStance(*at as u8)).2).collect();
+        let mates: Vec<usize> = (0..state.lobby.slots.len()).filter(|&at| at != own && state.lobby.slots[at].team == team).collect();
+        assert_eq!(shown, mates);
+        assert!(!mates.is_empty());
+        let (mate, foe) = (mates[0], (0..6).find(|&at| state.lobby.slots[at].team != team).unwrap());
+        let text = |state: &LobbyState| role_text(state, &[], LobbyTextRole::AiStance(mate as u8)).0;
+        assert_eq!(text(&state), "Stance: Balanced");
+        for label in ["Aggressive", "Defensive", "Support Player", "Balanced", "Aggressive"] {
+            apply_button(&mut state, LobbyButton::AiStance(mate as u8));
+            assert_eq!(text(&state), format!("Stance: {label}"));
+            assert!(state.status_text.starts_with(label), "{}", state.status_text);
+        }
+        apply_button(&mut state, LobbyButton::AiStance(foe as u8));
+        let (local, lobby) = (state.lobby.slots[own].player_id, state.lobby.clone());
+        let picked = state.ai_stances_for(&lobby, local);
+        let pid = lobby.slots[..mate].iter().filter(|seat| seat.controller != SlotController::Empty).count() as u8;
+        assert_eq!(picked.into_iter().collect::<Vec<_>>(), [(pid, AiStance::Aggressive)]);
     }
 
     /// A seat left in a room-code match is taken up through the room, not dialled as an address.

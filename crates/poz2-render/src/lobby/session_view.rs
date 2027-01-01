@@ -110,6 +110,12 @@ impl SessionView {
     }
 }
 
+/// Whether the player in seat `me` says how the AI teammates of the match play (#151): the host of a
+/// room, on a server that knows the order.
+pub(crate) fn picks_stances(session: &SessionLobby, me: Option<PlayerId>) -> bool {
+    me.is_some() && session.lobby_host == me && !session.is_automatch && session.same_build(&poz2_version::wire_version())
+}
+
 /// Send `msg` to the session's server.
 fn ask(state: &mut LobbyState, msg: NetMsg) {
     if let Some(view) = state.session_view.as_mut() {

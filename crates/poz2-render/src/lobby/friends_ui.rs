@@ -965,6 +965,8 @@ pub(crate) fn stage_squad_demo(online: &mut OnlineState, leader: &str) {
         name: name.into(),
         faction: "soviet".into(),
         alt_faction: None,
+        pool: Vec::new(),
+        alt_pool: Vec::new(),
         ready: i > 0,
     };
     online.social.party = Some(poz2_net::PartyView {

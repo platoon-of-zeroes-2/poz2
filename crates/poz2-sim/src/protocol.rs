@@ -6389,6 +6389,9 @@ pub struct PlayerObservation {
     /// Milestone 85: how the player's own guns stand, and which enemies in sight run home.
     #[serde(default)]
     pub m85: crate::ai_observed_match::M85Observation,
+    /// The teammates' calls to the AI, and how it is asked to carry itself (#151).
+    #[serde(default)]
+    pub team_orders: crate::match_play::team_calls::TeamOrders,
 }
 
 /// Minimum centre-to-centre distance between two base buildings (m).
@@ -7131,6 +7134,12 @@ pub enum SimCommand {
         squad_id: SquadId,
         index: u8,
     },
+    /// Ask the army of `player`, a teammate of the sender, to carry itself so while the AI
+    /// plays it ([`crate::SimWorld::set_ai_stance`], #151).
+    SetAiStance {
+        player: PlayerId,
+        stance: crate::AiStance,
+    },
 }
 
 /// One shift-queued order of [`SimCommand::QueueOrder`] (Milestone 44).
@@ -7169,13 +7178,30 @@ pub enum QueuedOrder {
 }
 
 impl SimCommand {
+    /// The order as a session server of another build may be sent it. One of before v0.99.2 hangs
+    /// up on a player whose order it cannot read, so what is new since goes as what it knew, or
+    /// not at all: close-quarters infantry then follows the stance of the other infantry.
+    pub fn for_older_server(self) -> Option<Self> {
+        match self {
+            Self::SetClassAttackStance { class: crate::StanceUnitClass::CloseInfantry, .. } => None,
+            Self::SetAiStance { .. } => None,
+            Self::TacticalPing { kind: crate::TacticalPingKind::Capture, x, z } => {
+                Some(Self::TacticalPing { kind: crate::TacticalPingKind::Default, x, z })
+            }
+            known => Some(known),
+        }
+    }
+
     /// Whether this is a gameplay order a player gives by hand (everything but the AI
     /// takeover switch itself and map pings). The renderer hands the army back from the AI when the
     /// player gives one while [`crate::PlayerState::ai_takeover`] is on.
     pub fn is_manual_gameplay(&self) -> bool {
         !matches!(
             self,
-            Self::SetAiTakeover { .. } | Self::TacticalPing { .. } | Self::VoteSurrender { .. }
+            Self::SetAiTakeover { .. }
+                | Self::TacticalPing { .. }
+                | Self::SetAiStance { .. }
+                | Self::VoteSurrender { .. }
         )
     }
 
@@ -7282,6 +7308,7 @@ impl SimCommand {
             | Self::OfferUnitTransfer { .. }
             | Self::RespondUnitTransfer { .. }
             | Self::TacticalPing { .. }
+            | Self::SetAiStance { .. }
             | Self::VoteSurrender { .. }
             | Self::CancelFieldDefense { .. }
             | Self::ScuttleBeacon { .. }

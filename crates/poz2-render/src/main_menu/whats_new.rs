@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.99.1";
+const RELEASE: &str = "v0.99.2";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Retail Building Card Layout", "HQ & building command cards read live ui_position (Soviet, OKW & British HQs fixed)."),
-    ("441-Model Retail 3D Audit", "PaK 43, bunkers, DShK, traps, mines & infantry weapons use real retail 3D models."),
-    ("Full Theme Coverage", "Browse Matches, Ranked Draft & Match Loading screens now follow all 3 UI themes."),
-    ("Cleaner Match HUD", "Fixed PAUSED overlay z-order, 720p chat/TEAM & observer overlaps, and Watch Live."),
-    ("Under-800 MiB Low VRAM", "Lazy UI texture uploads cut match UI VRAM ~60%, holding Low under 800 MiB on swap."),
+    ("Multi-Faction Random Queue", "Check multiple Allied or Axis armies in the War Room to roll one at match start."),
+    ("AI Rank Bracket Selector", "Pick vs. AI difficulty with 1-5, 6-10, 11-15 & 16-20 brackets in the War Room."),
+    ("SMG / CQC Infantry Stance", "Separate default stance for close-quarters squads, auto-switching on SMG upgrades."),
+    ("AI Teammate Ping Orders", "Direct allied AI with Attack, Defend & Capture pings, plus team stance & chat acks."),
+    ("Mod-Friendly Weapon Detection", "CQC squads are classified from live weapon DPS curves, never hardcoded unit names."),
 ];
 
 /// One button of the link strip.

@@ -17,12 +17,12 @@
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::ui::widget::NodeImageMode;
-use poz2_net::{LADDER_FACTIONS, TeamSize, faction_label};
+use poz2_net::{AI_BRACKETS, AiBrackets, LADDER_FACTIONS, TeamSize, faction_label};
 use poz2_sim::{RetailBulletin, RetailCommander};
 
 use super::friends_ui::DOCK_H;
 use super::hints::Hint;
-use super::online::{AI_PRESETS, AiLevelRow, LEADER_ROWS, M78Button, M78Layer, M78Text, OnlineState, chosen};
+use super::online::{AiLevelRow, LEADER_ROWS, M78Button, M78Layer, M78Text, OnlineState, chosen};
 use super::widgets::{button, row, text};
 use super::{BRASS, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_BG, STEEL_EDGE};
 use super::{
@@ -42,7 +42,10 @@ pub(super) const WAR_ROOM_Z: i32 = 209;
 pub(crate) const BOOK_HINT: &str = "Browse unit stats, DPS & commanders while searching \u{2014} you'll be pulled into \
                                     the match automatically when found.";
 const SIZES_HINT: &str = "Tick as many as you like: the first match found is yours.";
-const SIDES_HINT: &str = "With both sides on, the queue that pops first decides which of your two armies you play.";
+const SIDES_HINT: &str = "With both sides on, the queue that pops first decides which side you play.";
+const ARMIES_HINT: &str = "Tick several armies of a side to play one of them at random, with its own loadout.";
+const KIT_HINT: &str = "Show what you bring as";
+const RANKS_HINT: &str = "Tick as many as you like: the AI's rank is drawn from them when the match is made.";
 const PULSE_HINT: &str = "Flex plays either side. Whoever searches several sizes is counted in each.";
 /// From this height on (px) a bulletin's card has room for what it does, and the ladder for
 /// more names, with a search running over it and everything on. Below, the pointer brings a
@@ -83,13 +86,18 @@ pub(crate) struct WarCard(pub u8);
 #[derive(Component)]
 pub(crate) struct WarPicture(u8);
 
-/// An army's crest: on the card of army `0..5` of the ladder's, or beside the title of the kit,
-/// where it is the army's that is looked at. Without the game's pictures it takes no room.
+/// An army's crest: on the card of army `0..5` of the ladder's, on the button that shows its kit, or
+/// beside the title of the kit when there is only one. Without the game's pictures it takes no room.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArmyCrest {
     Card(u8),
+    Kit(u8),
     Title,
 }
+
+/// The tick in the corner of an army's card.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArmyTick(pub u8);
 
 /// The name badge of a player with nothing left to link.
 #[derive(Component)]
@@ -307,6 +315,12 @@ fn air(rail: &mut ChildSpawnerCommands<'_>, height: [f32; 2]) {
     rail.spawn((Node { height: Val::Px(height[0]), flex_shrink: 1.0, min_height: Val::Px(0.0), ..default() }, ByRoom::Height(height)));
 }
 
+/// `6–10`: what stands on the switch of a bracket of AI levels.
+pub(crate) fn bracket_label(at: usize) -> String {
+    let range = AiBrackets::range(at);
+    format!("{}\u{2013}{}", range.start(), range.end())
+}
+
 fn spawn_search(rail: &mut ChildSpawnerCommands<'_>) {
     rail.spawn(row(4.0)).with_children(|r| {
         for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
@@ -324,14 +338,12 @@ fn spawn_search(rail: &mut ChildSpawnerCommands<'_>) {
         });
     });
     // Its place is kept while no AI is asked for, so nothing under it moves.
-    let presets = [28.0, 38.0];
-    rail.spawn((Node { height: Val::Px(presets[0]), ..row(0.0) }, ByRoom::Height(presets))).with_children(|place| {
+    let brackets = [28.0, 38.0];
+    rail.spawn((Node { height: Val::Px(brackets[0]), ..row(0.0) }, ByRoom::Height(brackets))).with_children(|place| {
         place.spawn((AiLevelRow, Node { display: Display::None, ..row(2.0) })).with_children(|r| {
-            for (i, (label, _)) in AI_PRESETS.into_iter().enumerate() {
-                tab(r, M78Button::AmAiPreset(i as u8), label, None, presets, [15.0, 20.0]);
-            }
-            for (step, sign) in [(M78Button::AmAiLower, "-"), (M78Button::AmAiHigher, "+")] {
-                tab(r, step, sign, Some(presets), presets, [18.0, 24.0]);
+            for i in 0..AI_BRACKETS {
+                let kind = (M78Button::AmAiBracket(i as u8), Hint::line(RANKS_HINT));
+                tab(r, kind, &bracket_label(i), None, brackets, [17.0, 23.0]);
             }
         });
     });
@@ -371,9 +383,30 @@ fn spawn_army(strip: &mut ChildSpawnerCommands<'_>, i: u8, code: &str) {
     };
     let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
     let name = [15.0, 20.0];
-    strip.spawn((Button, M78Button::AmFaction(i), ThemedButton::Crest, ByRoom::Width(ARMY_W), node, flat)).with_children(|army| {
+    let card = (Button, M78Button::AmFaction(i), Hint::line(ARMIES_HINT), ThemedButton::Crest, ByRoom::Width(ARMY_W));
+    strip.spawn((card, node, flat)).with_children(|army| {
+        spawn_tick(army, i);
         spawn_crest(army, ArmyCrest::Card(i), CREST);
         text(army, faction_label(code), name[0], PAPER, None, (M78Text::AmFactionName(i), Face::Strong, ByRoom::Letters(name)));
+    });
+}
+
+/// A box to tick, empty or filled: several armies of a side may be.
+fn spawn_tick(card: &mut ChildSpawnerCommands<'_>, i: u8) {
+    let node = Node {
+        position_type: PositionType::Absolute,
+        top: Val::Px(5.0),
+        right: Val::Px(5.0),
+        width: Val::Px(14.0),
+        height: Val::Px(14.0),
+        padding: UiRect::all(Val::Px(2.0)),
+        border: UiRect::all(Val::Px(1.0)),
+        ..default()
+    };
+    let flat = (BackgroundColor(Color::BLACK.with_alpha(0.45)), BorderColor::all(MUTED));
+    card.spawn((node, flat, FocusPolicy::Pass, Pickable::IGNORE)).with_children(|tick| {
+        let fill = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+        tick.spawn((ArmyTick(i), fill, BackgroundColor(GO_EDGE), FocusPolicy::Pass, Pickable::IGNORE));
     });
 }
 
@@ -391,9 +424,7 @@ fn spawn_launch(rail: &mut ChildSpawnerCommands<'_>) {
         spawn_crest(r, ArmyCrest::Title, [30.0; 2]);
         text(r, "", 20.0, BRASS, None, M78Text::AmArmyTitle);
         grow(r);
-        for (side, label) in [(Side::Allies, "ALLIES"), (Side::Axis, "AXIS")] {
-            segment(r, M78Button::AmTab(side), label, Val::Px(66.0), 28.0, 16.0);
-        }
+        r.spawn(Node { width: Val::Auto, ..row(2.0) }).with_children(spawn_kits);
         link(r, M78Button::AmLoadout, "EDIT LOADOUT", 112.0, 28.0);
     });
     cards(rail, 0, |card, i| {
@@ -432,6 +463,31 @@ fn spawn_launch(rail: &mut ChildSpawnerCommands<'_>) {
             button(r, (M78Button::AmServer, ThemedButton::Link), "NEXT SERVER", (), Val::Px(84.0), 22.0, 14.0, ROW_BG, STEEL_EDGE);
         });
     });
+}
+
+/// Whose kit is shown: a crest for every army ticked, the Allies first.
+fn spawn_kits(kits: &mut ChildSpawnerCommands<'_>) {
+    for side in [Side::Allies, Side::Axis] {
+        for (i, code) in LADDER_FACTIONS.into_iter().enumerate().filter(|(_, code)| Side::of(code) == side) {
+            let i = i as u8;
+            let node = Node {
+                width: Val::Px(36.0),
+                height: Val::Px(30.0),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::bottom(Val::Px(3.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            };
+            let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
+            let hint = Hint::line(&format!("{KIT_HINT} {}.", faction_label(code)));
+            kits.spawn((Button, M78Button::AmKit(i), hint, ThemedButton::Segment, node, flat)).with_children(|kit| {
+                spawn_crest(kit, ArmyCrest::Kit(i), [24.0; 2]);
+                text(kit, "", 12.0, PAPER, None, (M78Text::AmKitName(i), Face::Strong));
+            });
+        }
+    }
 }
 
 /// The one thing to press.
@@ -608,6 +664,7 @@ pub(crate) fn dress_war_room(
     mut lines: Query<(&M78Text, &mut Node), (Without<LinkedBadge>, Without<LadderPeek>)>,
     mut badges: Query<&mut Node, (With<LinkedBadge>, Without<LadderPeek>)>,
     mut peeks: Query<&mut Node, With<LadderPeek>>,
+    mut ticks: Query<(&ArmyTick, &mut Visibility)>,
     mut rails: Query<
         &mut Node,
         (With<Rail>, Without<LadderPeek>, Without<LinkedBadge>, Without<M78Text>, Without<ArmyCrest>, Without<WarPicture>),
@@ -623,17 +680,27 @@ pub(crate) fn dress_war_room(
         // A commander has a card of their own (`commander_card`).
         hint.set_if_neq(bulletin(card.0).map_or_else(Hint::default, bulletin_hint));
     }
+    let several = online.ticked_armies().len() > 1;
+    let pictured = LADDER_FACTIONS
+        .map(|army| icons.as_deref().is_some_and(|icons| icons.get(faction_crest_symbol(army, false)).is_some()));
+    for (tick, mut fill) in &mut ticks {
+        let on = if chosen(&online, M78Button::AmFaction(tick.0)) { Visibility::Inherited } else { Visibility::Hidden };
+        fill.set_if_neq(on);
+    }
     for (crest, mut image, mut node) in &mut crests {
         let (army, picked) = match *crest {
             ArmyCrest::Card(i) => (LADDER_FACTIONS[usize::from(i)], chosen(&online, M78Button::AmFaction(i))),
+            ArmyCrest::Kit(i) => (LADDER_FACTIONS[usize::from(i)], chosen(&online, M78Button::AmKit(i))),
             ArmyCrest::Title => (online.faction(), true),
         };
         let symbol = faction_crest_symbol(army, false);
-        super::set_display(&mut node, icons.as_deref().is_some_and(|icons| icons.get(symbol).is_some()));
+        let needed = *crest != ArmyCrest::Title || !several;
+        super::set_display(&mut node, needed && icons.as_deref().is_some_and(|icons| icons.get(symbol).is_some()));
         if let Some(icons) = icons.as_deref() {
             apply_icon_symbol(&mut image, icons, Some(symbol));
         }
-        let tint = Color::WHITE.with_alpha(if picked { 1.0 } else { 0.38 });
+        let faint = if matches!(crest, ArmyCrest::Kit(_)) { 0.6 } else { 0.38 };
+        let tint = Color::WHITE.with_alpha(if picked { 1.0 } else { faint });
         if image.color != tint {
             image.color = tint;
         }
@@ -660,6 +727,7 @@ pub(crate) fn dress_war_room(
     }
     for (role, mut node) in &mut lines {
         match role {
+            M78Text::AmKitName(i) => super::set_display(&mut node, !pictured[usize::from(*i)]),
             M78Text::AmBulletinEffect(_) => super::set_display(&mut node, roomy),
             M78Text::AmLeader(i) => {
                 let there = *i == 0 || online.army_row(usize::from(*i)).is_some();

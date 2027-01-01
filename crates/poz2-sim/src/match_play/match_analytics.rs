@@ -73,6 +73,7 @@ impl SimWorld {
                 !matches!(
                     c,
                     SimCommand::TacticalPing { .. }
+                        | SimCommand::SetAiStance { .. }
                         | SimCommand::VoteSurrender { .. }
                         | SimCommand::SetAiTakeover { .. }
                         | SimCommand::SetAutoVault { .. }

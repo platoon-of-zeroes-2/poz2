@@ -34,7 +34,7 @@ pub(crate) fn stage_friends(online: &mut OnlineState, n: usize) {
 
 /// A party of `n` with this player at its head.
 pub(crate) fn stage_party(online: &mut OnlineState, n: usize) {
-    let member = |i: usize| PartyMember { name: format!("{i} {}", &LONG[..28]), faction: "german".into(), alt_faction: None, ready: i > 0 };
+    let member = |i: usize| PartyMember { name: format!("{i} {}", &LONG[..28]), faction: "german".into(), alt_faction: None, pool: Vec::new(), alt_pool: Vec::new(), ready: i > 0 };
     let party = PartyView {
         code: "WMQ8KW".into(),
         mode: TeamSize::FourVFour,

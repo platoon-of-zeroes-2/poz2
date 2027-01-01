@@ -50,6 +50,7 @@ mod updater;
 // Lobby, network play and replays
 mod lobby;
 mod main_menu;
+mod automatch_prefs;
 mod map_vetoes;
 mod menu_themes;
 mod ui_button;
@@ -65,6 +66,7 @@ mod tick_playout;
 // HUD and menus
 mod accessibility;
 mod ai_coach;
+mod ai_teammates;
 mod attack_stance;
 mod battle_ticker;
 mod callout_log;
@@ -3798,6 +3800,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // Automatch vetoes that last, community maps in the lobby, and the asset packer's window.
     app.add_plugins((
         map_vetoes::MapVetoesPlugin { live: !capture_mode && args.fps_bench.is_none() },
+        automatch_prefs::AutomatchPrefsPlugin { live: !capture_mode && args.fps_bench.is_none() },
         asset_packer_ui::AssetPackerPlugin { remember: !capture_mode },
     ));
     // Milestone 65: the lobby's version-mismatch banner and its Report Bug button.
@@ -3956,6 +3959,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 .after(gui::handle_command_gui_clicks)
                 .before(handle_player_rts_input),
             attack_stance::sync_attack_stance_option.after(sync_auto_vault_option),
+            ai_teammates::send_picked_stances.after(sync_auto_vault_option),
             attack_stance::show_stance_tooltip.after(attack_stance::handle_attack_stance_chip),
             hud_layout::hold_console_clicks
                 .after(gui::handle_command_gui_clicks)
@@ -7392,6 +7396,16 @@ fn sync_lobby_launch_and_chat(
     ctrl.selected.clear();
     ctrl.selected_building = None;
     ctrl.selected_defense = None;
+    // #151: how the lobby wants the AI teammates to play. That is up to whoever set the match up, and
+    // one joined late has its stances.
+    let hosts_room = || {
+        let peer = m41.peer.as_deref().and_then(|bridge| bridge.peer.as_ref()?.lock().ok());
+        peer.is_some_and(|p| p.lobby().is_some_and(|room| lobby::session_view::picks_stances(room, p.player_id())))
+    };
+    let set_up_here = if session_launch { hosts_room() } else { !matches!(sim.active_net, NetMode::Client { .. }) };
+    let own_setup = watching.is_none() && !req.rejoined && set_up_here;
+    let picked = if own_setup { lobby.ai_stances_for(&req.lobby, req.local_player_id) } else { Default::default() };
+    lobby.picked_stances = ai_teammates::PickedStances::new(picked);
     // Milestone 41: a session's world is now built; a replay keeps what Resume Live needs.
     if session_launch && let Some(bridge) = m41.peer.as_deref_mut() {
         bridge.world_launched(&sim.world);
@@ -32027,7 +32041,7 @@ pub(crate) fn draw_ping_mark(
 
 /// Ground-plane line segments of a ping's glyph around `center`, `r` metres across:
 /// a small circle (default), crosshair (attack), shield (defend), double ring (need help,
-/// drawn as two circles) or a warning triangle with its "!" (danger).
+/// drawn as two circles), a warning triangle with its "!" (danger) or a flag (capture).
 pub(crate) fn typed_ping_glyph_segments(
     kind: poz2_sim::TacticalPingKind,
     center: Vec3,
@@ -32077,6 +32091,10 @@ pub(crate) fn typed_ping_glyph_segments(
             segs.push((at(-r * 0.06, r * 0.28), at(r * 0.06, r * 0.28)));
             segs.push((at(0.0, r * 0.22), at(0.0, r * 0.34)));
             segs
+        }
+        minimap::TypedPingGlyph::Flag => {
+            let (top, tip, fly) = (at(-r * 0.3, -r * 0.8), at(r * 0.6, -r * 0.4), at(-r * 0.3, 0.0));
+            vec![(top, at(-r * 0.3, r * 0.8)), (top, tip), (tip, fly)]
         }
     }
 }
@@ -41914,6 +41932,7 @@ mod m41_lane_b_tests {
             TacticalPingKind::Defend,
             TacticalPingKind::NeedHelp,
             TacticalPingKind::Danger,
+            TacticalPingKind::Capture,
         ] {
             let segs = typed_ping_glyph_segments(kind, center, 3.0);
             assert!(!segs.is_empty(), "{kind:?}");

@@ -220,6 +220,7 @@ pub use match_play::surrender_vote::{
     surrender_votes_needed, SURRENDER_COOLDOWN_TICKS, SURRENDER_VOTE_TICKS, SurrenderVoteState,
 };
 pub use match_play::tactical_pings::{TacticalPingEvent, TacticalPingKind};
+pub use match_play::team_calls::{AiStance, CallAnswer, TeamCall};
 pub use commanders::anti_aircraft::PlaneCrashSite;
 pub use construction::construction_rates::{
     retail_construct_rate, RETAIL_CONSTRUCT_RATES, RetailConstructRate,
@@ -6338,6 +6339,7 @@ impl SimWorld {
             m71: self.m71_observation(player_id),
             m80: self.m80_observation(player_id),
             m85: self.m85_observation(player_id),
+            team_orders: self.team_orders(player_id),
         }
     }
 
@@ -7518,6 +7520,7 @@ impl SimWorld {
                 | SimCommand::OfferUnitTransfer { .. }
                 | SimCommand::RespondUnitTransfer { .. }
                 | SimCommand::TacticalPing { .. }
+                | SimCommand::SetAiStance { .. }
                 | SimCommand::VoteSurrender { .. } => {
                     self.m40_apply_command(player_id, cmd);
                 }
@@ -24853,6 +24856,7 @@ mod gameplay_tests {
             m71: Default::default(),
             m80: Default::default(),
             m85: Default::default(),
+            team_orders: Default::default(),
         };
         let early = ai.decide(&obs);
         assert!(!early.iter().any(|c| matches!(

@@ -1156,6 +1156,48 @@ pub(crate) mod tests {
         assert_eq!(local_faction(&state), Faction::Soviet);
     }
 
+    /// Issue #113: an automatch draws one of the armies ticked. Whichever it is, the seat gets the
+    /// commanders and bulletins saved for that army, not those of the one looked at before.
+    #[test]
+    fn the_army_the_match_drew_brings_its_own_saved_loadout() {
+        let server = automatch(TeamSize::OneVOne, &["Ann", "Bob"]);
+        let peer = join(&server, "Ann");
+        let me = peer.player_id();
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        let armies = [Faction::Soviet, Faction::UsForces, Faction::British, Faction::Wehrmacht, Faction::Okw];
+        // The other way round than an army has them by itself.
+        let saved = armies.map(|army| {
+            let (mut commanders, mut bulletins) = (army.default_retail_commanders(), default_retail_bulletins(army));
+            commanders.reverse();
+            bulletins.reverse();
+            let picks = FactionLoadout { commanders, bulletins };
+            state.profiles.set_loadout(army, picks);
+            picks
+        });
+        // The lobby opens on the Soviets with their own picks, so they come second.
+        for looked_at in ["german", "soviet"] {
+            for (army, picks) in armies.into_iter().zip(&saved) {
+                field_army(&mut state, looked_at);
+                let mut session = peer.lobby().unwrap().clone();
+                session.is_automatch = true;
+                let seat = session.seats.iter_mut().find(|seat| Some(seat.player_id) == me).unwrap();
+                seat.faction_code = army.code().into();
+                project(&mut state, &session, me);
+                assert_eq!(local_faction(&state), army, "looked at {looked_at}");
+                let Some(NetMsg::SetLoadout { faction_code, commanders, bulletins }) =
+                    loadout_to_publish(&mut state, &mut SessionRoom::default())
+                else {
+                    panic!("{army:?}: nothing is sent")
+                };
+                assert_eq!(faction_code.as_deref(), Some(army.code()));
+                let ids = |ids: &[u32]| ids.iter().map(u32::to_string).collect::<Vec<_>>();
+                assert_eq!(commanders, Some(ids(&picks.commanders)), "{army:?}");
+                assert_eq!(bulletins, Some(ids(&picks.bulletins.map(Option::unwrap))), "{army:?}");
+                leave(&mut state);
+            }
+        }
+    }
+
     #[test]
     fn the_room_fits_every_window() {
         let names = ["Ann", "Bob", "Cat", "Dan", "Eve", "Fay", "Gus", "Hal"];

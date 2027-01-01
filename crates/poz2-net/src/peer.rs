@@ -338,6 +338,17 @@ pub struct GamePeer {
     returns: u32,
 }
 
+/// `msg` without the orders a session server of another build hangs up on
+/// ([`SimCommand::for_older_server`]).
+fn orders_for_older_server(msg: NetMsg) -> NetMsg {
+    let known = |orders: Vec<SimCommand>| orders.into_iter().filter_map(SimCommand::for_older_server).collect();
+    match msg {
+        NetMsg::Commands { commands } => NetMsg::Commands { commands: known(commands) },
+        NetMsg::AiCommands { player_id, commands } => NetMsg::AiCommands { player_id, commands: known(commands) },
+        other => other,
+    }
+}
+
 impl GamePeer {
     /// Dial `addr` and send [`NetMsg::Hello`].
     pub fn connect(addr: &str, cfg: PeerConfig) -> anyhow::Result<Self> {
@@ -475,10 +486,16 @@ impl GamePeer {
     }
 
     pub fn send(&mut self, msg: NetMsg) -> anyhow::Result<()> {
+        let msg = if self.server_reads_every_order() { msg } else { orders_for_older_server(msg) };
         match self.link.as_mut() {
             Some(link) => link.send(msg),
             None => anyhow::bail!("not connected to a host"),
         }
+    }
+
+    /// Whether the server is of this build, or has not said yet of which it is.
+    fn server_reads_every_order(&self) -> bool {
+        self.lobby().is_none_or(|lobby| lobby.same_build(&poz2_version::wire_version()))
     }
 
     pub fn send_commands(&mut self, commands: Vec<SimCommand>) -> anyhow::Result<()> {
@@ -1101,6 +1118,35 @@ mod tests {
             bad[at] ^= 0x5A;
             let _ = GamePeer::unpack_snapshot(&bad); // whatever it says, it returns
         }
+    }
+
+    /// A server of before v0.99.2 hangs up on an order it cannot read: what is new since stays home
+    /// or goes as what it knew, and everything else goes as it is.
+    #[test]
+    fn a_server_of_another_build_is_sent_no_order_it_cannot_read() {
+        use poz2_sim::{AiStance, AttackStance, StanceUnitClass, TacticalPingKind};
+        let stance = |class| SimCommand::SetClassAttackStance { class, stance: Some(AttackStance::StandGround) };
+        let ping = |kind| SimCommand::TacticalPing { kind, x: 3.0, z: 4.0 };
+        let given = vec![
+            stance(StanceUnitClass::CloseInfantry),
+            stance(StanceUnitClass::Infantry),
+            SimCommand::SetAiStance { player: 1, stance: AiStance::Defensive },
+            ping(TacticalPingKind::Capture),
+            ping(TacticalPingKind::Attack),
+            SimCommand::Retreat { squad_id: 7 },
+        ];
+        let known = vec![
+            stance(StanceUnitClass::Infantry),
+            ping(TacticalPingKind::Default),
+            ping(TacticalPingKind::Attack),
+            SimCommand::Retreat { squad_id: 7 },
+        ];
+        let sent = orders_for_older_server(NetMsg::Commands { commands: given.clone() });
+        assert_eq!(sent, NetMsg::Commands { commands: known.clone() });
+        let sent = orders_for_older_server(NetMsg::AiCommands { player_id: 2, commands: given });
+        assert_eq!(sent, NetMsg::AiCommands { player_id: 2, commands: known });
+        let chat = NetMsg::Chat { text: "gl".into(), team_only: false };
+        assert_eq!(orders_for_older_server(chat.clone()), chat);
     }
 
     /// BUG-016: `GamePeer::host` with a data directory rates from its `elo.json`.

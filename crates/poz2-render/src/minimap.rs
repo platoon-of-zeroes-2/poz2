@@ -3892,6 +3892,7 @@ pub enum TypedPingGlyph {
     Shield,
     DoubleRing,
     Triangle,
+    Flag,
 }
 
 /// Colours and shape of one ping kind, shared by the maps and the 3D beacons.
@@ -3906,7 +3907,7 @@ pub struct TypedPingStyle {
 }
 
 /// Retail-style look per kind: cyan/gold default pulse, red attack crosshair, blue
-/// defend shield, amber need-help double ring, crimson danger triangle.
+/// defend shield, amber need-help double ring, crimson danger triangle, violet capture flag.
 pub fn typed_ping_style(kind: poz2_sim::TacticalPingKind) -> TypedPingStyle {
     use poz2_sim::TacticalPingKind as K;
     match kind {
@@ -3939,6 +3940,12 @@ pub fn typed_ping_style(kind: poz2_sim::TacticalPingKind) -> TypedPingStyle {
             accent: [255, 220, 90],
             glyph: TypedPingGlyph::Triangle,
             pulse_hz: 3.4,
+        },
+        K::Capture => TypedPingStyle {
+            rgb: [190, 120, 255],
+            accent: [236, 214, 255],
+            glyph: TypedPingGlyph::Flag,
+            pulse_hz: 2.0,
         },
     }
 }
@@ -4050,6 +4057,28 @@ fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32
                         c.blend(x, y, style.accent, alpha * rim);
                     } else if edge <= 1.2 * k {
                         c.blend(x, y, [10, 12, 16], alpha * 0.8);
+                    }
+                }
+            }
+        }
+        TypedPingGlyph::Flag => {
+            let (top, foot, tip) = (on(-3.0 * k, -7.0 * k), on(-3.0 * k, 6.5 * k), on(5.5 * k, -3.8 * k));
+            let fly = on(-3.0 * k, -0.6 * k);
+            let reach = 9.0 * k;
+            let corners = [(cx - reach, cy - reach), (cx + reach, cy + reach)];
+            for (width, rgb) in [(1.9 * k, [10, 12, 16]), (0.9 * k, style.accent)] {
+                let Some(mut mask) = CoverageMask::around(&corners, 2.0 * k, c.size) else { return };
+                for (a, b) in [(top, foot), (top, tip), (tip, fly)] {
+                    mask.add_segment(a, b, width);
+                }
+                mask.blend_into(c, rgb, alpha);
+            }
+            let cloth = [top, tip, fly];
+            let (lx, hx) = (cx - reach, cx + reach);
+            for y in (cy - reach) as i32..=(cy + reach) as i32 {
+                for x in lx as i32..=hx as i32 {
+                    if point_in_poly(x as f32, y as f32, &cloth) {
+                        c.blend(x, y, style.rgb, alpha);
                     }
                 }
             }
@@ -5962,6 +5991,7 @@ mod tests {
             TacticalPingKind::Defend,
             TacticalPingKind::NeedHelp,
             TacticalPingKind::Danger,
+            TacticalPingKind::Capture,
         ];
         let styles: Vec<TypedPingStyle> = kinds.iter().map(|&k| typed_ping_style(k)).collect();
         for i in 0..styles.len() {

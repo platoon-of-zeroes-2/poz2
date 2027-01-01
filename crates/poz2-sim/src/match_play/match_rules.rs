@@ -239,6 +239,9 @@ pub struct M40State {
     /// rejoins carry them; left out of [`SimWorld::m40_hash_words`], as nothing reads them back.
     #[serde(default)]
     pub(crate) coach: crate::match_play::match_analytics::CoachLog,
+    /// What the players ask of their AI teammates.
+    #[serde(default)]
+    pub(crate) team_calls: crate::match_play::team_calls::TeamCallState,
 }
 
 impl SimWorld {
@@ -311,6 +314,7 @@ impl SimWorld {
             ticks.retain(|&t| t + PING_WINDOW_TICKS > tick);
             !ticks.is_empty()
         });
+        self.begin_team_calls_tick();
         self.begin_sandbox_tick();
     }
 
@@ -392,6 +396,9 @@ impl SimWorld {
             SimCommand::TacticalPing { kind, x, z } => {
                 self.place_tactical_ping(player_id, kind, x, z);
             }
+            SimCommand::SetAiStance { player, stance } => {
+                self.set_ai_stance(player_id, player, stance);
+            }
             SimCommand::VoteSurrender { agree } => {
                 self.vote_surrender(player_id, agree);
             }
@@ -437,6 +444,7 @@ impl SimWorld {
         // Both are empty in every other match, whose hashes are unchanged.
         out.extend(self.sandbox_hash_words());
         out.extend(self.coop_hash_words());
+        out.extend(self.team_call_hash_words());
         out
     }
 }

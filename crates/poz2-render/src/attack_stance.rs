@@ -26,6 +26,10 @@ pub const STANCE_GUIDE: [(AttackStance, &str); 4] = [
     (AttackStance::StandGround, "Never moves for attack orders: fires only when already in range."),
 ];
 
+/// Who the "SMG / CQC Infantry" preset is for ([`poz2_sim::StanceUnitClass::CloseInfantry`]).
+pub(crate) const CLOSE_INFANTRY_GUIDE: (&str, &str) =
+    ("SMG / CQC", "Squads whose weapons hit hardest up close, upgrades included.");
+
 /// The guide, a line for each stance.
 pub(crate) fn spawn_stance_guide(p: &mut ChildSpawnerCommands<'_>) {
     for (stance, what) in STANCE_GUIDE {
@@ -173,11 +177,10 @@ pub(crate) fn sync_attack_stance_option(
         *last_sent = Some((want, sim.world.tick));
         sim.issue_local_commands(&[cmd]);
     }
-    let none = BTreeMap::new();
-    let want = options.as_deref().map_or(&none, |o| &o.class_attack_stances);
-    let cmds = class_stance_sync_commands(&sim.world, pid, want, &last_classes);
+    let want = options.as_deref().map_or_else(BTreeMap::new, crate::lobby::GameOptions::stance_defaults);
+    let cmds = class_stance_sync_commands(&sim.world, pid, &want, &last_classes);
     if !cmds.is_empty() {
-        *last_classes = Some((want.clone(), sim.world.tick));
+        *last_classes = Some((want, sim.world.tick));
         sim.issue_local_commands(&cmds);
     }
 }
@@ -485,7 +488,8 @@ pub(crate) mod tests {
         assert!(sent(&app).is_empty());
         app.world_mut().resource_mut::<crate::lobby::LobbyState>().open = false;
         app.update();
-        assert_eq!(sent(&app), options.class_attack_stances);
+        assert_eq!(sent(&app), options.stance_defaults());
+        assert_eq!(sent(&app).get(&StanceUnitClass::CloseInfantry), Some(&AttackStance::SmartCloseIn));
     }
 
     /// BUG-414: the default stance is sent once when Options and the sim differ.

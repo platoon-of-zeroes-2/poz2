@@ -22286,10 +22286,10 @@ pub const OPTIONS_SLATE: Color = Color::srgba(0.055, 0.066, 0.078, 0.985);
 pub const OPTIONS_WINDOW_W_PX: f32 = 1000.0;
 const OPTIONS_COLUMN_GAP_PX: f32 = 36.0;
 /// Height (px) of an Options row and the space under it.
-const OPTIONS_ROW_PX: (f32, f32) = (28.0, 4.0);
+const OPTIONS_ROW_PX: (f32, f32) = (26.0, 3.6);
 /// Rows in a column of the longest tab. Every tab is this high, so the window stays put when
 /// the player changes tabs; it fits the smallest window at the largest UI Scale.
-const OPTIONS_COLUMN_ROWS: usize = 13;
+const OPTIONS_COLUMN_ROWS: usize = 14;
 const OPTIONS_PAGE_H_PX: f32 =
     OPTIONS_COLUMN_ROWS as f32 * (OPTIONS_ROW_PX.0 + OPTIONS_ROW_PX.1) - OPTIONS_ROW_PX.1;
 const OPTIONS_TAB_H_PX: f32 = 42.0;
@@ -22371,7 +22371,7 @@ fn options_columns(tab: OptionsTab) -> Vec<Vec<OptionsLine>> {
                 vec![Heading("CAMERA")],
                 rows(&[CameraFacing, ExtendedCameraZoom, MouseScrollSpeed, KeyScrollSpeed]),
                 vec![Heading("IN A MATCH")],
-                rows(&[AutoVault, AutoReinforce, AutoRepair, SmartReverse, DistinctTacticalPings, AfkAiTakeover, OfflineTacticalPause]),
+                rows(&[AutoVault, AutoReinforce, AutoRepair, SmartReverse, DistinctTacticalPings, AiPingAnswers, AfkAiTakeover, OfflineTacticalPause]),
             ]
             .concat(),
             [
@@ -22602,11 +22602,12 @@ fn spawn_options_line(column: &mut ChildSpawnerCommands, options: &crate::lobby:
         OptionsLine::StanceGuide => {
             let node = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() };
             column.spawn(node).with_children(|guide| {
-                for (stance, what) in crate::attack_stance::STANCE_GUIDE {
+                let stances = crate::attack_stance::STANCE_GUIDE.map(|(stance, what)| (stance.label(), what));
+                for (name, what) in stances.into_iter().chain([crate::attack_stance::CLOSE_INFANTRY_GUIDE]) {
                     let font = TextFont { font_size: FontSize::Px(12.0), ..default() };
                     guide.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|line| {
-                        let name = Node { width: Val::Px(92.0), flex_shrink: 0.0, ..default() };
-                        line.spawn((Text::new(stance.label()), font.clone(), TextColor(PAPER), Face::Strong, name));
+                        let node = Node { width: Val::Px(92.0), flex_shrink: 0.0, ..default() };
+                        line.spawn((Text::new(name), font.clone(), TextColor(PAPER), Face::Strong, node));
                         let words = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() };
                         line.spawn((Text::new(what), font, TextColor(MUTED), words));
                     });
@@ -34838,7 +34839,6 @@ pub fn handle_minimap_action_buttons(
     mouse: Res<ButtonInput<MouseButton>>,
     pings: Option<ResMut<crate::chat_ping::TacticalPingState>>,
     chat: Option<ResMut<crate::chat_ping::ChatState>>,
-    options: Option<Res<crate::lobby::GameOptions>>,
     mut players_tab: Option<ResMut<LoadoutsTab>>,
 ) {
     let mut hovered = None;
@@ -34881,13 +34881,8 @@ pub fn handle_minimap_action_buttons(
     let Some(hit) = crate::input::aim_ground(&sim.world, &ctrl) else {
         return;
     };
-    // Milestone 41: the classic ping unless Distinct Tactical Pings is on, and always
-    // sent to the sim so teammates see it.
-    let kind = if options.as_deref().is_some_and(|o| o.distinct_tactical_pings) {
-        poz2_sim::TacticalPingKind::Attack
-    } else {
-        poz2_sim::TacticalPingKind::Default
-    };
+    // Sent to the sim, so that teammates see it and the AIs among them act on it (#151).
+    let kind = poz2_sim::TacticalPingKind::Attack;
     if let Some(mut pings) = pings {
         pings.push_kind(kind, hit.x, hit.z, ATTACK_PING_SECS);
     }
@@ -38863,6 +38858,8 @@ pub struct TeamStatusRow {
     pub pop_used: u32,
     pub pop_max: u32,
     pub is_local: bool,
+    /// How the AI carries this army itself, while it plays it.
+    pub ai_stance: Option<poz2_sim::AiStance>,
 }
 
 /// The local player's team, the local player first, then teammates by id.
@@ -38889,6 +38886,7 @@ pub fn team_status_rows(
             pop_used: p.popcap_used,
             pop_max: p.popcap_max,
             is_local: p.id == local_pid,
+            ai_stance: world.is_ai_played(p.id).then(|| world.ai_stance(p.id)),
         })
         .collect();
     rows.sort_by_key(|r| (!r.is_local, r.player_id));
@@ -39079,6 +39077,8 @@ pub enum M41HudText {
     RowArmy(u8),
     /// What row `n` has, one figure to a text, each in a place of its own.
     RowFigure(u8, TeamFigure),
+    /// How the AI that plays row `n` carries itself, on the button that changes it.
+    RowStance(u8),
     /// Hover tooltip of the send buttons.
     Tooltip,
     OfferText(u8),
@@ -39126,6 +39126,8 @@ pub enum M41HudButton {
     Send { row: u8, res: TransferResource },
     /// Offer the selected squads to the teammate on row `row`.
     OfferUnits(u8),
+    /// The next stance for the AI that plays row `row` (#151).
+    Stance(u8),
     /// Accept or decline offer toast `slot`.
     Respond { slot: u8, accept: bool },
     /// Post-game 1-click rematch, optionally with sides swapped.
@@ -39141,6 +39143,11 @@ pub struct OfferToast(pub u8);
 pub struct RematchPanel;
 
 fn m41_button(parent: &mut ChildSpawnerCommands, button: M41HudButton, label: &str, width: f32) {
+    m41_labelled_button(parent, button, label, width, ());
+}
+
+/// [`m41_button`] whose words `role` keeps up to date.
+fn m41_labelled_button(parent: &mut ChildSpawnerCommands, button: M41HudButton, label: &str, width: f32, role: impl Bundle) {
     parent
         .spawn((
             Button,
@@ -39164,6 +39171,7 @@ fn m41_button(parent: &mut ChildSpawnerCommands, button: M41HudButton, label: &s
             TextColor(PAPER),
             TextLayout::justify(Justify::Center),
             Pickable::IGNORE,
+            role,
         ));
 }
 
@@ -39258,6 +39266,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
                                     }
                                     m41_button(b, M41HudButton::OfferUnits(row), "Offer to Ally", 86.0);
                                 });
+                                m41_labelled_button(r, M41HudButton::Stance(row), "", 168.0, M41HudText::RowStance(row));
                             });
                             team_status::spawn_ability_strip(r, row, TEAM_STRIP_CLEAR);
                         });
@@ -39415,6 +39424,11 @@ pub fn m41_button_commands(
             .filter(|r| !r.is_local)
             .map(|r| offer_unit_commands(world, local, selected, r.player_id))
             .unwrap_or_default(),
+        M41HudButton::Stance(row) => view
+            .rows
+            .get(usize::from(row))
+            .and_then(|r| Some(vec![SimCommand::SetAiStance { player: r.player_id, stance: r.ai_stance?.next() }]))
+            .unwrap_or_default(),
         M41HudButton::Respond { slot, accept } => view
             .offers
             .get(usize::from(slot))
@@ -39434,6 +39448,7 @@ fn m41_button_shown(button: M41HudButton, view: &M41HudView) -> bool {
         M41HudButton::OfferUnits(row) => {
             view.unit_transfers && view.rows.get(usize::from(row)).is_some_and(|r| !r.is_local)
         }
+        M41HudButton::Stance(row) => view.rows.get(usize::from(row)).is_some_and(|r| r.ai_stance.is_some()),
         M41HudButton::Respond { slot, .. } => view.offers.len() > usize::from(slot),
         M41HudButton::Rematch { .. } => view.rematch,
     }
@@ -39470,6 +39485,10 @@ fn m41_hud_text(role: M41HudText, view: &M41HudView, tooltip: &str) -> String {
             })
             .unwrap_or_default(),
         M41HudText::RowFigure(i, what) => view.rows.get(usize::from(i)).map(|r| what.text(r)).unwrap_or_default(),
+        M41HudText::RowStance(i) => {
+            let stance = view.rows.get(usize::from(i)).and_then(|r| r.ai_stance);
+            stance.map(crate::ai_teammates::stance_label).unwrap_or_default()
+        }
         M41HudText::Tooltip => tooltip.to_string(),
         M41HudText::OfferText(i) => view.offers.get(usize::from(i)).map(UnitOfferCard::text).unwrap_or_default(),
         M41HudText::RematchTitle => "Play again?".to_string(),
@@ -39534,6 +39553,11 @@ pub fn sync_m41_hud(
             }
             _ => {
                 let cmds = m41_button_commands(button, &sim.world, local, &view, &ctrl.selected);
+                if let (M41HudButton::Stance(row), Some(lobby)) = (button, lobby.as_deref_mut())
+                    && let Some(row) = view.rows.get(usize::from(row))
+                {
+                    lobby.picked_stances.forget(row.player_id);
+                }
                 sim.issue_player_commands(&cmds);
             }
         }
@@ -39571,6 +39595,11 @@ pub fn sync_m41_hud(
             }
             if let M41HudButton::OfferUnits(_) = button {
                 tooltip = format!("Offer {} selected squad(s) to this ally.", ctrl.selected.len());
+            }
+            if let M41HudButton::Stance(row) = button
+                && let Some(stance) = view.rows.get(usize::from(*row)).and_then(|r| r.ai_stance)
+            {
+                tooltip = crate::ai_teammates::stance_hint(stance).to_string();
             }
         }
         let usable = match *button {
@@ -43403,6 +43432,27 @@ pub(crate) mod m41_gui_tests {
         let view = m41_hud_view(&off, 0, true, false, None, names);
         assert!(!m41_button_shown(send, &view));
         assert!(m41_button_commands(send, &off, 0, &view, &HashSet::new()).is_empty());
+    }
+
+    /// #151: the AI that plays a teammate's army has its stance on a button, a person has none.
+    #[test]
+    fn a_press_on_an_ai_teammates_stance_asks_for_the_next_one() {
+        use poz2_sim::AiStance;
+        let mut w = two_v_two(&MatchRules::default());
+        let stance = M41HudButton::Stance(1);
+        let view = |w: &poz2_sim::SimWorld| m41_hud_view(w, 0, true, false, None, names);
+        assert!(!m41_button_shown(stance, &view(&w)), "a person plays there");
+        w.set_computer_players([1, 2, 3]);
+        assert!(m41_button_shown(stance, &view(&w)) && !m41_button_shown(M41HudButton::Stance(0), &view(&w)));
+        for want in [AiStance::Aggressive, AiStance::Defensive, AiStance::SupportPlayer, AiStance::Balanced] {
+            let cmds = m41_button_commands(stance, &w, 0, &view(&w), &HashSet::new());
+            assert_eq!(cmds, [SimCommand::SetAiStance { player: 1, stance: want }]);
+            w.apply_commands(0, &cmds);
+            assert_eq!(m41_hud_text(M41HudText::RowStance(1), &view(&w), ""), format!("Stance: {}", want.label()));
+        }
+        // The player's own army has one too while the Copilot plays it.
+        w.apply_commands(0, &[SimCommand::SetAiTakeover { enabled: true }]);
+        assert!(m41_button_shown(M41HudButton::Stance(0), &view(&w)));
     }
 
     #[test]

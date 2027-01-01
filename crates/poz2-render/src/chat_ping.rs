@@ -428,6 +428,8 @@ pub struct TacticalPingState {
     pub typed: Vec<TypedPingMark>,
     /// Newest sim tick whose teammate pings were shown.
     pub last_sim_ping_tick: Option<u64>,
+    /// The tick of the last answer of an AI teammate the chat has shown.
+    pub last_answer_tick: Option<u64>,
 }
 
 /// The kind of one typed ping in [`TacticalPingState::pings`].
@@ -479,7 +481,7 @@ impl TacticalPingState {
 }
 
 /// Beacon color of a ping kind: classic gold, Attack red, Defend blue, Need Help green,
-/// Danger orange.
+/// Danger orange, Capture violet.
 pub fn ping_kind_color(kind: TacticalPingKind) -> Color {
     match kind {
         TacticalPingKind::Default => PING_GOLD,
@@ -487,6 +489,7 @@ pub fn ping_kind_color(kind: TacticalPingKind) -> Color {
         TacticalPingKind::Defend => Color::srgb(0.36, 0.62, 1.0),
         TacticalPingKind::NeedHelp => Color::srgb(0.42, 0.95, 0.46),
         TacticalPingKind::Danger => Color::srgb(1.0, 0.58, 0.12),
+        TacticalPingKind::Capture => Color::srgb(0.80, 0.58, 1.0),
     }
 }
 
@@ -498,6 +501,7 @@ pub fn ping_kind_icon(kind: TacticalPingKind) -> &'static str {
         TacticalPingKind::Defend => "[#]",
         TacticalPingKind::NeedHelp => "(+)",
         TacticalPingKind::Danger => "/!\\",
+        TacticalPingKind::Capture => "|>",
     }
 }
 
@@ -794,6 +798,9 @@ pub fn handle_chat_and_pings(
         let names = |pid: poz2_sim::PlayerId| ping_ctx.names.of(sim, pid).text();
         if ingest_sim_pings(&mut chat, &mut pings, &sim.world, sim.local_player_id, names) > 0 {
             sfx.write(GameSfx::MapPing);
+        }
+        if ping_ctx.options.as_deref().is_none_or(|o| o.ai_ping_answers) {
+            crate::ai_teammates::show_call_answers(&mut chat, &mut pings.last_answer_tick, &sim.world, sim.local_player_id, names);
         }
     }
 
@@ -1246,6 +1253,7 @@ mod m41_chat_ping_tests {
             TacticalPingKind::Defend,
             TacticalPingKind::NeedHelp,
             TacticalPingKind::Danger,
+            TacticalPingKind::Capture,
         ];
         for (i, a) in kinds.iter().enumerate() {
             for b in &kinds[i + 1..] {

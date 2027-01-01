@@ -25,6 +25,9 @@ use crate::{
 /// Milestone 59: strategies and micro of ranks 16 to 20.
 #[path = "ai_elite.rs"]
 pub mod ai_elite;
+/// What the AI makes of its teammates' pings and of the stance they ask for (#151).
+#[path = "ai_team_calls.rs"]
+pub(crate) mod ai_team_calls;
 #[cfg(test)]
 #[path = "ai_elite_tests.rs"]
 mod ai_elite_tests;
@@ -127,6 +130,8 @@ pub struct TacticalAiController {
     pub m86: crate::ai_ladder::AiM86,
     /// The general this AI plays as. `None` is the Standard AI.
     persona: Option<&'static AiPersona>,
+    /// The teammate's call it is acting on (#151).
+    pub(crate) call: ai_team_calls::CallDuty,
 }
 
 /// The Milestone 45 name for the tactical AI: one controller, levels 1 to 20.
@@ -220,6 +225,7 @@ impl TacticalAiController {
             m85: crate::ai_objectives::AiM85::default(),
             m86: crate::ai_ladder::AiM86::default(),
             persona: None,
+            call: Default::default(),
         }
     }
 
@@ -662,6 +668,7 @@ impl PlayerController for TacticalAiController {
         self.m86.think_it_over(obs);
         self.m85.leans.clone_from(&self.m86.brain.advice.sectors);
         self.m85.posture = self.m86.brain.advice.posture;
+        self.take_stance(obs);
         self.m85.survey(obs);
         self.base_heal_watch.retain(|w| {
             obs.own_squads.iter().any(|s| {
@@ -809,6 +816,9 @@ impl PlayerController for TacticalAiController {
         if obs.can_call_emergency_engineers {
             cmds.push(SimCommand::CallInEmergencyEngineers);
         }
+
+        // 2c. #151: what a teammate called for, with the squads the rules above left free.
+        self.answer_team_call(obs, &mut cmds, &handled, &mut reserved);
 
         // 3-4. Opening script, or the standard ladder once that script is finished.
         // One structure or one unit per decision, same as the unscripted AI.
@@ -3059,7 +3069,8 @@ impl TacticalAiController {
                     .map_or(0.0, |c| 35.0 * c.severs as f32);
                 let score = value
                     - dist_sq(cx, cz, p.x, p.z).sqrt() * 0.35
-                    - self.lanes.penalty(p.id, true);
+                    - self.lanes.penalty(p.id, true)
+                    + ai_team_calls::push_bonus(obs, p);
                 (score, p)
             })
             .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.id.cmp(&a.1.id)))
@@ -3099,7 +3110,9 @@ impl TacticalAiController {
             .iter()
             .map(|s| role_power(s.role) * s.hp_ratio)
             .sum();
-        let caution = self.elite_push_caution() * self.persona.map_or(1.0, |p| p.push_caution());
+        let caution = self.elite_push_caution()
+            * self.persona.map_or(1.0, |p| p.push_caution())
+            * ai_team_calls::push_caution(obs.team_orders.stance);
         if power < defense * PUSH_ODDS * caution + 1.0 {
             return None;
         }

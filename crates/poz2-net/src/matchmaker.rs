@@ -64,7 +64,7 @@ use poz2_version::{same_name, split_tag, tag_among, tag_is_of, tell_apart};
 
 use crate::automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
-    PartyBook, PartyProfile, QueuedPlayer, SearchOptions, normalize_party_code, player_name,
+    PartyBook, PartyProfile, PoolArmy, QueuedPlayer, SearchOptions, normalize_party_code, player_name,
 };
 use crate::chat::{CHAT_TOO_FAST, ChatLimiter};
 use crate::crowd::{Allowance, Crowd, Place, Throttle, counted_address, hold_back};
@@ -597,8 +597,17 @@ impl State {
     fn rate(&self, conn: u64, mut req: AutomatchRequest) -> (AutomatchRequest, f64) {
         req.pubkey_hex = self.pubkey_of(conn);
         let who = Rated::new(&req.name, req.pubkey_hex.as_deref());
-        let elo = self.ladder.seeded_elo(&LadderKey::of(who, &req.faction, req.mode), self.imported_elo(who));
-        (req, elo)
+        let imported = self.imported_elo(who);
+        let elo_with = |army: &str| self.ladder.seeded_elo(&LadderKey::of(who, army, req.mode), imported);
+        if req.pool.is_empty() {
+            let elo = elo_with(&req.faction);
+            return (req, elo);
+        }
+        // Issue #113: any of these armies may be drawn, so they are matched by the mean.
+        let pool: Vec<PoolArmy> =
+            req.pool.iter().map(|army| PoolArmy { elo: Some(elo_with(&army.faction)), ..army.clone() }).collect();
+        let elo = pool.iter().filter_map(|army| army.elo).sum::<f64>() / pool.len() as f64;
+        (AutomatchRequest { pool, ..req }, elo)
     }
 
     /// Whoever was let down lately and could not be put back at once comes first now.
@@ -1349,9 +1358,11 @@ fn handle_party(
             state.send(gone, DirectoryMsg::PartyClosed { reason });
         }
         DirectoryMsg::PartyMode { mode } => state.parties.set_mode(conn, mode)?,
-        DirectoryMsg::PartyFaction { faction } => state.parties.set_faction(conn, &faction)?,
+        DirectoryMsg::PartyFaction { faction, pool } => state.parties.set_faction(conn, &faction, &pool)?,
         DirectoryMsg::PartyBothSides { both_sides } => state.parties.set_both_sides(conn, both_sides)?,
-        DirectoryMsg::PartyAltFaction { faction } => state.parties.set_alt_faction(conn, faction.as_deref())?,
+        DirectoryMsg::PartyAltFaction { faction, pool } => {
+            state.parties.set_alt_faction(conn, faction.as_deref(), &pool)?;
+        }
         DirectoryMsg::PartyReady { ready } => {
             if !ready && let Some(code) = state.parties.code_of(conn) {
                 state.stop_party_search(&code);
@@ -1678,6 +1689,8 @@ fn queue_party(
 ) -> Result<(), String> {
     state.check_matches(cfg, conn)?;
     let (code, tickets) = state.parties.tickets(conn, vetoes)?;
+    // The level of the AI is the same for everybody.
+    let for_all = SearchOptions { ai_brackets: extra.ai_brackets, ..Default::default() };
     let mut rated = Vec::new();
     let mut names = Vec::new();
     for (member, own) in tickets {
@@ -1685,9 +1698,14 @@ fn queue_party(
         // Somebody may have claimed the name since its bearer joined the party.
         state.check_name(member, &req.name)?;
         names.push((member, req.name.clone()));
+        let search = AutomatchSearch {
+            side_factions: own.side_factions,
+            allied_pool: own.allied_pool,
+            axis_pool: own.axis_pool,
+            ..wanted(req)
+        };
         // Like the other vetoes, those per queue count once, for the leader.
-        let search = AutomatchSearch { side_factions: own.side_factions, ..wanted(req) };
-        let options = if member == conn { search.options_with(extra)? } else { search.options()? };
+        let options = if member == conn { search.options_with(extra)? } else { search.options_with(&for_all)? };
         for option in options {
             let (req, elo) = state.rate(member, option);
             rated.push((member, req, elo));
@@ -2549,9 +2567,9 @@ mod tests {
             vetoes: Vec::new(),
             client_version: poz2_version::wire_version(),
             stats_hash: String::new(),
-            pubkey_hex: None,
             vs_ai,
             ai_difficulty: 1,
+            ..Default::default()
         })
     }
 
