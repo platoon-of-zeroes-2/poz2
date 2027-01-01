@@ -927,6 +927,7 @@ fn map_image(bytes: Vec<u8>, size: usize) -> Image {
         held += level * level * 4;
         levels += 1;
     }
+    image.texture_descriptor.label = Some("minimap");
     image.texture_descriptor.mip_level_count = levels;
     if levels > 1 {
         // Bevy writes a new picture into the texture it has for the old one when it may, and then

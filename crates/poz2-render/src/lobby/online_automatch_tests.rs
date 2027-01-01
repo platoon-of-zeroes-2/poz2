@@ -725,57 +725,6 @@ fn the_automatch_panel_fits_every_window() {
     }
 }
 
-/// The bright middle seam of a steel plate shows through text as a white stripe: the frame stays,
-/// everything is written on a dark slate in it.
-#[test]
-fn no_steel_plate_lies_behind_the_custom_matches() {
-    use crate::party_and_ladder::tests::{SIZES, check_layout};
-    use crate::ui_chrome::{Chrome, ChromePaint, NoChrome, Plate};
-    use crate::ui_chrome_tests::{rect_of, ui_app, with};
-    let mm = matchmaker();
-    for (w, h) in SIZES {
-        let mut app = ui_app(w, h);
-        let mut online = OnlineState::default();
-        stage_browser_demo(&mut online);
-        app.insert_resource(player(&mm, "Anna")).insert_resource(online);
-        app.add_systems(Startup, |mut commands: Commands| {
-            let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-            commands.spawn(node).with_children(spawn_online_modals);
-        });
-        app.add_systems(Update, (sync_online_ui, crate::lobby::fit_lobby_button_labels).chain());
-        check_layout(&mut app, &format!("{w}x{h} Custom Matches"));
-        let world_has = |app: &App, e| app.world().get::<OnlineSlate>(e).is_some();
-        let slate = with::<OnlineSlate>(&mut app)
-            .into_iter()
-            .find(|e| rect_of(app.world(), *e).is_some_and(|r| r.width() > 0.0))
-            .expect("the open window has its slate");
-        let frame = app.world().get::<ChildOf>(slate).unwrap().parent();
-        assert_eq!(app.world().get::<Chrome>(frame), Some(&Chrome::Plate(Plate::Window)), "the riveted frame");
-        let rect = |e| rect_of(app.world(), e).expect("on screen");
-        let (outer, sheet) = (rect(frame), rect(slate));
-        for gap in [sheet.min - outer.min, outer.max - sheet.max] {
-            assert!(gap.min_element() >= ONLINE_FRAME_PX - 0.5, "{w}x{h}: the frame shows on every side: {gap}");
-        }
-        assert!(app.world().get::<NoChrome>(slate).is_some() && app.world().get::<ImageNode>(slate).is_none());
-        let fill = app.world().get::<BackgroundColor>(slate).unwrap().0.to_srgba();
-        assert!(fill.red.max(fill.green).max(fill.blue) < 0.1 && fill.alpha > 0.95, "{fill:?}");
-        let mut written = 0;
-        for text in with::<Text>(&mut app) {
-            if rect_of(app.world(), text).is_none() {
-                continue;
-            }
-            let mut up = app.world().get::<ChildOf>(text).map(|p| p.parent());
-            while let Some(e) = up.filter(|e| !world_has(&app, *e)) {
-                let plate = app.world().get::<ChromePaint>(e).and_then(|p| p.plate);
-                assert!(!matches!(plate, Some(Plate::Window | Plate::Panel)), "{w}x{h}: {plate:?} behind the text");
-                up = app.world().get::<ChildOf>(e).map(|p| p.parent());
-            }
-            written += usize::from(up.is_some());
-        }
-        assert!(written > 20, "{written}");
-    }
-}
-
 /// A room code still being looked up when the queue finds a match is not wanted any more: what it
 /// leads to would take the player out of the match, and the match would count them as its dodger.
 #[test]

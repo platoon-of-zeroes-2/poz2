@@ -574,8 +574,10 @@ impl Plugin for RetailCursorPlugin {
     }
 }
 
+/// Off the card until the pointer looks like it ([`crate::on_first_use`]): the install has about
+/// a thousand frames, and a match shows a few of them.
 fn frame_image(frame: CursorFrame) -> Image {
-    Image::new(
+    let mut image = Image::new(
         Extent3d {
             width: frame.width,
             height: frame.height,
@@ -584,8 +586,10 @@ fn frame_image(frame: CursorFrame) -> Image {
         TextureDimension::D2,
         frame.rgba,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    )
+        RenderAssetUsages::MAIN_WORLD,
+    );
+    image.texture_descriptor.label = Some("pointers");
+    image
 }
 
 /// Side of the no-entry sign on the screen (px), and of its picture: twice that, so that it stays

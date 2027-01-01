@@ -5,7 +5,7 @@ use crate::ui_button::Button;
 use super::*;
 use super::card_cells::*;
 use super::retail_card_cells as table;
-use poz2_rgd::{RgdTable, RgdValue};
+use super::card_table::{CardTable, Row, builders};
 use std::collections::BTreeSet;
 
 /// The game's attribute files, when the game is installed.
@@ -20,73 +20,19 @@ impl Archive {
         Some(Self(poz2_vfs::Vfs::mount(&dir, "english").expect("mount CoH2")))
     }
 
-    /// The blueprint `stem` of `kind` (`ebps`, `sbps`, `upgrade`, `abilities`, `construction_menu`).
-    fn blueprint(&self, kind: &str, stem: &str) -> Option<RgdTable> {
-        let (dir, file) = (format!("/{kind}/"), format!("/{stem}.rgd"));
-        let found = self.0.find(&file).into_iter().map(|e| e.vfs_path.clone());
-        let path = found.filter(|p| p.contains(&dir) && p.ends_with(&file) && !p.contains("/pm/")).min()?;
-        Some(poz2_rgd::RgdFile::parse(&self.0.read(&path).expect(stem)).expect(stem).root)
-    }
-
-    /// `(ui_group, ui_position)` of an upgrade.
-    fn upgrade(&self, stem: &str) -> Option<(String, i32)> {
-        let root = self.blueprint("upgrade", stem)?;
-        let field = |name| root.get_path(&["upgrade_bag", name]);
-        Some((field("ui_group")?.as_str()?.to_string(), field("ui_position")?.as_i32()?))
-    }
-
     /// Every table of `retail_card_cells.rs`, from the files.
     fn tables(&self) -> Vec<Generated> {
-        let grid = |cell: i32| (1..=3).contains(&(cell / 10)) && (1..=4).contains(&(cell % 10));
-        let (mut production, mut researches) = (Vec::new(), Vec::new());
-        for building in card_buildings() {
-            let root = self.blueprint("ebps", building).expect(building);
-            for item in children(root.get_path(&["spawner_ext", "spawn_items"])) {
-                let (Some(squad), Some(cell)) = (text(item, "squad"), number(item, "ui_position")) else { continue };
-                let row = format!("(\"{building}\", \"{squad}\", ");
-                if grid(cell) && !production.iter().any(|r: &String| r.starts_with(&row)) {
-                    production.push(format!("{row}{cell})"));
-                }
-            }
-            for value in values(root.get_path(&["upgrade_ext", "standard_upgrades"])) {
-                let Some(stem) = value.as_str().map(stem).filter(|s| !s.is_empty()) else { continue };
-                match self.upgrade(stem) {
-                    Some((group, cell)) if group == "command_panel" => {
-                        researches.push(format!("(\"{building}\", \"{stem}\", {cell})"));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let (mut menus, mut buildings) = (Vec::new(), Vec::new());
-        for builder in builders() {
-            let root = self.blueprint("sbps", &builder).expect(&builder);
-            let groups = children(root.get_path(&["squad_engineer_ext", "construction_groups"]));
-            for group in groups {
-                let Some(menu) = text(group, "construction_menu") else { continue };
-                let button = self.blueprint("construction_menu", menu).expect(menu);
-                let cell = button.get_path(&["construction_menu_bag", "ui_position"]).and_then(RgdValue::as_i32).unwrap();
-                menus.push(format!("(\"{builder}\", \"{menu}\", {cell})"));
-                for item in children(group.get("construction_items")) {
-                    let (Some(ebp), Some(cell)) = (text(item, "ebp"), number(item, "ui_position")) else { continue };
-                    if menu == BASE_STRUCTURES && grid(cell) {
-                        buildings.push(format!("(\"{builder}\", \"{ebp}\", {cell})"));
-                    }
-                }
-            }
-        }
-        let ability = |stem: &str| {
-            let root = self.blueprint("abilities", stem).expect(stem);
-            let cell = root.get_path(&["ability_bag", "ui_position"]).and_then(RgdValue::as_i32).unwrap();
-            format!("(\"{stem}\", {cell})")
-        };
-        let abilities = structure_ability_stems().map(ability).collect();
+        let table = CardTable::read(&self.0);
+        let row = |r: &Row| format!("(\"{}\", \"{}\", {})", r.0, r.1, r.2);
+        let rows = |table: &[Row]| table.iter().map(row).collect::<Vec<_>>();
+        let abilities = table.structure_abilities.iter().map(|(stem, cell)| format!("(\"{stem}\", {cell})")).collect();
         let row3 = "(&str, &str, u8)";
         vec![
-            ("PRODUCTION_CELLS", "`(building, squad, cell)` of `spawner_ext/spawn_items`.", row3, production),
-            ("GRID_RESEARCH_CELLS", "`(building, upgrade, cell)` of the building upgrades retail puts in the command grid.\n/// Every other one sits in the upgrade column.", row3, researches),
-            ("MENU_CELLS", "`(builder, construction menu, cell of its button)`.", row3, menus),
-            ("BASE_STRUCTURE_CELLS", "`(builder, building, cell)` of the base structures menu.", row3, buildings),
+            ("PRODUCTION_CELLS", "`(building, squad, cell)` of `spawner_ext/spawn_items`.", row3, rows(&table.production)),
+            ("GRID_RESEARCH_CELLS", "`(building, upgrade, cell)` of the building upgrades retail puts in the command grid.\n/// Every other one sits in the upgrade column.", row3, rows(&table.grid_research)),
+            ("UPGRADE_COLUMN_POSITIONS", "`(building or structure, upgrade, position)` of the upgrade column, as\n/// `upgrade_ext/standard_upgrades` lists them.", row3, rows(&table.column)),
+            ("MENU_CELLS", "`(builder, construction menu, cell of its button)`.", row3, rows(&table.menus)),
+            ("BASE_STRUCTURE_CELLS", "`(builder, building, cell)` of the base structures menu.", row3, rows(&table.base_structures)),
             ("STRUCTURE_ABILITY_CELLS", "`(ability, cell)` of the orders a structure gives.", "(&str, u8)", abilities),
         ]
     }
@@ -109,39 +55,6 @@ impl Archive {
         }
         out
     }
-}
-
-fn children(value: Option<&RgdValue>) -> impl Iterator<Item = &RgdTable> {
-    values(value).filter_map(RgdValue::as_table)
-}
-
-fn values(value: Option<&RgdValue>) -> impl Iterator<Item = &RgdValue> {
-    value.and_then(RgdValue::as_table).into_iter().flat_map(|t| t.entries.iter().map(|e| &e.value))
-}
-
-fn stem(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".rgd")
-}
-
-fn text<'a>(t: &'a RgdTable, key: &str) -> Option<&'a str> {
-    t.get(key)?.as_str().map(stem).filter(|s| !s.is_empty())
-}
-
-fn number(t: &RgdTable, key: &str) -> Option<i32> {
-    t.get(key)?.as_i32()
-}
-
-/// Every base building with a production card.
-fn card_buildings() -> BTreeSet<&'static str> {
-    ARMIES
-        .into_iter()
-        .flat_map(|f| CARD_BUILDINGS.into_iter().filter_map(move |k| poz2_sim::building_marker_ebp(f, k)))
-        .collect()
-}
-
-/// Every squad with a construction menu.
-fn builders() -> BTreeSet<String> {
-    poz2_sim::offline_retail_constructions().iter().map(|r| r.builder_sbps.clone()).collect()
 }
 
 const ARMIES: [Faction; 5] = [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw, Faction::British];
@@ -199,7 +112,7 @@ pub(super) fn shown(app: &mut App) -> Vec<Shown> {
         .filter(|(e, ..)| bunker_card_tests::laid_out(world, *e))
         .filter_map(|(_, action, node, kids, parent)| {
             let holder = world.entity(parent.parent());
-            let place = if holder.contains::<SpecialUpgradeColumn>() || holder.contains::<HqSideUpgradeSlot>() {
+            let place = if holder.contains::<SpecialUpgradeColumn>() {
                 Place::Column
             } else if holder.contains::<CellLayer>() || holder.contains::<FixedCardLayer>() {
                 let at = |s: &usize| {
@@ -266,7 +179,7 @@ pub(super) fn show(app: &mut App, ctrl: PlayerControlState) -> Vec<Shown> {
 }
 
 /// Units the game files list with cell 0, or not on this building at all: a blank cell has them.
-const UNITS_WITHOUT_A_CELL: [&str; 3] =
+pub(super) const UNITS_WITHOUT_A_CELL: [&str; 3] =
     ["king_tiger_squad_mp", "panzer_iv_ausf_j_ostheer_mp", "panzer_iv_command_squad_mp"];
 
 /// #95: on every production card of every army, under every commander, each unit stands on its

@@ -251,6 +251,11 @@ impl MinimapPlace<'_, '_> {
         })
     }
 
+    /// The HUD's canvas, see [`hud_canvas`].
+    pub fn canvas(&self) -> Vec2 {
+        hud_canvas(&self.windows, self.ui_scale.as_deref())
+    }
+
     /// The right edge of its box (UI px).
     pub fn right(&self) -> f32 {
         MINIMAP_BOX_PX.0 * self.layout_and_factor().1

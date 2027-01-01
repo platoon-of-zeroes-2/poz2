@@ -23,6 +23,8 @@ use poz2_sim::ArmyStatsDb;
 use poz2_vfs::{ModRegistry, Vfs};
 
 use crate::MapSurface;
+use crate::art_table::ArtTable;
+use crate::gui::card_table::CardTable;
 use crate::lobby::{LobbyState, MapLoadingOverlay};
 use crate::props::PreloadedMapProps;
 use crate::terrain::{PreloadedTerrainOverlays, PreloadedTerrainPbr};
@@ -98,6 +100,10 @@ pub(crate) struct ReadMap {
 pub(crate) struct ReadMatch {
     /// The archives with the match's mods over them, and those mods, if they changed.
     pub remounted: Option<(Arc<Vfs>, Vec<String>)>,
+    /// Where those archives put the tiles of the command card.
+    pub cards: Option<CardTable>,
+    /// Which models they give structures and weapons, likewise.
+    pub models: Option<ArtTable>,
     pub stats: ArmyStatsDb,
     /// Why there is no map, if there is none.
     pub map: Result<ReadMap, String>,
@@ -114,12 +120,14 @@ pub(crate) fn read_match(source: &LoadSource, plan: &LoadPlan, step: &dyn Fn(Loa
         println!("Remounted VFS for {} active mod(s) ({overrides} file overrides).", ids.len());
         Some((Arc::new(rebuilt), ids.clone()))
     });
+    let cards = remounted.as_ref().map(|(vfs, _)| CardTable::read(vfs));
+    let models = remounted.as_ref().map(|(vfs, _)| ArtTable::read(vfs));
     let vfs = remounted.as_ref().map_or(&source.vfs, |(vfs, _)| vfs);
     let stats = ArmyStatsDb::load_from_vfs(vfs);
     let map = ScenarioMap::load_from_vfs(vfs, &plan.map_path)
         .map(|map| read_map(vfs, map, step))
         .map_err(|err| format!("{err:#}"));
-    ReadMatch { remounted, stats, map }
+    ReadMatch { remounted, cards, models, stats, map }
 }
 
 fn read_map(vfs: &Vfs, map: ScenarioMap, step: &dyn Fn(LoadStep)) -> ReadMap {
@@ -191,6 +199,8 @@ impl MatchLoader {
             // A reader that fell over leaves no map; the launch says so and stays in the lobby.
             let read = job.thread.join().unwrap_or_else(|_| ReadMatch {
                 remounted: None,
+                cards: None,
+                models: None,
                 stats: ArmyStatsDb::defaults(),
                 map: Err("the map could not be read".into()),
             });

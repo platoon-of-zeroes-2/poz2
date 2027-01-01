@@ -141,7 +141,8 @@ fn the_pictures_it_shows_are_sent_to_the_card() {
     let mut picture = Image::default();
     picture.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD;
     let picture = app.world_mut().resource_mut::<Assets<Image>>().add(picture);
-    app.world_mut().spawn(ImageNode::new(picture.clone()));
+    let on_screen = ComputedNode { size: Vec2::splat(20.0), ..default() };
+    app.world_mut().spawn((ImageNode::new(picture.clone()), on_screen));
     app.update();
     let usage = app.world().resource::<Assets<Image>>().get(&picture).unwrap().asset_usage;
     assert!(usage.contains(bevy::asset::RenderAssetUsages::RENDER_WORLD));

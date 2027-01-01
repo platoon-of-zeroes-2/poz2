@@ -967,6 +967,7 @@ fn sky_texture_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
+    image.texture_descriptor.label = Some("sky");
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         // The dome wraps around in U; V runs horizon to zenith.
         address_mode_u: ImageAddressMode::Repeat,

@@ -124,6 +124,9 @@ fn fits(kind: UnitArtKind) -> &'static [(Fit, &'static [(&'static str, &'static 
             (Fit::Command, &[("command_upgrade", "true")]),
         ],
         K::FightingPosition => &[(Fit::Stock, &[]), (Fit::Mg, &[("mg_upgrade", "on")])],
+        // The gun of the nest is there from the start, that of the concrete bunker with its crew.
+        K::SovietMgNest => &[(Fit::Stock, &[]), (Fit::Mg, &[])],
+        K::GermanConcreteBunker => &[(Fit::Stock, &[]), (Fit::Mg, &[("_mg_nest_upgrade", "on")])],
         // Retail has the tarpaulin off the flak once the Schwerer Headquarters is set up. The
         // clip that takes it off ends under the ground and is no rest of the animator's.
         K::OkwBuilding2 => &[(Fit::Stock, &[("_hide_main_tarp", "invisible")])],
@@ -200,7 +203,7 @@ pub(crate) struct Looks {
 /// Whether `kind`, whose model is `path`, is one of retail's structures. Mines lie in the
 /// same folders but show only to those who may see them.
 fn is_structure(kind: UnitArtKind, path: &str) -> bool {
-    path.contains("/structures/") && !matches!(kind, UnitArtKind::LandMine)
+    path.contains("/structures/") && !matches!(kind, UnitArtKind::LandMine | UnitArtKind::SovietPmdMine)
 }
 
 /// Reads the structure `kind` from `bytes`, its `.rgm` at `path`: the model of its whole,
@@ -494,7 +497,17 @@ impl StandsFor {
     pub(crate) fn look(self, known: Known) -> Option<Look> {
         Some(match self {
             Self::Building(id) => building_look(known, known.building(id)?),
-            Self::Defense(id) => defense_look(known.defense(id)?),
+            Self::Defense(id) => {
+                let mut look = defense_look(known.defense(id)?);
+                // Its machine gun comes with it.
+                let nest = |placed: &poz2_sim::PlacedRetailConstruction| {
+                    matches!(placed.runtime, poz2_sim::ConstructionRuntime::Bunker { mg: true, .. })
+                };
+                if look.fit == Fit::Stock && known.retail_construction(id).is_some_and(nest) {
+                    look.fit = Fit::Mg;
+                }
+                look
+            }
             Self::Module(id) => {
                 let m = known.module(id)?;
                 let mut look = module_look(m);
@@ -791,6 +804,7 @@ mod tests {
             (K::MineFieldSign, 30),
         ];
         let no_ruin = [
+            K::SovietMgNest,
             K::SovietMotorPool,
             K::GermanBuilding1,
             K::GermanMotorPool,

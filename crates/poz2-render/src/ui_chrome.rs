@@ -390,6 +390,7 @@ pub fn ui_texture(width: u32, height: u32, mut rgba: Vec<u8>, mips: bool) -> Ima
     );
     image.data = Some(rgba);
     image.texture_descriptor.mip_level_count = levels;
+    image.texture_descriptor.label = Some("interface pictures");
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
@@ -537,12 +538,18 @@ struct UploadedPlate {
 }
 
 impl ChromeBank {
+    /// Each picture goes to the card when a box first wears it ([`crate::on_first_use`]).
     pub fn upload(art: HashMap<Plate, PlateArt>, images: &mut Assets<Image>) -> Self {
+        let lazy = |mut image: Image| {
+            image.asset_usage = RenderAssetUsages::MAIN_WORLD;
+            image.texture_descriptor.label = Some("steel plates");
+            image
+        };
         let mut add = |icon: RgbaIcon, inset: [u32; 4], texels_per_px: f32| {
             let [left, top, right, bottom] = inset.map(|v| v as f32);
             UploadedPlate {
                 fits: Vec2::new(icon.width as f32, icon.height as f32) / texels_per_px,
-                image: images.add(ui_texture(icon.width, icon.height, icon.rgba, false)),
+                image: images.add(lazy(ui_texture(icon.width, icon.height, icon.rgba, false))),
                 slicer: TextureSlicer {
                     border: BorderRect { min_inset: Vec2::new(left, top), max_inset: Vec2::new(right, bottom) },
                     center_scale_mode: SliceScaleMode::Stretch,
@@ -562,8 +569,8 @@ impl ChromeBank {
         let arrow = forged::arrow();
         Self {
             plates,
-            vignette: images.add(vignette_texture()),
-            arrow: images.add(ui_texture(arrow.width, arrow.height, arrow.rgba, true)),
+            vignette: images.add(lazy(vignette_texture())),
+            arrow: images.add(lazy(ui_texture(arrow.width, arrow.height, arrow.rgba, true))),
         }
     }
 
@@ -857,7 +864,7 @@ pub fn info_look(edge: Color) -> Look {
 /// Draw every chromed node's plate: read the flat colours gameplay code wrote, hide them,
 /// and set the matching sliced image. Runs after layout, so the plate fits the real size.
 #[allow(clippy::type_complexity)]
-pub fn paint_chrome(
+pub(crate) fn paint_chrome(
     mut commands: Commands,
     bank: Option<Res<ChromeBank>>,
     mut nodes: Query<(

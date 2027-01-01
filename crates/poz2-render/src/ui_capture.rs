@@ -143,12 +143,14 @@ pub enum UiShot {
     EncyclopediaComparePickups,
     /// The layout with the most letters.
     HotkeysClassic,
+    /// The chat with its eight lines, being typed in: how far up the left it reaches.
+    MatchChat,
     /// Both teams side by side for whoever watches. The last, for it empties the player's seat.
     CasterHud,
 }
 
 impl UiShot {
-    pub const ALL: [UiShot; 83] = [
+    pub const ALL: [UiShot; 84] = [
         UiShot::Lobby,
         UiShot::MatchHud,
         UiShot::PauseMenu,
@@ -231,6 +233,7 @@ impl UiShot {
         UiShot::EncyclopediaCompareParchment,
         UiShot::EncyclopediaComparePickups,
         UiShot::HotkeysClassic,
+        UiShot::MatchChat,
         UiShot::CasterHud,
     ];
 
@@ -329,7 +332,8 @@ impl UiShot {
             UiShot::EncyclopediaCompareParchment => "80_encyclopedia_compare_parchment",
             UiShot::EncyclopediaComparePickups => "81_encyclopedia_compare_pickups",
             UiShot::HotkeysClassic => "82_hotkeys_classic",
-            UiShot::CasterHud => "83_caster_hud",
+            UiShot::MatchChat => "83_match_chat",
+            UiShot::CasterHud => "84_caster_hud",
         }
     }
 
@@ -463,6 +467,7 @@ pub struct UiStates<'w, 's> {
     updater: ResMut<'w, crate::updater::Updater>,
     main_menu: ResMut<'w, crate::main_menu::MainMenu>,
     log: ResMut<'w, crate::callout_log::CalloutLog>,
+    chat: ResMut<'w, crate::chat_ping::ChatState>,
     players: ResMut<'w, crate::player_loadouts_tab::LoadoutsTab>,
 }
 
@@ -514,6 +519,8 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
     ui.sim.paused = true;
     ui.sim.world.winner_team = None;
     ui.log.open = false;
+    ui.chat.stop_typing();
+    ui.chat.messages.clear();
     ui.players.open = false;
     (ui.ctrl.team_overlay.pinned, ui.ctrl.team_overlay.visible) = (false, false);
     crate::lobby::online::close_online_sheets(&mut ui.online);
@@ -580,8 +587,13 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
             lobby.faction_picker_slot = Some(0);
         }
         UiShot::RankedDraft => {
+            use crate::lobby::M41LobbyButton as B;
             lobby.open = true;
             lobby.ranked.open = true;
+            // Rolled, with a map struck out: an empty draft shows little of the window.
+            if lobby.ranked.draft.is_none() {
+                [B::DraftSize, B::DraftRoll, B::DraftMap(1)].into_iter().for_each(|b| lobby.apply_m41_button(b));
+            }
         }
         UiShot::Loading => {
             lobby.loading_visible = true;
@@ -674,6 +686,13 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
             select_hq(ui);
             ui.log.open = true;
             ui.log.stage_demo(ui.sim.world.tick);
+        }
+        UiShot::MatchChat => {
+            stage_match(ui);
+            for n in 1..=8 {
+                ui.chat.push_incoming(format!("Player {n}"), "They are coming over the bridge on the left".into(), n % 2 == 0);
+            }
+            (ui.chat.typing, ui.chat.team_only, ui.chat.input_buf) = (true, true, "Hold the".into());
         }
         UiShot::PlayersInMatch => ui.players.open = true,
         UiShot::MatchStatsCoach => {

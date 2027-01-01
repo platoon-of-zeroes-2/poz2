@@ -1,5 +1,5 @@
 //! Test pictures: Bevy's own renderer draws a scene into an image without a window, and the
-//! test reads the pixels back. No picture is ever written to disk.
+//! test reads the pixels back. Nothing here writes a picture to disk.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -34,6 +34,17 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
+    /// As an image, for a sheet of pictures somebody asked for outside of the repository.
+    pub fn image(&self) -> Image {
+        Image::new(
+            Extent3d { width: self.size.x, height: self.size.y, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            self.rgba.clone(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        )
+    }
+
     pub fn at(&self, x: u32, y: u32) -> [i32; 3] {
         assert!(x < self.size.x && y < self.size.y, "{x},{y} is outside of the picture");
         let i = ((y * self.size.x + x) * 4) as usize;
@@ -138,7 +149,8 @@ impl Stage {
         let wanted = self.frames + SETTLES_AFTER;
         let asked = std::time::Instant::now();
         while self.seen.lock().unwrap().1 < wanted {
-            assert!(asked.elapsed().as_secs() < 60, "no picture came back");
+            let came = self.seen.lock().unwrap().1;
+            assert!(asked.elapsed().as_secs() < 60, "{came} of {wanted} pictures came back in {} frames", self.frames);
             self.app.update();
             self.frames += 1;
             if self.frames > wanted {

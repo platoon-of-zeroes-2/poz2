@@ -2167,3 +2167,29 @@ Every value below is read from the installed game; none is copied here. The offl
 - Not built: the upgrade-gated immunity to suppression (Paratroopers, Pathfinders, Commandos, Shock Troops); `incremental_target_table`; `moving_start_time` and `moving_end_time`; `damage_all_in_hold`; `can_harm_shooter`; `suppression_friendly`; `repair_decrease`; the modifier caps of `tuning.rgd`; `forward_assembly_fhq`.
 - Attack Ground with a flat gun is still exact on ground its side sees.
 - A squad trained while a player-wide timer runs has its button ready at once.
+
+### Unattended Stage 5: command cards, models, screens and interface pictures (#175, #176)
+
+| Found | Cause | Fix and its test |
+| --- | --- | --- |
+| Tiles of the Soviet, OKW Battlegroup and British headquarters stood in other cells or in another order than in retail. | The place of a building's tile was typed by hand. | `gui/card_table.rs` reads `ui_position` of every upgrade, ability and product from the installed game and from mods that are on; `gui/retail_card_cells.rs` is the generated table without a game. A `live_` test compares the two and every card. |
+| The PaK 43 emplacement was a ring of sandbags with no gun. | A model was picked by the sim's kind of structure, and an unlisted blueprint fell through to a stand-in. | `art_table.rs` reads `entity_blueprint_ext/animator` of each blueprint. |
+| Mines, tank traps and bunkers of several armies shared one model: all but two mines were the TM-35, every tank trap the same, and a supply tent, a repair station, a rally post and a DShK nest were bunkers. | The same. | The same, with a model for each. |
+| The US sandbag wall was the OKW's fence. | A fix for the Riflemen's fence changed the wall as well. | The same. |
+| FG 42, Boys rifle, PzB 39, the infrared StG 44 and the scoped Garand were drawn as the squad's usual rifle; the MG 34 crew held the wrong rifle. | A weapon found its model by parts of its name. | A weapon's `visibility_name` is a state of the soldier's animator, and the model beside it lists the states that show it. `art_table.rs` follows that; names are the fallback. |
+| "PAUSED" lay over the commander's card and over Players & Loadouts. | Its layer was right under the Esc menu's. | It is right over the HUD, and away while Players & Loadouts is open, which would leave half of it; `what_is_opened_in_a_pause_lies_over_the_banner`. |
+| On 1280x720 the TEAM button stood in the chat log, and a watcher's status line ran under the victory points. | One was placed from the bottom of the screen and one from the top; the line named both armies twice. | The button stands under the clock, the log ends below it, and the line is short and ends before the points; `the_chat_and_the_bottom_unit_bar_stand_clear_of_the_minimap`. |
+| Watch Live said that nobody plays and that there is a match. | Two counts of different things in one line. | `nothing_to_watch`. |
+| The percentage of the loading screen could not be read; the teams of the captains' draft ran into each other. | Dark ink on a dark picture; columns that shrank to nothing. | Both screens and Browse Matches are of the interface theme now; `quiet_windows_tests.rs`. |
+| Some 200 MiB of interface pictures lay on the graphics card in every match. | A picture was sent when a node wore it, and the nodes of every hidden screen do from the start. Pointers and plates were sent at once. | `on_first_use.rs` sends a picture when its node is laid out on the screen. The wallpaper is let go in a match. On Low, going from map to map twice, the card held 777 MiB at most, against 956 before. |
+
+`live_every_model_is_the_one_the_game_uses` (`model_audit.rs`) compares every squad member, vehicle, team weapon, building, defence and weapon with the game's files.
+
+**Different from retail on purpose** (each with its reason in `ON_PURPOSE` of `model_audit.rs`)
+
+- Slit trenches: the blueprint animates the Soviet mortar pit; the trench of retail's maps is drawn.
+- The British Support Depot is never raised; its upgrades are offered on the Platoon Post.
+- The campfire is not simulated.
+- The OKW Jaeger officers' G43, which three of the five men carry as an item.
+- The wall panels of the commander's concrete bunker are there as the work ends; retail lets them drop (`pannels_drop`).
+- USF posts are activated at the headquarters, and the British Company Post is offered on the Platoon Post's card.

@@ -5,9 +5,13 @@
 //! used to lie on the card from the start. Now a mesh of [`crate::units`] and a picture of
 //! [`crate::gui::UiIconBank`] are only in system memory (`RenderAssetUsages::MAIN_WORLD`) until
 //! an entity wears them. They are on the card in that same frame, so nothing pops in.
+//!
+//! Every screen of the game stands ready from the start, hidden, with all its pictures on. A
+//! picture of a node goes to the card once that node has room on the screen, not before.
 
 use bevy::asset::{AssetEventSystems, RenderAssetUsages};
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 
 use crate::TerrainSurface;
 
@@ -16,7 +20,8 @@ pub(crate) struct OnFirstUsePlugin;
 impl Plugin for OnFirstUsePlugin {
     fn build(&self, app: &mut App) {
         // The renderer hears of a change by the events of the frame.
-        app.add_systems(PostUpdate, (send_meshes, send_pictures).before(AssetEventSystems));
+        let pictures = send_pictures.after(UiSystems::Layout).after(crate::ui_chrome::paint_chrome);
+        app.add_systems(PostUpdate, (send_meshes, pictures).before(AssetEventSystems));
     }
 }
 
@@ -40,13 +45,14 @@ fn send_meshes(worn: Query<&Mesh3d, (Changed<Mesh3d>, Without<TerrainSurface>)>,
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn send_pictures(
-    shown: Query<&ImageNode, Changed<ImageNode>>,
+    shown: Query<(&ImageNode, &ComputedNode), Or<(Changed<ImageNode>, Changed<ComputedNode>)>>,
     mut painted: MessageReader<AssetEvent<StandardMaterial>>,
     materials: Option<Res<Assets<StandardMaterial>>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    for node in &shown {
+    for (node, _) in shown.iter().filter(|(_, laid_out)| laid_out.size().min_element() > 0.0) {
         send_picture(&node.image, &mut images);
     }
     let Some(materials) = materials else { return };

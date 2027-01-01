@@ -688,9 +688,12 @@ pub fn ability_stem_replaces_order(stem: &str, has_target_squad: bool, has_line:
 
 /// Read every playable multiplayer squad's kit live from the mounted archive. Results are
 /// cached per install directory for the life of the process (the archive does not change
-/// under a running game). Returns an empty table when no `attrib/*.rgd` is mounted.
+/// under a running game), except with a mod's files over it. Returns an empty table when no `attrib/*.rgd` is mounted.
 pub fn load_squad_kits_from_vfs(vfs: &Vfs, ucs: &UcsTable, stats: &ArmyStatsDb) -> SquadKitTable {
     static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, SquadKitTable>>> = OnceLock::new();
+    if vfs.is_overlaid() {
+        return Arc::new(extract_squad_kits(vfs, ucs, stats));
+    }
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&vfs.root_dir)

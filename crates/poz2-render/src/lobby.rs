@@ -58,6 +58,7 @@ mod hidden_armies;
 pub(crate) mod match_pane;
 pub(crate) mod match_rules_sheet;
 pub(crate) mod general_picker;
+mod draft_modal;
 mod loading_screen;
 pub(crate) mod map_names;
 mod map_picker;
@@ -4288,7 +4289,7 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
             army_picker::spawn_army_picker(root, icons);
             general_picker::spawn_archetype_menu(root);
             match_rules_sheet::spawn_rules_sheet(root);
-            spawn_m41_draft_modal(root);
+            draft_modal::spawn_m41_draft_modal(root);
         });
     commander_card::spawn_lobby_commander_card(commands);
     loading_screen::spawn_loading_overlay(commands, state, icons);
@@ -5320,32 +5321,6 @@ fn spawn_parchment_block(parent: &mut ChildSpawnerCommands<'_>, role: LobbyTextR
         });
 }
 
-/// A sheet's title on torn dossier paper.
-pub(crate) fn spawn_paper_header(parent: &mut ChildSpawnerCommands<'_>, text: &str) {
-    parent
-        .spawn((
-            Chrome::Plate(Plate::PaperStrip),
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(40.0),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(PARCHMENT),
-        ))
-        .with_children(|bar| {
-            bar.spawn((
-                Text::new(text),
-                TextFont { font_size: FontSize::Px(20.0), ..default() },
-                TextColor(INK),
-                PaperText,
-                FocusPolicy::Pass,
-            ));
-        });
-}
-
 fn spawn_loadout_modal(root: &mut ChildSpawnerCommands<'_>) {
     root.spawn((
         LobbyOverlayLayer::LoadoutModal,
@@ -5867,21 +5842,21 @@ fn spawn_button_at(
         });
 }
 
-fn spawn_fill_image(parent: &mut ChildSpawnerCommands<'_>, image: Handle<Image>) {
-    parent.spawn((
-        ImageNode::new(image),
-        fill_image_node(),
-        Pickable::IGNORE,
-    ));
+/// A picture over all of its parent, in every theme or in those of steel or without it.
+fn spawn_fill_image(parent: &mut ChildSpawnerCommands<'_>, image: Handle<Image>, theme: Option<OnlyIn>) {
+    let mut picture = parent.spawn((ImageNode::new(image), fill_image_node(), Pickable::IGNORE));
+    if let Some(theme) = theme {
+        picture.insert(theme);
+    }
 }
 
 /// [`spawn_fill_image`] for a framed picture whose box has another aspect.
-fn spawn_sliced_image(parent: &mut ChildSpawnerCommands<'_>, image: Handle<Image>, insets: [f32; 4]) {
-    parent.spawn((
-        ImageNode { image, image_mode: crate::ui_chrome::nine_slice(insets), ..default() },
-        fill_image_node(),
-        Pickable::IGNORE,
-    ));
+fn spawn_sliced_image(parent: &mut ChildSpawnerCommands<'_>, image: Handle<Image>, insets: [f32; 4], theme: Option<OnlyIn>) {
+    let sliced = ImageNode { image, image_mode: crate::ui_chrome::nine_slice(insets), ..default() };
+    let mut picture = parent.spawn((sliced, fill_image_node(), Pickable::IGNORE));
+    if let Some(theme) = theme {
+        picture.insert(theme);
+    }
 }
 
 fn fill_image_node() -> Node {
@@ -8453,8 +8428,7 @@ impl LobbyState {
                 let Some(d) = draft else {
                     return title;
                 };
-                let vetoed = d.vetoes.values().any(|v| v.contains(map))
-                    || (d.mode == poz2_net::DraftMode::CaptainsDraft && !d.pool.contains(map));
+                let vetoed = self.draft_map_vetoed(i);
                 if d.map.as_deref() == Some(map.as_str()) {
                     format!("> {title} <")
                 } else if vetoed {
@@ -8477,6 +8451,14 @@ impl LobbyState {
                 }
             }
         }
+    }
+
+    /// Whether the `i`th map of the draft's pool is struck out.
+    fn draft_map_vetoed(&self, i: u8) -> bool {
+        let pool = poz2_net::ranked_map_pool(self.ranked.size);
+        self.ranked.draft.as_ref().zip(pool.get(usize::from(i))).is_some_and(|(d, map)| {
+            d.vetoes.values().any(|v| v.contains(map)) || (d.mode == poz2_net::DraftMode::CaptainsDraft && !d.pool.contains(map))
+        })
     }
 
     /// Whether a Milestone 41 button is shown.
@@ -8630,9 +8612,7 @@ pub enum M41LobbyText {
     StartSpot(u8),
 }
 
-/// Root of the Captains Draft modal.
-#[derive(Component)]
-pub struct M41DraftModal;
+pub use draft_modal::M41DraftModal;
 
 const M41_ON: Color = Color::srgba(0.34, 0.28, 0.12, 0.96);
 const M41_IDLE: Color = Color::srgba(0.11, 0.118, 0.128, 0.94);
@@ -8640,7 +8620,7 @@ const M41_HOVER: Color = Color::srgba(0.18, 0.22, 0.28, 0.96);
 
 fn spawn_m41_button(
     parent: &mut ChildSpawnerCommands<'_>,
-    button: M41LobbyButton,
+    button: impl Bundle,
     text: Option<M41LobbyText>,
     label: &str,
     width: Val,
@@ -8699,137 +8679,6 @@ pub struct LobbyRuleRow;
 /// A Match Rules row's label.
 #[derive(Component)]
 pub struct LobbyRuleLabel;
-
-/// The Ranked Rotation Team & Map Draft and dedicated-server modal (hidden until opened).
-fn spawn_m41_draft_modal(root: &mut ChildSpawnerCommands<'_>) {
-    root.spawn((
-        M41DraftModal,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(50.0),
-            top: Val::Percent(50.0),
-            width: Val::Px(720.0),
-            margin: UiRect {
-                left: Val::Px(-360.0),
-                top: Val::Px(-280.0),
-                ..default()
-            },
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
-            padding: UiRect::all(Val::Px(10.0)),
-            border: UiRect::all(Val::Px(2.0)),
-            display: Display::None,
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.05, 0.055, 0.06, 0.97)),
-        BorderColor::all(BRASS),
-        FocusPolicy::Block,
-        ZIndex(240),
-        GlobalZIndex(240),
-    ))
-    .with_children(|modal| {
-        label(modal, "RANKED ROTATION - TEAM & MAP DRAFT", 15.0, GOLD);
-        modal.spawn(row_node(4.0)).with_children(|row| {
-            let w = Val::Px(128.0);
-            spawn_m41_button(row, M41LobbyButton::DraftMode, Some(M41LobbyText::DraftMode), "", Val::Px(170.0), 24.0, 11.0);
-            spawn_m41_button(row, M41LobbyButton::DraftSize, Some(M41LobbyText::DraftSize), "", Val::Px(96.0), 24.0, 11.0);
-            spawn_m41_button(row, M41LobbyButton::DraftRoll, Some(M41LobbyText::DraftRoll), "Roll", Val::Px(80.0), 24.0, 11.0);
-            spawn_m41_button(row, M41LobbyButton::DraftReady, Some(M41LobbyText::DraftReady), "Ready", Val::Px(80.0), 24.0, 11.0);
-            spawn_m41_button(row, M41LobbyButton::DraftSpectator, Some(M41LobbyText::DraftSpectator), "", w, 24.0, 11.0);
-        });
-        modal.spawn((
-            Text::new(""),
-            TextFont { font_size: FontSize::Px(11.0), ..default() },
-            TextColor(MUTED),
-            M41LobbyText::DraftStatus,
-        ));
-        modal
-            .spawn(Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|body| {
-                for team in 0..2u8 {
-                    body.spawn(Node {
-                        width: Val::Px(200.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(3.0),
-                        ..default()
-                    })
-                    .with_children(|col| {
-                        col.spawn((
-                            Text::new(""),
-                            TextFont { font_size: FontSize::Px(12.0), ..default() },
-                            TextColor(BRASS),
-                            M41LobbyText::DraftTeamHeader(team),
-                        ));
-                        for row in 0..DRAFT_TEAM_ROWS {
-                            spawn_m41_button(
-                                col,
-                                M41LobbyButton::DraftSeat { team, row },
-                                Some(M41LobbyText::DraftSeat { team, row }),
-                                "",
-                                Val::Percent(100.0),
-                                22.0,
-                                11.0,
-                            );
-                        }
-                    });
-                }
-                body.spawn(Node {
-                    flex_grow: 1.0,
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(2.0),
-                    ..default()
-                })
-                .with_children(|col| {
-                    label(col, "Map pool (click to veto)", 11.0, MUTED);
-                    col.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(3.0),
-                        row_gap: Val::Px(2.0),
-                        ..default()
-                    })
-                    .with_children(|grid| {
-                        for i in 0..DRAFT_MAP_ROWS {
-                            spawn_m41_button(
-                                grid,
-                                M41LobbyButton::DraftMap(i),
-                                Some(M41LobbyText::DraftMap(i)),
-                                "",
-                                // Three to a row: the longest map titles need 170 px.
-                                Val::Px(188.0),
-                                22.0,
-                                11.0,
-                            );
-                        }
-                    });
-                });
-            });
-        modal.spawn(row_node(4.0)).with_children(|row| {
-            for i in 0..(DRAFT_TEAM_ROWS * 2 - 2) {
-                spawn_m41_button(
-                    row,
-                    M41LobbyButton::DraftUnpicked(i),
-                    Some(M41LobbyText::DraftUnpicked(i)),
-                    "",
-                    Val::Px(110.0),
-                    22.0,
-                    10.5,
-                );
-            }
-        });
-        label(modal, "DEDICATED SERVER (poz2-server)", 12.0, GOLD);
-        modal.spawn(row_node(4.0)).with_children(|row| {
-            spawn_m41_button(row, M41LobbyButton::ServerAddr, Some(M41LobbyText::ServerAddr), DEFAULT_SERVER_ADDR, Val::Px(240.0), 26.0, 12.0);
-            spawn_m41_button(row, M41LobbyButton::ServerConnect, None, "Connect", Val::Px(96.0), 26.0, 12.0);
-            spawn_m41_button(row, M41LobbyButton::ServerSelfHost, None, "Self-Host Server", Val::Px(140.0), 26.0, 12.0);
-            spawn_m41_button(row, M41LobbyButton::CloseDraft, None, "Close", Val::Px(80.0), 26.0, 12.0);
-        });
-    });
-}
 
 /// Half the size of a Team Pick start marker, px.
 const START_SPOT_HALF: f32 = 9.0;
@@ -9040,7 +8889,7 @@ pub fn handle_m41_lobby_panels(
     mut char_ev: MessageReader<bevy::input::keyboard::KeyboardInput>,
     presses: Query<(&Interaction, &M41LobbyButton), (Changed<Interaction>, With<Button>)>,
     mut buttons: Query<
-        (&M41LobbyButton, &Interaction, &mut BackgroundColor, &mut Node, Option<&mut ZIndex>),
+        (&M41LobbyButton, &Interaction, &mut BackgroundColor, Option<&mut BorderColor>, &mut Node, Option<&mut ZIndex>),
         Without<M41DraftModal>,
     >,
     mut modal: Query<&mut Node, With<M41DraftModal>>,
@@ -9090,7 +8939,7 @@ pub fn handle_m41_lobby_panels(
         }
     }
     let mut hovered_pin = None;
-    for (button, interaction, mut bg, mut node, z) in &mut buttons {
+    for (button, interaction, mut bg, border, mut node, z) in &mut buttons {
         let display = if lobby.m41_button_shown(*button) {
             Display::Flex
         } else {
@@ -9113,6 +8962,12 @@ pub fn handle_m41_lobby_panels(
         }
         let color = if let Some(pin) = pin {
             pin
+        } else if let Some((fill, edge)) = draft_modal::draft_paint(&lobby, *button) {
+            let (fill, edge) = button_hover_style(fill, edge, *interaction);
+            if let Some(mut border) = border {
+                border.set_if_neq(BorderColor::all(edge));
+            }
+            fill
         } else if match_rules_sheet::stands_out(&lobby, *button).unwrap_or_else(|| lobby.m41_button_on(*button)) {
             M41_ON
         } else if hovered {
@@ -10165,8 +10020,7 @@ fn button_style(
             };
             (FIELD_BG, edge, true)
         }
-        LobbyButton::Host => (Color::srgb(0.15, 0.28, 0.40), STEEL_EDGE, true),
-        LobbyButton::Join => (Color::srgb(0.16, 0.26, 0.20), STEEL_EDGE, true),
+        LobbyButton::Host | LobbyButton::Join => (ROW_BG, STEEL_EDGE, true),
         LobbyButton::Prev | LobbyButton::Next => (ROW_BG, STEEL_EDGE, page_count(maps.len()) > 1),
         LobbyButton::ToggleAutomatchMaps => {
             let on = state.show_automatch_maps;
@@ -10370,7 +10224,7 @@ fn role_text(
                 .map(|(_, value)| (value * 100.0).round() as i32)
                 .unwrap_or(0);
             let line = state.loading_held.map_or_else(|| format!("{pct}%"), |step| format!("{}\u{2026} {pct}%", step.label()));
-            (line, INK)
+            (line, PAPER)
         }
         LobbyTextRole::LoadingRules => (loading_rules(state), INK),
         LobbyTextRole::ModsButton => (match_pane::mods_label(state), BUTTON_TEXT),
@@ -16328,7 +16182,7 @@ mod m41_lobby_tests {
             .with_children(|root| {
                 match_rules_sheet::spawn_rules_sheet(root);
                 spawn_m41_button(root, M41LobbyButton::OpenDraft, None, "Draft", Val::Px(100.0), 30.0, 12.0);
-                spawn_m41_draft_modal(root);
+                draft_modal::spawn_m41_draft_modal(root);
             });
         app.add_systems(Update, handle_m41_lobby_panels);
         app.update();

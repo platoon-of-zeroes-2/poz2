@@ -116,6 +116,9 @@ pub(crate) mod tooltip;
 mod card_cells;
 #[cfg(test)]
 mod card_cells_tests;
+pub(crate) mod card_table;
+#[cfg(test)]
+mod card_table_tests;
 mod retail_card_cells;
 mod tile_keys;
 pub(crate) mod selection_strip;
@@ -1938,13 +1941,9 @@ pub struct TileCooldownText(pub GuiAction);
 #[derive(Component)]
 pub struct SpecialUpgradeColumn;
 
-/// Top inset of the special-upgrade column and the HQ side slot: both hug the top of the
-/// unit info panel instead of centering vertically.
+/// Top inset of the upgrade column, which hugs the top of the unit info panel instead of
+/// centering vertically.
 const UPGRADE_SLOT_TOP_MARGIN_PX: f32 = 3.0;
-
-/// The Headquarters side upgrade slot beside the 4x3 grid (HQ Medic Center / Field Infirmary).
-#[derive(Component)]
-pub struct HqSideUpgradeSlot;
 
 /// Retail padlock (`AbilityCard_Lock_32x40_NoKey`) over a locked command tile: a missing
 /// prerequisite, an exclusive partner already chosen, or a base research the unit needs.
@@ -1991,9 +1990,9 @@ pub struct SelectedFactionHeaderText;
 #[derive(Component)]
 pub struct FactionHudRoot;
 
-/// Tracks which army's HUD is currently spawned in the scene.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpawnedHudFaction(pub Faction);
+/// Tracks which army's HUD is currently spawned in the scene, and the table its tiles went by.
+#[derive(Resource, Debug, Clone)]
+pub struct SpawnedHudFaction(pub Faction, std::sync::Arc<card_table::CardTable>);
 
 /// The layout the match HUD was last built in.
 #[derive(Resource, Clone, Copy, PartialEq, Eq)]
@@ -3423,44 +3422,11 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 SpecialUpgradeColumn,
                             ))
                             .with_children(|ucol| {
-                                // What the focused building researches (Battle Phases, grenades,
-                                // weapon racks, Hammer or Anvil ...).
-                                for (action, icon, cost) in building_researches(player_faction) {
-                                    if card_cells::in_upgrade_column(action) {
-                                        grid_tile!(ucol, icons.get(icon), &cost, action, 48.0, upgrade);
-                                    }
-                                }
-                                // What the selected bunker, fighting position, forward assembly
-                                // or emplacement can still be fitted with (#96). Several can be
-                                // on it at once: a fitted one keeps its tile, checked.
-                                for (up, icon) in [
-                                    (poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::RetreatPoint, FORWARD_ASSEMBLY_RETREAT_ICON),
-                                    (poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::MedicStation, FORWARD_ASSEMBLY_MEDIC_ICON),
-                                ] {
-                                    grid_tile!(
-                                        ucol,
-                                        icons.get(icon),
-                                        &forward_assembly_price_label(up),
-                                        GuiAction::UpgradeForwardAssembly(up),
-                                        48.0,
-                                        upgrade,
-                                    );
-                                }
-                                for up in BUNKER_UPGRADE_TILES {
-                                    grid_tile!(
-                                        ucol,
-                                        icons.get(bunker_upgrade_icon(player_faction, up)),
-                                        BUNKER_UPGRADE_BADGE,
-                                        GuiAction::UpgradeBunker(up),
-                                        48.0,
-                                        upgrade,
-                                    );
-                                }
-                                for (icon, cost, action) in [
-                                    (ASSEMBLY_REPAIR_ICON, assembly_repair_price_label(), GuiAction::UpgradeAssemblyRepair),
-                                    (SECOND_MORTAR_ICON, second_mortar_price_label(), GuiAction::UpgradeMortarPit),
-                                    (IMPROVED_FORTIFICATION_ICON, fortify_price_label(), GuiAction::FortifyEmplacement),
-                                ] {
+                                // What the focused building researches, and what the selected
+                                // bunker, forward assembly or emplacement can still be fitted
+                                // with (#96), in retail's order. Several can be on a structure
+                                // at once: a fitted one keeps its tile, checked.
+                                for (action, icon, cost) in upgrade_column_tiles(player_faction) {
                                     grid_tile!(ucol, icons.get(icon), &cost, action, 48.0, upgrade);
                                 }
                                 for upgrade in ALL_SQUAD_UPGRADES {
@@ -3504,45 +3470,6 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         kit_tile_initial_icon(icons),
                                         "",
                                         GuiAction::PurchaseKitUpgrade(slot),
-                                        48.0,
-                                        upgrade,
-                                    );
-                                }
-                            });
-
-                        // Dedicated HQ side upgrade slot (right beside the 4x3 grid, where squad
-                        // upgrades sit): the Soviet Field Infirmary (200 MP). Retail gives no
-                        // other army's HQ a medical research (`faction_has_hq_medics`), so the
-                        // slot stays hidden and empty for them. Its tile shows only while the
-                        // Headquarters card is up.
-                        let hq_medics = faction_has_hq_medics(player_faction);
-                        info_row
-                            .spawn((
-                                Node {
-                                    flex_direction: FlexDirection::Column,
-                                    justify_content: JustifyContent::FlexStart,
-                                    align_items: AlignItems::FlexStart,
-                                    align_self: AlignSelf::FlexStart,
-                                    margin: UiRect::top(Val::Px(UPGRADE_SLOT_TOP_MARGIN_PX)),
-                                    row_gap: Val::Px(4.0),
-                                    display: if hq_medics {
-                                        Display::Flex
-                                    } else {
-                                        Display::None
-                                    },
-                                    ..default()
-                                },
-                                HqSideUpgradeSlot,
-                            ))
-                            .with_children(|hcol| {
-                                for upgrade in HQ_SIDE_TECH_UPGRADES.into_iter().filter(|u| {
-                                    tech_upgrade_available_for_faction(player_faction, *u)
-                                }) {
-                                    grid_tile!(
-                                        hcol,
-                                        icons.get(tech_upgrade_icon(player_faction, upgrade)),
-                                        &tech_upgrade_cost_badge(player_faction, upgrade),
-                                        GuiAction::ResearchTech(upgrade),
                                         48.0,
                                         upgrade,
                                     );
@@ -4467,7 +4394,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             spawn_fixed_card_cells(card, true);
         });
 
-    commands.insert_resource(SpawnedHudFaction(player_faction));
+    commands.insert_resource(SpawnedHudFaction(player_faction, card_table::active()));
 }
 
 /// Rebuilds the army-specific bottom HUD (commander title, crest watermark, HQ research
@@ -4491,7 +4418,9 @@ pub fn sync_hud_faction_rebuild(
         .map(|p| p.faction)
         .unwrap_or(Faction::Soviet);
     let was = laid_out.map_or(HudLayout::default(), |l| l.0);
-    if spawned.as_ref().map(|s| s.0) == Some(live_faction) && was == layout {
+    // Other mods can put a tile in the other panel.
+    let same_table = |s: &SpawnedHudFaction| std::sync::Arc::ptr_eq(&s.1, &card_table::active());
+    if spawned.is_some_and(|s| s.0 == live_faction && same_table(&s)) && was == layout {
         return;
     }
     for ent in &roots {
@@ -9908,16 +9837,14 @@ fn selection_grenade_tile(
         .map(|s| grenade_tile(&world.stats, faction, s.role, &s.display_name))
 }
 
-/// HQ research that lives in the Headquarters side upgrade slot, not the 4x3 grid.
-const HQ_SIDE_TECH_UPGRADES: [TechUpgrade; 1] = [TechUpgrade::FieldMedics];
-
-/// HQ research tiles of the 4x3 grid's second row: the single combined Soviet Conscript
-/// Grenade Package, and the British Field Headquarters' Platoon Command Post and Weapon
-/// Racks. Each army sees only its own ([`tech_upgrade_available_for_faction`]). The British
+/// HQ researches with a [`GuiAction::ResearchTech`] tile: the Soviet Field Infirmary and the
+/// single combined Conscript Grenade Package, and the British Field Headquarters' Platoon
+/// Command Post and Weapon Racks. Each army sees only its own ([`tech_upgrade_available_for_faction`]). The British
 /// Company Command Post moved to the Platoon Command Post card (a
 /// [`GuiAction::ResearchBuildingTech`] tile). `TechUpgrade::AtGrenades` is only a legacy
 /// alias of the package and never gets a tile.
-const HQ_GRID_TECH_UPGRADES: [TechUpgrade; 3] = [
+const HQ_TECH_UPGRADES: [TechUpgrade; 4] = [
+    TechUpgrade::FieldMedics,
     TechUpgrade::Molotov,
     TechUpgrade::BritishPlatoonPost,
     TechUpgrade::BritishWeaponRacks,
@@ -9926,13 +9853,13 @@ const HQ_GRID_TECH_UPGRADES: [TechUpgrade; 3] = [
 /// Every research tile `faction`'s buildings have, as `(action, icon, price)`: the Headquarters'
 /// own first, then the other buildings'. [`sync_command_card_context`] shows the focused
 /// building's, in the upgrade column or, for a new command post, in the grid
-/// ([`card_cells::in_upgrade_column`]). The Soviet Field Infirmary has the HQ side slot.
+/// ([`card_cells::in_upgrade_column`]).
 fn building_researches(faction: Faction) -> Vec<(GuiAction, &'static str, String)> {
     let mut out: Vec<(GuiAction, &'static str, String)> = hq_faction_techs(faction)
         .iter()
         .map(|&tech| (GuiAction::ResearchFactionTech(tech), faction_tech_icon(tech), faction_tech_cost_label(tech)))
         .collect();
-    out.extend(HQ_GRID_TECH_UPGRADES.into_iter().filter(|u| tech_upgrade_available_for_faction(faction, *u)).map(|u| {
+    out.extend(HQ_TECH_UPGRADES.into_iter().filter(|u| tech_upgrade_available_for_faction(faction, *u)).map(|u| {
         (GuiAction::ResearchTech(u), tech_upgrade_icon(faction, u), tech_upgrade_cost_badge(faction, u))
     }));
     out.extend(
@@ -9941,6 +9868,30 @@ fn building_researches(faction: Faction) -> Vec<(GuiAction, &'static str, String
             .map(|tech| (GuiAction::ResearchBuildingTech(tech), tech.icon_symbol(), building_tech_cost_label(tech))),
     );
     out
+}
+
+/// The tiles of `faction`'s buildings and structures in the column left of the grid, as `(action,
+/// icon, price)`, in retail's order ([`card_cells::column_rank`]). [`sync_command_card_context`]
+/// shows the focused one's.
+fn upgrade_column_tiles(faction: Faction) -> Vec<(GuiAction, &'static str, String)> {
+    use poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade as Assembly;
+    let mut tiles = building_researches(faction);
+    tiles.retain(|(action, ..)| card_cells::in_upgrade_column(*action));
+    tiles.extend(
+        [(Assembly::RetreatPoint, FORWARD_ASSEMBLY_RETREAT_ICON), (Assembly::MedicStation, FORWARD_ASSEMBLY_MEDIC_ICON)]
+            .map(|(up, icon)| (GuiAction::UpgradeForwardAssembly(up), icon, forward_assembly_price_label(up))),
+    );
+    tiles.extend(BUNKER_UPGRADE_TILES.map(|up| {
+        (GuiAction::UpgradeBunker(up), bunker_upgrade_icon(faction, up), BUNKER_UPGRADE_BADGE.to_string())
+    }));
+    tiles.extend([
+        (GuiAction::UpgradeAssemblyRepair, ASSEMBLY_REPAIR_ICON, assembly_repair_price_label()),
+        (GuiAction::UpgradeMortarPit, SECOND_MORTAR_ICON, second_mortar_price_label()),
+        (GuiAction::FortifyEmplacement, IMPROVED_FORTIFICATION_ICON, fortify_price_label()),
+    ]);
+    let table = card_table::active();
+    tiles.sort_by_key(|(action, ..)| card_cells::column_rank(&table, faction, *action));
+    tiles
 }
 
 /// Whether `upgrade` belongs on `faction`'s Headquarters command card.
@@ -26714,20 +26665,9 @@ mod m9_w3_lane_b_hud_tests {
         );
         assert!(
             !base_actions.contains(&GuiAction::ResearchTech(TechUpgrade::FieldMedics)),
-            "Field Medics moved out of the 4x3 grid into the HQ side upgrade slot"
+            "Field Medics is no tile of the 4x3 grid"
         );
-        let hq_side = w
-            .iter_entities()
-            .find(|e| e.contains::<HqSideUpgradeSlot>())
-            .expect("HqSideUpgradeSlot spawned")
-            .id();
-        let mut side_actions = Vec::new();
-        collect_descendant_actions(w, hq_side, &mut side_actions);
-        assert_eq!(
-            side_actions,
-            vec![GuiAction::ResearchTech(TechUpgrade::FieldMedics)],
-            "main base HQ card exposes Field Medics in its side upgrade slot"
-        );
+        assert!(special_actions.contains(&GuiAction::ResearchTech(TechUpgrade::FieldMedics)));
 
         // 4. Engineer [V] PrimaryBuild menu contains HQ + T1-T4 construction buttons.
         let primary_build = w
@@ -27589,47 +27529,32 @@ mod m11_w3_lane_a_hud_tests {
     }
 
     #[test]
-    fn soviet_hq_medic_center_sits_in_the_side_slot_and_one_grenade_package_in_the_column() {
+    fn soviet_hq_has_its_field_infirmary_before_one_grenade_package_in_the_column() {
         let app = spawn_hud(Faction::Soviet);
         let w = app.world();
 
-        // Side slot: the 200 MP Field Infirmary, nothing else.
-        let side = tiles_under(w, root_with::<HqSideUpgradeSlot>(w));
-        assert_eq!(
-            side,
-            vec![(
-                GuiAction::ResearchTech(TechUpgrade::FieldMedics),
-                "200".to_string()
-            )],
-            "Soviet HQ Field Infirmary (200 MP) lives in the HQ side upgrade slot"
-        );
-
-        // Upgrade column (retail's place for it, #95): ONE combined Grenade Package (150 MP /
-        // 15 Fuel), no AT duplicate, no medics. Nothing of it on the 4x3 grid.
+        // The upgrade column (retail's place for them, #95) in retail's order (#175): the Field
+        // Infirmary (200 MP) at position 1, ONE combined Grenade Package (150 MP / 15 Fuel) at 3,
+        // no AT duplicate. Nothing of it on the 4x3 grid.
         let on_grid = tiles_under(w, root_with::<CommandGridBase>(w));
         assert!(!on_grid.iter().any(|(a, _)| matches!(a, GuiAction::ResearchTech(_))), "{on_grid:?}");
         let grid = tiles_under(w, root_with::<SpecialUpgradeColumn>(w));
-        let research: Vec<&(GuiAction, String)> = grid
+        let research: Vec<(GuiAction, &str)> = grid
             .iter()
             .filter(|(a, _)| matches!(a, GuiAction::ResearchTech(_)))
+            .map(|(a, price)| (*a, price.as_str()))
             .collect();
         assert_eq!(
             research,
-            vec![&(
-                GuiAction::ResearchTech(TechUpgrade::Molotov),
-                "150/15".to_string()
-            )],
-            "exactly one combined Molotov + AT Grenade Package tile beside the HQ grid"
+            [
+                (GuiAction::ResearchTech(TechUpgrade::FieldMedics), "200"),
+                (GuiAction::ResearchTech(TechUpgrade::Molotov), "150/15"),
+            ]
         );
         assert!(
             !grid
                 .iter()
                 .any(|(a, _)| *a == GuiAction::ResearchTech(TechUpgrade::AtGrenades))
-        );
-        assert!(
-            !grid
-                .iter()
-                .any(|(a, _)| *a == GuiAction::ResearchTech(TechUpgrade::FieldMedics))
         );
         assert_eq!(
             TechUpgrade::Molotov.cost_for_faction(Faction::Soviet),
@@ -27653,21 +27578,7 @@ mod m11_w3_lane_a_hud_tests {
         assert_eq!(title, TechUpgrade::FieldMedics.label(Faction::Soviet));
         assert!(body.contains("200 MP"), "{body}");
 
-        // Only the Soviet side slot carries a medic (200 MP); the other four are hidden.
         for fac in FACTIONS {
-            let app = spawn_hud(fac);
-            let w = app.world();
-            let side_root = root_with::<HqSideUpgradeSlot>(w);
-            let side = tiles_under(w, side_root);
-            if fac == Faction::Soviet {
-                let (mp, _, _) = TechUpgrade::FieldMedics.cost_for_faction(fac);
-                assert_eq!(side.len(), 1, "{fac:?}");
-                assert_eq!(side[0].1, format!("{mp:.0}"), "{fac:?}");
-                assert_ne!(w.get::<Node>(side_root).unwrap().display, Display::None);
-            } else {
-                assert!(side.is_empty(), "{fac:?} side slot: {side:?}");
-                assert_eq!(w.get::<Node>(side_root).unwrap().display, Display::None);
-            }
             assert_eq!(
                 tech_upgrade_available_for_faction(fac, TechUpgrade::Molotov),
                 fac == Faction::Soviet
@@ -28295,10 +28206,7 @@ mod m12_w3_lane_a_british_hud_tests {
             research(root_with::<SpecialUpgradeColumn>(w)),
             [(GuiAction::ResearchTech(TechUpgrade::BritishWeaponRacks), "100/15".to_string())]
         );
-        // Side slot: only the Soviet HQ carries a medic upgrade; the British one is hidden.
-        let side_root = root_with::<HqSideUpgradeSlot>(w);
-        assert!(tiles_under(w, side_root).is_empty());
-        assert_eq!(w.get::<Node>(side_root).unwrap().display, Display::None);
+        // Only the Soviet HQ carries a medic upgrade.
         assert!(!tech_upgrade_available_for_faction(
             Faction::British,
             TechUpgrade::FieldMedics
@@ -28374,8 +28282,7 @@ mod m12_w3_lane_a_british_hud_tests {
                 .filter(|(a, _)| matches!(a, GuiAction::ResearchTech(_)))
                 .count();
             let expected = match fac {
-                Faction::Soviet => 1,
-                Faction::British => 2,
+                Faction::Soviet | Faction::British => 2,
                 _ => 0,
             };
             assert_eq!(research, expected, "{fac:?} HQ research tiles");
@@ -28938,7 +28845,7 @@ mod m12_w3_lane_a_british_hud_tests {
             return;
         };
         let mut names: Vec<&str> = vec![COVER_ICON_HEAVY, COVER_ICON_LIGHT];
-        for up in HQ_GRID_TECH_UPGRADES {
+        for up in HQ_TECH_UPGRADES {
             names.push(tech_upgrade_icon(Faction::British, up));
         }
         for kind in FIELD_DEFENSE_KINDS {
@@ -29867,22 +29774,14 @@ mod milestone16_upgrades_and_icons_tests {
     }
 
     #[test]
-    fn only_the_soviet_hq_side_slot_shows_the_200_mp_field_infirmary() {
+    fn only_the_soviet_hq_shows_the_200_mp_field_infirmary() {
         for fac in FACTIONS {
             let app = spawn_hud(fac);
             let w = app.world();
-            let side_root = root_with::<HqSideUpgradeSlot>(w);
-            let side = tiles_under(w, side_root);
-            let display = w.get::<Node>(side_root).unwrap().display;
-            if fac == Faction::Soviet {
-                assert_eq!(side.len(), 1);
-                assert_eq!(side[0].0, GuiAction::ResearchTech(TechUpgrade::FieldMedics));
-                assert_eq!(side[0].2, "200");
-                assert_ne!(display, Display::None);
-            } else {
-                assert!(side.is_empty(), "{fac:?}: {side:?}");
-                assert_eq!(display, Display::None, "{fac:?}");
-            }
+            let mut column = tiles_under(w, root_with::<SpecialUpgradeColumn>(w));
+            column.retain(|t| t.0 == GuiAction::ResearchTech(TechUpgrade::FieldMedics));
+            let prices: Vec<&str> = column.iter().map(|t| t.2.as_str()).collect();
+            assert_eq!(prices, if fac == Faction::Soviet { vec!["200"] } else { vec![] }, "{fac:?}");
             assert_eq!(faction_has_hq_medics(fac), fac == Faction::Soviet);
         }
         assert_eq!(BuildingTech::SovietFieldInfirmary.cost(), (200.0, 0.0, 0.0));
@@ -30585,13 +30484,11 @@ mod milestone18_wave3_hud_tests {
     fn special_upgrade_slot_sits_at_the_top_of_its_panel() {
         let app = spawn_hud(Faction::Soviet);
         let w = app.world();
-        for root in [root_with::<SpecialUpgradeColumn>(w), root_with::<HqSideUpgradeSlot>(w)] {
-            let node = w.get::<Node>(root).expect("node");
-            assert_eq!(node.justify_content, JustifyContent::FlexStart);
-            assert_eq!(node.align_items, AlignItems::FlexStart);
-            assert_eq!(node.align_self, AlignSelf::FlexStart);
-            assert_eq!(node.margin.top, Val::Px(3.0));
-        }
+        let node = w.get::<Node>(root_with::<SpecialUpgradeColumn>(w)).expect("node");
+        assert_eq!(node.justify_content, JustifyContent::FlexStart);
+        assert_eq!(node.align_items, AlignItems::FlexStart);
+        assert_eq!(node.align_self, AlignSelf::FlexStart);
+        assert_eq!(node.margin.top, Val::Px(3.0));
     }
 
     #[test]
@@ -39903,7 +39800,6 @@ impl Plugin for M26HudPlugin {
                     crate::input::update_team_overlay_input,
                     sync_m41_hud,
                     team_status::paint_team_commanders,
-                    team_status::place_team_column,
                 )
                     .chain()
                     .after(handle_command_gui_clicks)

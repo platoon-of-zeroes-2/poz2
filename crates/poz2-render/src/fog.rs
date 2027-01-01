@@ -481,6 +481,7 @@ pub fn spawn_fog_shroud_over_ice(
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
+    image.texture_descriptor.label = Some("fog of war");
     image.sampler = shroud_sampler();
     let image_handle = images.add(image);
 
@@ -523,6 +524,7 @@ pub fn spawn_fog_shroud_over_ice(
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
+    territory_image.texture_descriptor.label = Some("territory lines");
     territory_image.sampler = shroud_sampler();
     let territory_image = images.add(territory_image);
     let territory_mesh = meshes.add(territory_placeholder_mesh());

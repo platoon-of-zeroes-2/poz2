@@ -44,6 +44,12 @@ fn parts(app: &mut App) -> Vec<Entity> {
     all
 }
 
+/// The modal's own window: the War Room keeps others, hidden.
+fn window_of(app: &mut App) -> Entity {
+    let is_window = |app: &App, e: Entity| app.world().get(e) == Some(&Skin::Window);
+    parts(app).into_iter().find(|e| is_window(app, *e)).expect("its window")
+}
+
 fn tiles(app: &mut App) -> Vec<(u8, Entity, Rect)> {
     let all = with::<M78Button>(app);
     let tile = |e: Entity| match app.world().get::<M78Button>(e) {
@@ -74,7 +80,7 @@ fn the_maps_fit((w, h): (f32, f32), scale: HudScale) {
             wear(&mut app, id);
             let what = format!("{w}x{h}, {}, {id:?}", mode.label());
             let screen = Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / app.world().resource::<UiScale>().0);
-            let window = with::<Skin>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&Skin::Window)).unwrap();
+            let window = window_of(&mut app);
             let window = rect_of(app.world(), window).unwrap();
             assert!(window.width() <= MODAL_W + 0.5 && window.height() <= screen.height() * 0.841, "{what}: {window:?}");
             assert!((window.center() - screen.center()).length() < 2.0, "{what}: in the middle");
@@ -153,7 +159,7 @@ fn the_window_of_the_maps_is_the_same_for_every_size() {
             for tab in 0..4 {
                 press(&mut app, M78Button::AmVetoTab(tab));
                 let what = format!("{w}x{h}, {id:?}, tab {tab}");
-                let window = with::<Skin>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&Skin::Window)).unwrap();
+                let window = window_of(&mut app);
                 frames.push((rect_of(app.world(), window).unwrap(), button_of(&mut app, M78Button::AmCloseVetoes)));
                 let grid = with::<VetoGrid>(&mut app)[0];
                 let grid = rect_of(app.world(), grid).unwrap();
@@ -170,7 +176,7 @@ fn the_window_of_the_maps_is_the_same_for_every_size() {
 fn the_window_does_not_shrink_with_an_empty_grid() {
     for (w, h) in SIZES {
         let mut app = open(w, h, TeamSize::ThreeVThree);
-        let window = with::<Skin>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&Skin::Window)).unwrap();
+        let window = window_of(&mut app);
         let before = rect_of(app.world(), window);
         let grid = with::<VetoGrid>(&mut app)[0];
         app.world_mut().entity_mut(grid).despawn_children();

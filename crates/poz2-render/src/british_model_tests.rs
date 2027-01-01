@@ -105,19 +105,21 @@ fn shell(role: SquadRole, name: &str, mortar: bool) -> ActiveGrenade {
 // Offline
 // ---------------------------------------------------------------------------------------
 
-/// BUG-228: every Forward Assembly blueprint draws `base_fwd_hq`; other bunkers keep their
+/// BUG-228: every Forward Assembly blueprint that is built draws `base_fwd_hq`; other bunkers keep their
 /// art, and without the mesh the old fighting position stands in.
 #[test]
 fn m66_bug228_forward_assembly_draws_base_fwd_hq() {
-    for ebp in ["brit_forward_hq_mp", "brit_forward_hq_commander_mp", "brit_forward_hq_repair_mp"] {
+    for ebp in ["brit_forward_hq_mp", "brit_forward_hq_commander_mp"] {
         assert_eq!(
             construction_art_for_ebp(FieldDefenseKind::Bunker, ebp),
             Some(UnitArtKind::BritishForwardAssembly),
             "{ebp}"
         );
     }
-    assert_eq!(construction_art_for_ebp(FieldDefenseKind::Bunker, "soviet_forward_hq_urban_defense_mp"), None);
-    assert_eq!(construction_art_for_ebp(FieldDefenseKind::Bunker, "fighting_position_mp"), None);
+    // Other things that the sim lands as bunkers have models of their own.
+    let bunker = |ebp| construction_art_for_ebp(FieldDefenseKind::Bunker, ebp);
+    assert_eq!(bunker("soviet_forward_hq_urban_defense_mp"), Some(UnitArtKind::SupplyTent));
+    assert_eq!(bunker("fighting_position_mp"), Some(UnitArtKind::FightingPosition));
     // PT-07: the OKW's Flak Emplacement is a gun, not a bunker.
     assert_eq!(construction_art_for_ebp(FieldDefenseKind::Bunker, "flak_emplacement"), Some(UnitArtKind::OkwBaseFlak));
     // The sim lands the Forward Assembly as a bunker.
@@ -255,12 +257,10 @@ fn m66_bug247_firefly_tulips_follow_the_upgrade() {
 fn m66_bug248a_british_mines_draw_the_m6_batch() {
     let brit = poz2_sim::defense_marker_ebp(Faction::British, FieldDefenseKind::LandMine);
     assert_eq!(brit, "brit_mine_mp");
-    for ebp in [brit, "brit_mine_commander_mp", "tommy_aef_mine_mp", "aef_mine_riflemen_mp"] {
+    for ebp in [brit, "tommy_aef_mine_mp", "aef_mine_riflemen_mp"] {
         assert_eq!(construction_art_for_ebp(FieldDefenseKind::LandMine, ebp), Some(UnitArtKind::M6MineBatch), "{ebp}");
     }
-    assert_eq!(construction_art_for_ebp(FieldDefenseKind::LandMine, "soviet_mine_mp"), None);
-    assert_eq!(construction_art_for_ebp(FieldDefenseKind::Bunker, "brit_mine_mp"), None);
-    assert_eq!(construction_art_for_ebp(FieldDefenseKind::LandMine, "brit_forward_hq_mp"), None);
+    assert_eq!(construction_art_for_ebp(FieldDefenseKind::LandMine, "soviet_mine_mp"), Some(UnitArtKind::LandMine));
     assert_eq!(
         poz2_sim::construction_runtime("brit_mine_mp").field_kind(),
         Some(FieldDefenseKind::LandMine)

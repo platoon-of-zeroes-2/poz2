@@ -84,7 +84,7 @@ fn travel(
         return;
     }
     let used = card.as_deref().and_then(CardUse::read).unwrap_or_default();
-    println!("MEMORY TOUR {:?}: {}", tour.stops[tour.at], used.summary(8));
+    println!("MEMORY TOUR {:?}: {}", tour.stops[tour.at], used.summary(16));
     tour.seen.push(used.used);
     tour.at += 1;
     tour.here_for = 0.0;

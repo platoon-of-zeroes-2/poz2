@@ -190,7 +190,7 @@ fn folders(army: Faction) -> &'static [&'static str] {
 const ALL: [Faction; 5] = [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw, Faction::British];
 
 /// What lies in the folder of one army and is fielded by others too: Lend-Lease, or captured.
-const LENT: [(UnitArtKind, &[Faction]); 15] = [
+const LENT: [(UnitArtKind, &[Faction]); 17] = [
     (UnitArtKind::GermanTank, &[Faction::Wehrmacht]),
     (UnitArtKind::GermanPanther, &[Faction::Wehrmacht]),
     (UnitArtKind::GermanAssaultGrenadier, &[Faction::Wehrmacht]),
@@ -206,6 +206,8 @@ const LENT: [(UnitArtKind, &[Faction]); 15] = [
     (UnitArtKind::BritishAtGun, &[Faction::British]),
     (UnitArtKind::BritishFlamethrower, &[Faction::British]),
     (UnitArtKind::FightingPosition, &[Faction::British]),
+    (UnitArtKind::GermanStg44, &[Faction::Wehrmacht]),
+    (UnitArtKind::SupplyTent, &[Faction::Soviet]),
 ];
 
 /// What lies there as well, and is laid, thrown or dropped by everybody.

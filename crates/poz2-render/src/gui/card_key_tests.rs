@@ -105,30 +105,27 @@ fn no_key_twice(tiles: &[(GuiAction, String)]) {
     assert_eq!(keys.len(), tiles.len(), "one key on two tiles: {tiles:?}");
 }
 
-/// The Soviet headquarters has a tile in both columns beside the card: the left one gets the first
-/// free key, in every match.
+/// The first tile of the upgrade column gets the first free key, in every match: the Soviet
+/// headquarters' Field Infirmary, then its Grenade Package.
 #[test]
-fn the_column_on_the_left_picks_its_key_first() {
+fn the_first_tile_of_the_column_picks_its_key_first() {
     let w = world(Faction::Soviet);
     let hq = w.buildings.iter().find(|b| b.owner == 0 && b.kind == BuildingKind::Hq).unwrap().id;
     let ctrl = PlayerControlState { selected_building: Some(hq), ..Default::default() };
     let mut app = key_app(w, ctrl, HotkeyPreset::GridDefault);
     let world = app.world_mut();
     let mut letters = world.query::<(&TileRetailLetter, &ChildOf)>();
-    let mut tiles = [Vec::new(), Vec::new()];
+    let mut tiles = Vec::new();
     for (letter, tile) in letters.iter(world) {
         let column = world.get::<ChildOf>(tile.parent()).map(|c| world.entity(c.parent()));
-        let (Some(slot), Some(column)) = (letter.0, column) else { continue };
-        let place = UPGRADE_KEY_SLOTS.iter().position(|s| *s == slot).unwrap();
-        if column.contains::<SpecialUpgradeColumn>() {
-            tiles[0].push(place);
-        } else if column.contains::<HqSideUpgradeSlot>() {
-            tiles[1].push(place);
+        if let (Some(slot), true) = (letter.0, column.is_some_and(|c| c.contains::<SpecialUpgradeColumn>())) {
+            let place = UPGRADE_KEY_SLOTS.iter().position(|s| *s == slot).unwrap();
+            tiles.push((place, *world.get::<GuiAction>(tile.parent()).unwrap()));
         }
     }
-    let [left, right] = &tiles;
-    assert!(!left.is_empty() && !right.is_empty(), "{tiles:?}");
-    assert!(left.iter().max() < right.iter().min(), "{tiles:?}");
+    tiles.sort_by_key(|(place, _)| *place);
+    let order: Vec<GuiAction> = tiles.into_iter().map(|(_, action)| action).collect();
+    assert_eq!(order, [TechUpgrade::FieldMedics, TechUpgrade::Molotov].map(GuiAction::ResearchTech));
 }
 
 #[test]

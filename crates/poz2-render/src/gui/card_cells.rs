@@ -13,7 +13,8 @@
 
 use crate::ui_button::Button;
 use super::*;
-use super::retail_card_cells as table;
+use super::card_table::{self, CardTable, Row};
+use std::sync::Arc;
 
 /// Marks the one container of a panel whose tiles [`sync_cell_panels`] places.
 #[derive(Component)]
@@ -40,7 +41,6 @@ fn emplacement_ability_stem(ability: poz2_sim::construction::emplacement_abiliti
     }
 }
 
-#[cfg(test)]
 pub(super) fn structure_ability_stems() -> impl Iterator<Item = &'static str> {
     use poz2_sim::construction::emplacement_abilities::EmplacementAbility as E;
     [
@@ -62,19 +62,20 @@ pub fn cell_slot(cell: u32) -> Option<usize> {
     ((1..=3).contains(&row) && (1..=4).contains(&column)).then(|| (row - 1) * 4 + column - 1)
 }
 
-fn cell_of(rows: &[(&str, &str, u8)], owner: &str, stem: &str) -> Option<usize> {
-    rows.iter().find(|r| r.0 == owner && r.1 == stem).and_then(|r| cell_slot(r.2.into()))
+fn cell_of(rows: &[Row], owner: &str, stem: &str) -> Option<usize> {
+    CardTable::cell(rows, owner, stem).and_then(|cell| cell_slot(cell.into()))
 }
 
-fn cells_of(rows: &[(&str, &str, u8)], owner: &str) -> Vec<usize> {
+fn cells_of(rows: &[Row], owner: &str) -> Vec<usize> {
     rows.iter().filter(|r| r.0 == owner).filter_map(|r| cell_slot(r.2.into())).collect()
 }
 
 /// The grid slot of the button that opens `builder`'s base structures or field defenses.
 pub fn menu_button_slot(builder: &str, base_structures: bool) -> Option<usize> {
-    table::MENU_CELLS
+    card_table::active()
+        .menus
         .iter()
-        .find(|(squad, menu, _)| *squad == builder && (*menu == BASE_STRUCTURES) == base_structures)
+        .find(|(squad, menu, _)| squad == builder && (menu == BASE_STRUCTURES) == base_structures)
         .and_then(|(_, _, cell)| cell_slot((*cell).into()))
 }
 
@@ -94,8 +95,8 @@ pub fn trained_squad(world: &poz2_sim::SimWorld, faction: Faction, action: GuiAc
     })
 }
 
-/// The upgrade a research tile buys.
-fn research_stem(action: GuiAction) -> Option<&'static str> {
+/// The upgrade a building's research tile buys.
+pub(super) fn research_stem(action: GuiAction) -> Option<&'static str> {
     Some(match action {
         GuiAction::ResearchBuildingTech(tech) => tech.retail_blueprint(),
         GuiAction::ResearchFactionTech(tech) => tech.retail_blueprint(),
@@ -111,6 +112,30 @@ fn research_stem(action: GuiAction) -> Option<&'static str> {
     })
 }
 
+/// The upgrade a tile of a building's or a structure's card buys, `None` for a squad's.
+pub(super) fn upgrade_stem(faction: Faction, action: GuiAction) -> Option<&'static str> {
+    use poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade as A;
+    Some(match action {
+        GuiAction::UpgradeBunker(BunkerUpgrade::Mg) if faction == Faction::UsForces => "fighting_position_mg_addition_mp",
+        GuiAction::UpgradeBunker(BunkerUpgrade::Mg) => "bunker_mg42_addition_mp",
+        GuiAction::UpgradeBunker(BunkerUpgrade::Medic) => "bunker_medic_station_mp",
+        GuiAction::UpgradeBunker(BunkerUpgrade::Command) => "bunker_command_mp",
+        GuiAction::UpgradeForwardAssembly(A::RetreatPoint) => "fwd_hq_retreat_mp",
+        GuiAction::UpgradeForwardAssembly(A::MedicStation) => "advanced_assembly_research_medics_mp",
+        GuiAction::UpgradeAssemblyRepair => "advanced_assembly_research_repair_mp",
+        GuiAction::UpgradeMortarPit => "mortar_pit_second_mortar",
+        // Retail's own spelling.
+        GuiAction::FortifyEmplacement => "improved_fortifcation_squad",
+        _ => return research_stem(action),
+    })
+}
+
+/// Where a building's or a structure's tile comes in the upgrade column (#175): by `ui_position`,
+/// and those that share one as their building lists them. What retail has no place for is last.
+pub(super) fn column_rank(table: &CardTable, faction: Faction, action: GuiAction) -> (u8, usize) {
+    upgrade_stem(faction, action).and_then(|stem| table.column_rank(stem)).unwrap_or((u8::MAX, usize::MAX))
+}
+
 /// Whether retail keeps this tile in the column left of the grid (`ui_group
 /// unit_upgrade_panel`): what a squad, a building or a structure is upgraded with. The new
 /// command posts are researches too, but sit in the grid.
@@ -124,7 +149,7 @@ pub fn in_upgrade_column(action: GuiAction) -> bool {
         | GuiAction::UpgradeAssemblyRepair
         | GuiAction::UpgradeMortarPit
         | GuiAction::FortifyEmplacement => true,
-        _ => research_stem(action).is_some_and(|stem| !table::GRID_RESEARCH_CELLS.iter().any(|r| r.1 == stem)),
+        _ => research_stem(action).is_some_and(|stem| !card_table::active().in_grid(stem)),
     }
 }
 
@@ -208,6 +233,7 @@ pub fn build_menu_layout(wishes: &[CellWish], reserved: &[usize], page: usize) -
 
 /// What the open card needs to know to place its tiles.
 pub struct CardCells<'a> {
+    table: Arc<CardTable>,
     world: &'a poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
     faction: Faction,
@@ -242,6 +268,7 @@ impl<'a> CardCells<'a> {
         let focus = retail_build_focus_squad(world, pid, ctrl);
         squads.sort_by_key(|id| (Some(*id) != focus, *id));
         Self {
+            table: card_table::active(),
             world,
             pid,
             faction,
@@ -266,13 +293,13 @@ impl<'a> CardCells<'a> {
     pub fn reserved(&self) -> Vec<usize> {
         match self.mode {
             CommandGridMode::Base => {
-                let mut cells = cells_of(table::PRODUCTION_CELLS, self.building);
-                cells.extend(cells_of(table::GRID_RESEARCH_CELLS, self.building));
+                let mut cells = cells_of(&self.table.production, self.building);
+                cells.extend(cells_of(&self.table.grid_research, self.building));
                 cells
             }
-            CommandGridMode::PrimaryBuild => cells_of(table::BASE_STRUCTURE_CELLS, &self.base_builder),
+            CommandGridMode::PrimaryBuild => cells_of(&self.table.base_structures, &self.base_builder),
             CommandGridMode::SecondaryBuild => {
-                self.field_rows.iter().filter_map(|v| cell_slot(v.spec.ui_pos_raw)).collect()
+                self.field_rows.iter().filter_map(|v| self.construction_wish(v).slot).collect()
             }
             _ => Vec::new(),
         }
@@ -282,20 +309,19 @@ impl<'a> CardCells<'a> {
     /// construction menu.
     pub fn wish(&self, action: GuiAction) -> Option<CellWish> {
         let ability = |stem: &str| {
-            let row = table::STRUCTURE_ABILITY_CELLS.iter().find(|r| r.0 == stem);
-            CellWish::at(row.and_then(|r| cell_slot(r.1.into())))
+            CellWish::at(self.table.ability(stem).and_then(|cell| cell_slot(cell.into())))
         };
         Some(match action {
             GuiAction::BuildStructure(kind) => {
                 let ebp = poz2_sim::building_marker_ebp(self.faction, kind)?;
-                CellWish::at(cell_of(table::BASE_STRUCTURE_CELLS, &self.base_builder, ebp))
+                CellWish::at(cell_of(&self.table.base_structures, &self.base_builder, ebp))
             }
             GuiAction::BuildDefense(kind) => {
                 // Engineers with a base structures menu find the supply caches there.
                 let ebp = poz2_sim::defense_marker_ebp(self.faction, kind);
                 let base = kind
                     .is_resource_cache()
-                    .then(|| cell_of(table::BASE_STRUCTURE_CELLS, &self.base_builder, ebp))
+                    .then(|| cell_of(&self.table.base_structures, &self.base_builder, ebp))
                     .flatten()
                     .filter(|_| self.ctrl.selected.iter().any(|id| opens_production_buildings(self.world, *id)));
                 match (self.mode, base) {
@@ -305,13 +331,13 @@ impl<'a> CardCells<'a> {
                         .field_rows
                         .iter()
                         .filter(|v| retail_construction_field_kind(&v.spec.ebp) == Some(kind))
-                        .map(construction_wish)
+                        .map(|v| self.construction_wish(v))
                         .min_by(|a, b| a.rank.cmp(&b.rank))
                         .unwrap_or_default(),
                 }
             }
             GuiAction::BuildRetailConstruction(i) => {
-                self.retail_build.entries.get(i).map(construction_wish).unwrap_or_default()
+                self.retail_build.entries.get(i).map(|v| self.construction_wish(v)).unwrap_or_default()
             }
             GuiAction::EmplacementAbility(i) => {
                 let view = crate::input::emplacement_ability_view(self.world, self.pid, self.ctrl.selected_defense, i);
@@ -330,10 +356,14 @@ impl<'a> CardCells<'a> {
                 if let Some(squad) = trained_squad(self.world, self.faction, action) {
                     let commander = matches!(action, GuiAction::TrainDoctrineTank(_))
                         || poz2_sim::commander_build(&squad).is_some();
-                    let slot = cell_of(table::PRODUCTION_CELLS, self.building, &squad);
+                    let slot = cell_of(&self.table.production, self.building, &squad);
                     CellWish { slot, rank: CellRank { locked: false, commander, stem: squad } }
                 } else if let Some(stem) = research_stem(action) {
-                    let slot = cell_of(table::GRID_RESEARCH_CELLS, self.building, stem);
+                    let research = &self.table.grid_research;
+                    // POZ2 offers the Company Command Post on the card of the post before it, and
+                    // the US Forces posts at their headquarters: there they keep the cell too.
+                    let elsewhere = || cell_slot(research.iter().find(|r| r.1 == stem)?.2.into());
+                    let slot = cell_of(research, self.building, stem).or_else(elsewhere);
                     // A unit keeps its cell from the research that sends for it.
                     CellWish { slot, rank: CellRank { locked: true, commander: false, stem: stem.to_string() } }
                 } else {
@@ -342,16 +372,17 @@ impl<'a> CardCells<'a> {
             }
         })
     }
-}
 
-fn construction_wish(view: &poz2_sim::RetailConstructionView) -> CellWish {
-    CellWish {
-        slot: cell_slot(view.spec.ui_pos_raw),
-        rank: CellRank {
-            locked: !view.unlocked,
-            commander: !view.spec.req_upgrades.is_empty(),
-            stem: view.spec.ebp.clone(),
-        },
+    fn construction_wish(&self, view: &poz2_sim::RetailConstructionView) -> CellWish {
+        let listed = CardTable::cell(&self.table.field_defenses, &view.builder_sbps, &view.spec.ebp);
+        CellWish {
+            slot: cell_slot(listed.map_or(view.spec.ui_pos_raw, u32::from)),
+            rank: CellRank {
+                locked: !view.unlocked,
+                commander: !view.spec.req_upgrades.is_empty(),
+                stem: view.spec.ebp.clone(),
+            },
+        }
     }
 }
 

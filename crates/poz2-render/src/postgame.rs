@@ -1896,8 +1896,10 @@ fn blueprint_image(bytes: Vec<u8>) -> Image {
         TextureDimension::D2,
         bytes,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        // Until the page is opened ([`crate::on_first_use`]).
+        RenderAssetUsages::MAIN_WORLD,
     );
+    image.texture_descriptor.label = Some("post-game graph");
     // Filtered: the raster is drawn at about half its size at 1080p (BUG-436).
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         mag_filter: ImageFilterMode::Linear,
@@ -1912,7 +1914,9 @@ fn write_graph_bytes(image: &mut Image, bytes: Vec<u8>) {
     if crate::engine_helpers::pixels(image).len() == bytes.len() {
         image.data = Some(bytes);
     } else {
+        let usage = image.asset_usage;
         *image = blueprint_image(bytes);
+        image.asset_usage = usage;
     }
 }
 

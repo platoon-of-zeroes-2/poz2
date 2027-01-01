@@ -46,16 +46,18 @@ use super::friends_ui;
 use super::host_mode::{self, HostMode, HostSwitch};
 use super::player_auth::{AuthState, PlayerAuth, is_social, starts_search};
 use super::{
-    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyState, MODAL_SCRIM, MUTED,
-    NetMode, PANEL_BG, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, ai_level_tier, button_hover_style, host_match,
-    join_match, map_names::map_name, set_display, spawn_paper_header, widgets,
+    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyState, MUTED,
+    NetMode, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, ai_level_tier, button_hover_style, host_match,
+    join_match, map_names::map_name, set_display, widgets, window,
 };
 use crate::party_and_ladder::{self, Sheet, SocialState};
 use crate::player_cards::{MatchFoundAlert, PlayerCardRegistry, PlayerCardView};
 use crate::player_names::is_own_name;
 use crate::site_ladder::{SiteLadder, merged, record_label};
 use crate::ui_button::{Button, Interaction};
-use crate::ui_chrome::{Chrome, NoChrome, Plate, Side};
+use crate::ui_chrome::Side;
+use crate::ui_theme::{Face, ThemedButton, hairline};
+use super::war_room::segment;
 use widgets::row;
 
 /// Rows the Browse Matches list shows.
@@ -1410,7 +1412,13 @@ fn poll_browser(online: &mut OnlineState, lobby: &mut LobbyState) {
             online.browser_status = if result.asked == 0 {
                 "No servers to ask: set a server address, or a community directory (POZ2_SERVER_DIRECTORY).".into()
             } else {
-                let mut line = format!("{} match(es) from {answered} of {} server(s).", online.rows.len(), result.asked);
+                let found = match online.rows.len() {
+                    0 => "No matches".to_string(),
+                    1 => "1 match".to_string(),
+                    n => format!("{n} matches"),
+                };
+                let servers = if result.asked == 1 { "server" } else { "servers" };
+                let mut line = format!("{found} from {answered} of {} {servers}.", result.asked);
                 if let Some((name, err)) = result.failed.first() {
                     line.push_str(&format!(" {name}: {err}"));
                 }
@@ -2217,15 +2225,15 @@ pub struct M78BrowserRow(pub u8);
 pub struct M78PostgameBadge;
 
 const BROWSER_COLS: [(&str, f32); 9] = [
-    ("Server", 120.0),
-    ("Match", 150.0),
-    ("Host", 100.0),
-    ("Map", 150.0),
-    ("Mode", 44.0),
+    ("Server", 150.0),
+    ("Match", 180.0),
+    ("Host", 120.0),
+    ("Map", 180.0),
+    ("Mode", 50.0),
     ("Players", 60.0),
-    ("Ping", 52.0),
-    ("Build", 104.0),
-    ("Status", 72.0),
+    ("Ping", 62.0),
+    ("Build", 114.0),
+    ("Status", 80.0),
 ];
 
 fn text_node(parent: &mut ChildSpawnerCommands<'_>, text: &str, size: f32, color: Color, role: Option<M78Text>, width: Option<f32>) {
@@ -2319,29 +2327,33 @@ pub struct LobbyRoomCode;
 
 /// Straight to a server or a host whose address one knows, and the captains' draft.
 fn spawn_direct_rows(m: &mut ChildSpawnerCommands<'_>) {
-    use super::{LobbyButton, LobbyTextRole, M41LobbyButton, M41LobbyText, plain_text, spawn_button, spawn_m41_button};
-    m.spawn(row(6.0)).with_children(|r| {
-        text_node(r, "DIRECT SERVER", 12.0, BRASS, None, Some(118.0));
-        let addr = Some(M41LobbyText::ServerAddr);
-        spawn_m41_button(r, M41LobbyButton::ServerAddr, addr, super::DEFAULT_SERVER_ADDR, Val::Px(250.0), 30.0, 12.0);
-        spawn_m41_button(r, M41LobbyButton::ServerConnect, None, "Connect", Val::Px(100.0), 30.0, 12.0);
-        spawn_m41_button(r, M41LobbyButton::ServerSelfHost, None, "Self-Host Server", Val::Px(150.0), 30.0, 12.0);
-        spawn_m41_button(r, M41LobbyButton::OpenDraft, None, "Captains Draft", Val::Px(150.0), 30.0, 12.0);
+    use super::{LobbyButton, LobbyTextRole, M41LobbyButton, plain_text, spawn_button, spawn_m41_button};
+    let named = |r: &mut ChildSpawnerCommands<'_>, words: &str| widgets::text(r, words, 15.0, BRASS, Some(130.0), Face::Display);
+    m.spawn(row(8.0)).with_children(|r| {
+        named(r, "DIRECT SERVER");
+        super::draft_modal::spawn_server_buttons(r);
+        window::grow(r);
+        let draft = (M41LobbyButton::OpenDraft, ThemedButton::Tool);
+        spawn_m41_button(r, draft, None, "CAPTAINS' DRAFT", Val::Px(160.0), 34.0, 16.0);
     });
-    m.spawn(row(6.0)).with_children(|r| {
-        text_node(r, "LAN OR ADDRESS", 12.0, BRASS, None, Some(118.0));
+    m.spawn(row(8.0)).with_children(|r| {
+        named(r, "LAN OR ADDRESS");
         let addr = Some(LobbyTextRole::JoinAddr);
-        spawn_button(r, LobbyButton::JoinAddr, "", addr, Val::Px(250.0), 30.0, 12.0, FIELD_BG, STEEL_EDGE);
-        spawn_button(r, LobbyButton::Join, "Join", None, Val::Px(100.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
-        spawn_button(r, LobbyButton::Host, "Host on LAN", None, Val::Px(150.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
+        spawn_button(r, LobbyButton::JoinAddr, "", addr, Val::Px(280.0), 34.0, 16.0, FIELD_BG, STEEL_EDGE);
+        let mut tool = |button: LobbyButton, label, width| {
+            spawn_button(r, (button, ThemedButton::Tool), label, None, Val::Px(width), 34.0, 16.0, ROW_BG, STEEL_EDGE);
+        };
+        tool(LobbyButton::Join, "JOIN", 110.0);
+        tool(LobbyButton::Host, "HOST ON LAN", 170.0);
+        r.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), overflow: Overflow::clip(), ..default() })
+            .with_children(|news| plain_text(news, "", 14.0, PAPER, LobbyTextRole::Status));
     });
-    plain_text(m, "", 12.0, PAPER, LobbyTextRole::Status);
 }
 
 /// Whether *Host Match* keeps the lobby to the AI, lists it for everyone or gives it a room code.
 fn spawn_host_toggle(r: &mut ChildSpawnerCommands<'_>) {
     for mode in HostMode::ALL {
-        button(r, M78Button::HostAs(mode), mode.label(), None, Val::Px(78.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
+        segment(r, M78Button::HostAs(mode), mode.label(), Val::Px(92.0), 40.0, 19.0);
     }
 }
 
@@ -2367,159 +2379,91 @@ pub(crate) fn chosen(online: &OnlineState, b: M78Button) -> bool {
     }
 }
 
-/// The riveted frame of an online window.
-#[derive(Component)]
-pub(crate) struct OnlineFrame;
-
-/// The dark sheet in it that everything is written on: the steel plate has a bright seam down
-/// its middle, which stood behind the text as a white stripe.
-#[derive(Component)]
-pub(crate) struct OnlineSlate;
-
-/// Width of the frame that shows round [`OnlineSlate`], px.
-pub(crate) const ONLINE_FRAME_PX: f32 = 12.0;
-
-fn modal_scrim(root: &mut ChildSpawnerCommands<'_>, layer: M78Layer, width: f32, body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
-    root.spawn((
-        layer,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            display: Display::None,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BackgroundColor(MODAL_SCRIM),
-        ZIndex(209),
-        GlobalZIndex(209),
-        FocusPolicy::Block,
-    ))
-    .with_children(|scrim| {
-        scrim
-            .spawn((
-                OnlineFrame,
-                Node {
-                    width: Val::Px(width),
-                    max_width: Val::Percent(96.0),
-                    max_height: Val::Percent(94.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Stretch,
-                    padding: UiRect::all(Val::Px(ONLINE_FRAME_PX)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                Chrome::Plate(Plate::Window),
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(STEEL_EDGE),
-            ))
-            .with_children(|frame| {
-                frame
-                    .spawn((
-                        OnlineSlate,
-                        Node {
-                            min_height: Val::Px(0.0),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Stretch,
-                            padding: UiRect::all(Val::Px(8.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            row_gap: Val::Px(6.0),
-                            overflow: Overflow::clip(),
-                            ..default()
-                        },
-                        NoChrome,
-                        BackgroundColor(crate::gui::OPTIONS_SLATE),
-                        BorderColor::all(Color::srgba(0.01, 0.012, 0.016, 0.95)),
-                    ))
-                    .with_children(body);
-            });
-    });
-}
-
 /// The Custom Matches window and the Automatch War Room, children of the lobby root.
 pub fn spawn_online_modals(root: &mut ChildSpawnerCommands<'_>) {
-    modal_scrim(root, M78Layer::Browser, 1134.0, |m| {
-        spawn_paper_header(m, "BROWSE MATCHES");
-        m.spawn(row(6.0)).with_children(|r| {
-            for (i, label) in ["All", "1v1", "2v2", "3v3", "4v4"].into_iter().enumerate() {
-                button(r, M78Button::BrowserMode(i as u8), label, None, Val::Px(58.0), 30.0, 13.0, ROW_BG, STEEL_EDGE);
-            }
-            button(r, M78Button::BrowserOpenOnly, "Open only: Off", Some(M78Text::BrowserOpenOnly), Val::Px(130.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
-            r.spawn((
-                Button,
-                M78Button::BrowserSearch,
-                Node {
-                    flex_grow: 1.0,
-                    height: Val::Px(30.0),
-                    align_items: AlignItems::Center,
-                    padding: UiRect::horizontal(Val::Px(8.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                BackgroundColor(FIELD_BG),
-                BorderColor::all(STEEL_EDGE),
-                FocusPolicy::Block,
-            ))
-            .with_children(|f| text_node(f, "Search map or room...", 13.0, MUTED, Some(M78Text::BrowserSearch), None));
-            button(r, M78Button::BrowserRefresh, "Refresh", None, Val::Px(96.0), 30.0, 13.0, ROW_BG, BRASS);
-        });
-        m.spawn((row(6.0), BackgroundColor(Color::srgba(0.55, 0.42, 0.24, 0.30))))
-            .with_children(|head| {
-                for (label, w) in BROWSER_COLS {
-                    text_node(head, label, 12.0, PARCHMENT, None, Some(w));
-                }
-            });
-        for i in 0..BROWSER_ROWS as u8 {
-            m.spawn((
-                M78BrowserRow(i),
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(30.0),
-                    flex_shrink: 0.0,
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(6.0),
-                    padding: UiRect::horizontal(Val::Px(4.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    ..default()
-                },
-                BackgroundColor(ROW_BG),
-                BorderColor::all(STEEL_EDGE),
-            ))
-            .with_children(|line| {
-                for (col, (_, w)) in BROWSER_COLS.into_iter().enumerate() {
-                    text_node(line, "", 12.0, PAPER, Some(M78Text::BrowserCell { row: i, col: col as u8 }), Some(w));
-                }
-                line.spawn(Node { flex_grow: 1.0, ..default() });
-                button(line, M78Button::BrowserJoin(i), "Join", None, Val::Px(64.0), 24.0, 12.0, GO, GO_EDGE);
-            });
-        }
-        text_node(m, "", 12.0, MUTED, Some(M78Text::BrowserStatus), None);
-        text_node(
-            m,
-            "The list comes from the direct server below and an optional community directory (POZ2_SERVER_DIRECTORY or \"directory\" in server.json).",
-            11.0,
-            MUTED,
-            None,
-            None,
-        );
-        spawn_direct_rows(m);
-        m.spawn(row(6.0)).with_children(|r| {
-            spawn_host_toggle(r);
-            button(r, M78Button::HostMatch, "HOST MATCH", None, Val::Px(170.0), 36.0, 14.0, GO, GO_EDGE);
-            text_node(r, "", 12.0, PAPER, Some(M78Text::HostStatus), Some(470.0));
-            r.spawn(Node { flex_grow: 1.0, ..default() });
-            button(r, M78Button::CloseBrowser, "Close", None, Val::Px(140.0), 36.0, 14.0, PLATE_BG, STEEL_EDGE);
-        });
+    root.spawn((M78Layer::Browser, window::shade(209))).with_children(|over| {
+        window::window(over, BROWSER_WINDOW, (), (), spawn_browser);
     });
 
     super::war_room::spawn_war_room(root);
     super::veto_modal::spawn_veto_modal(root);
+}
+
+const BROWSER_WINDOW: Vec2 = Vec2::new(1240.0, 780.0);
+/// A line of the list of matches.
+const BROWSER_LINE: f32 = 33.0;
+
+/// The list of matches, the ways to one that is not in it, and the way to make one.
+fn spawn_browser(m: &mut ChildSpawnerCommands<'_>) {
+    let line = |height: f32| Node { height: Val::Px(height), padding: UiRect::horizontal(Val::Px(6.0)), ..row(8.0) };
+    m.spawn(Node { height: Val::Px(44.0), ..row(6.0) }).with_children(|r| {
+        widgets::text(r, "BROWSE MATCHES", 30.0, PAPER, None, ());
+        r.spawn(Node { width: Val::Px(12.0), ..default() });
+        for (i, label) in ["ALL", "1V1", "2V2", "3V3", "4V4"].into_iter().enumerate() {
+            segment(r, M78Button::BrowserMode(i as u8), label, Val::Px(60.0), 40.0, 22.0);
+        }
+        window::grow(r);
+        let open_only = (M78Button::BrowserOpenOnly, ThemedButton::Pick);
+        widgets::button(r, open_only, "Open only: Off", M78Text::BrowserOpenOnly, Val::Px(132.0), 34.0, 16.0, ROW_BG, STEEL_EDGE);
+        r.spawn((
+            Button,
+            M78Button::BrowserSearch,
+            Node {
+                width: Val::Px(270.0),
+                height: Val::Px(34.0),
+                flex_shrink: 0.0,
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(Val::Px(10.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(FIELD_BG),
+            BorderColor::all(STEEL_EDGE),
+            FocusPolicy::Block,
+        ))
+        .with_children(|f| widgets::text(f, "Search map or room...", 16.0, MUTED, None, (M78Text::BrowserSearch, Face::Body)));
+        let refresh = (M78Button::BrowserRefresh, ThemedButton::Tool);
+        widgets::button(r, refresh, "REFRESH", (), Val::Px(90.0), 34.0, 17.0, ROW_BG, STEEL_EDGE);
+    });
+    hairline(m);
+    m.spawn(window::column(0.0)).with_children(|list| {
+        list.spawn(line(24.0)).with_children(|head| {
+            for (label, w) in BROWSER_COLS {
+                widgets::text(head, label, 13.0, MUTED, Some(w), ());
+            }
+        });
+        hairline(list);
+        for i in 0..BROWSER_ROWS as u8 {
+            list.spawn((M78BrowserRow(i), window::column(0.0))).with_children(|game| {
+                game.spawn(line(BROWSER_LINE)).with_children(|line| {
+                    for (col, (_, w)) in BROWSER_COLS.into_iter().enumerate() {
+                        let face = if col == 1 { Face::Strong } else { Face::Body };
+                        widgets::text(line, "", 14.0, PAPER, Some(w), (M78Text::BrowserCell { row: i, col: col as u8 }, face));
+                    }
+                    window::grow(line);
+                    let join = (M78Button::BrowserJoin(i), ThemedButton::Chip);
+                    widgets::button(line, join, "JOIN", (), Val::Px(64.0), 26.0, 16.0, ROW_BG, BRASS);
+                });
+                hairline(game);
+            });
+        }
+    });
+    widgets::text(m, "", 14.0, MUTED, None, M78Text::BrowserStatus);
+    window::grow(m);
+    let source = "The list comes from the direct server below and an optional community directory (POZ2_SERVER_DIRECTORY or \"directory\" in server.json).";
+    widgets::text(m, source, 13.0, MUTED, None, ());
+    spawn_direct_rows(m);
+    hairline(m);
+    m.spawn(Node { height: Val::Px(46.0), ..row(6.0) }).with_children(|r| {
+        spawn_host_toggle(r);
+        let news = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), padding: UiRect::horizontal(Val::Px(8.0)), ..default() };
+        r.spawn(news).with_children(|news| widgets::text(news, "", 14.0, PAPER, None, M78Text::HostStatus));
+        let close = (M78Button::CloseBrowser, ThemedButton::Tool);
+        widgets::button(r, close, "CLOSE", (), Val::Px(90.0), 36.0, 17.0, ROW_BG, STEEL_EDGE);
+        let host = (M78Button::HostMatch, ThemedButton::Cta);
+        widgets::button(r, host, "HOST MATCH", (), Val::Px(200.0), 44.0, 22.0, GO, GO_EDGE);
+    });
 }
 
 /// The post-match rank badge (a child of the victory banner and the stats dossier).
@@ -2986,7 +2930,8 @@ fn online_button_style(
         M78Button::BrowserJoin(i) => {
             let row = visible.get(usize::from(i));
             let can = row.is_some_and(|r| r.compatible() && r.listing.joinable());
-            (if can { GO } else { Color::srgb(0.10, 0.10, 0.10) }, if can { GO_EDGE } else { STEEL_EDGE }, row.is_some())
+            // Quiet: the one bright button of the window hosts a match.
+            (if can { ROW_BG } else { OFF_BG }, if can { BRASS } else { STEEL_EDGE }, row.is_some())
         }
         M78Button::AmMode(i) => {
             let size = online.social.party.as_ref().map_or(1, |party| party.members.len());
@@ -3258,7 +3203,7 @@ pub fn stage_browser_demo(online: &mut OnlineState) {
         row("Community US", "Old build lobby", "Reyes", "6p_angermuende", "3v3", 2, 6, 120, MatchStatus::Open, "0.70.0+0ddba11"),
         row("Current server", "Custom match", "Hartmann", "", "2v2", 1, 4, 9, MatchStatus::Open, &wire),
     ];
-    online.browser_status = "5 match(es) from 3 of 3 server(s).".into();
+    online.browser_status = "5 matches from 3 of 3 servers.".into();
     online.browser_open = true;
 }
 

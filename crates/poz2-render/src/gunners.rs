@@ -63,7 +63,7 @@ struct Post {
     man: UnitArtKind,
 }
 
-const POSTS: [Post; 4] = [
+const POSTS: [Post; 5] = [
     Post {
         crew: UnitArtKind::UsfNestGunner,
         structure: UnitArtKind::UsfMgNest,
@@ -87,6 +87,12 @@ const POSTS: [Post; 4] = [
         structure: UnitArtKind::GermanBunker,
         gun: "data/art/armies/common/vehicles/crew/gunner_pintle/gunner_pintle.rgm",
         man: UnitArtKind::GermanHmgCrew,
+    },
+    Post {
+        crew: UnitArtKind::SovietNestGunner,
+        structure: UnitArtKind::SovietMgNest,
+        gun: "data/art/armies/common/vehicles/crew/pintle_dshk38/pintle_dshk38.rgm",
+        man: UnitArtKind::SovietMgCrew,
     },
 ];
 

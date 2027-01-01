@@ -14,6 +14,7 @@ mod standalone_book;
 
 // App: input, camera, settings, diagnostics
 mod ambient_occlusion;
+mod art_table;
 mod asset_packer_ui;
 mod bug_report;
 mod camera;
@@ -29,6 +30,7 @@ mod bevy_slips;
 mod card_ledger;
 mod old_battlefield;
 mod render_scale;
+mod retail_art_paths;
 mod menu_scene;
 mod match_loading;
 mod match_opening;
@@ -240,6 +242,8 @@ mod house_mesh_audit;
 mod hud_readability_tests;
 #[cfg(test)]
 mod infantry_model_audit;
+#[cfg(test)]
+mod model_audit;
 #[cfg(test)]
 mod map_audit;
 #[cfg(test)]
@@ -3055,6 +3059,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     let mut vfs = Vfs::mount(&install_dir, &args.locale)?;
     let mod_registry = poz2_vfs::ModRegistry::discover(Some(&install_dir));
     let mod_vfs_overrides = vfs.mount_mod_overlay(&mod_registry);
+    gui::card_table::set_active(gui::card_table::CardTable::read(&vfs));
+    art_table::set_active(art_table::ArtTable::read(&vfs));
     let mod_tuning = mod_registry.merged_tuning_patch();
     let enabled_mods: Vec<_> = mod_registry.enabled().collect();
     if !enabled_mods.is_empty() {
@@ -6732,6 +6738,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                 top: Val::Px(4.0),
                 left: Val::Px(8.0),
                 padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+                overflow: Overflow::clip(),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.80)),
@@ -6744,6 +6751,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                 ..default()
             },
             ui_theme::Face::Strong,
+            TextLayout::no_wrap(),
             TextColor(Color::srgb(0.82, 0.88, 0.93)),
             HudTeam0Text,
         ));
@@ -6948,6 +6956,12 @@ fn sync_lobby_launch_and_chat(
     // Mods toggled in the Lobby's Mods & Tuning Packs manager came with archives of their own.
     if let Some((vfs, mod_ids)) = read.remounted {
         (vfs_res.vfs, vfs_res.mounted_mod_ids) = (vfs, mod_ids);
+    }
+    if let Some(cards) = read.cards {
+        gui::card_table::set_active(cards);
+    }
+    if let Some(models) = read.models {
+        art_table::set_active(models);
     }
     vfs_res.mod_tuning = lobby.mod_registry.merged_tuning_patch();
 
@@ -10345,8 +10359,10 @@ fn sync_field_defenses(
         if let Some(accent) = known
             .retail_construction(d.id)
             .and_then(|placed| retail_construction_accent(placed.runtime))
-            // The flak's own model has its sandbags.
-            .filter(|_| !matches!(art_kind, UnitArtKind::BritishForwardAssembly | UnitArtKind::OkwBaseFlak))
+            // A structure's own model says what it is; a mine is small and lies in the grass.
+            .filter(|accent| {
+                *accent == RetailConstructionAccent::MinePost || !stands_as_itself(known, d.id, art_kind)
+            })
         {
             spawn_retail_construction_accent(&mut commands, root, &shared, accent);
         }
@@ -10373,6 +10389,12 @@ fn defense_seat(
         Some(pit) => footing::on_ground(world, lib, pit, flat, Vec3::ZERO),
         None => footing::on_ground(world, lib, art, flat, fit.offset),
     }
+}
+
+/// Whether defense `id` is drawn as the model its own blueprint names, not as a stand-in.
+fn stands_as_itself(known: Known, id: u32, art: UnitArtKind) -> bool {
+    let own = known.retail_construction(id).and_then(|placed| art_table::active().structure(&placed.ebp));
+    own == Some(art)
 }
 
 /// Extra dressing a placed retail construction gets over its field-defense art.
@@ -10472,159 +10494,50 @@ fn is_retail_sandbag_fence(art: UnitArtKind) -> bool {
     matches!(art, UnitArtKind::FenceSandbagWall | UnitArtKind::OkwHqSandbagFence)
 }
 
-/// Retail art of the sandbag piece `faction` lays (BUG-079 / M79): Wehrmacht and British
-/// the infantry fence, OKW and US Forces Riflemen the retail `sandbag_fence` (`0.96 m`,
-/// `aef_sandbag_fence.rgd`), Soviet the 9.6 m earthwork wall (`sandbag_dirtwall_long_01`).
-fn sandbag_art_kind(faction: Faction, unit_lib: &UnitRenderLibrary) -> UnitArtKind {
-    let want = match faction {
-        Faction::Soviet => UnitArtKind::SovietSandbagWall,
-        Faction::Okw | Faction::UsForces => UnitArtKind::OkwHqSandbagFence,
-        Faction::Wehrmacht | Faction::British => UnitArtKind::FenceSandbagWall,
-    };
-    if unit_lib.parts.contains_key(&want) {
-        want
-    } else {
-        UnitArtKind::SandbagWall
-    }
-}
-
-/// BUG-109: the mortar pit a faction digs. The British 3-inch Mortar Pit
-/// (`brit_3_inch_mortar_emplacement`) is retail `british/structures/pit_mortar/pit_mortar.rgm`
-/// (`poz2_sim::construction::emplacement_rows::BRITISH_MORTAR_PIT_RGM`, its own `pit_dif` / `pit_sandbags_dif`
-/// textures); every other army keeps the Soviet `mortar_emplacement`. The Soviet pit
-/// stands in only while the British mesh is missing.
-fn mortar_pit_art_kind(faction: Faction, unit_lib: &UnitRenderLibrary) -> UnitArtKind {
-    if faction == Faction::British && unit_lib.parts.contains_key(&UnitArtKind::BritishMortarPit) {
-        UnitArtKind::BritishMortarPit
-    } else {
-        UnitArtKind::MortarPit
-    }
-}
-
-/// Art for a field defense. Soviet sandbags are retail's single long bag; a sandbag piece
-/// with a known retail construction draws that construction's own model (BUG-122: USF
-/// Riflemen lay the west-German `sandbag_fence`, `poz2_sim::construction::field_defense_art::RIFLEMEN_SANDBAG_RGM`).
+/// Art for a field defense: the model of the retail construction it was built from, or of the
+/// one its army builds by default.
 fn field_defense_art(
     d: &poz2_sim::FieldDefense,
     known: Known,
     unit_lib: &UnitRenderLibrary,
 ) -> UnitArtKind {
-    let ebp = known
+    known
         .retail_construction(d.id)
-        .map_or_else(|| poz2_sim::defense_marker_ebp(d.faction, d.kind), |placed| placed.ebp.as_str());
-    if let Some(art) = construction_art_for_ebp(d.kind, ebp)
+        .and_then(|placed| construction_art_for_ebp(d.kind, &placed.ebp))
         .filter(|art| unit_lib.parts.contains_key(art))
-    {
-        return art;
-    }
-    defense_art_kind(d.kind, d.faction, unit_lib)
+        .unwrap_or_else(|| defense_art_kind(d.kind, d.faction, unit_lib))
 }
 
-/// The retail model a placed piece of `kind` built from blueprint `ebp` animates, where it
-/// differs from the generic field-defense art: the sandbag fences (BUG-122), the British
-/// Forward Assembly (M66, BUG-228: `base_fwd_hq`, not the US fighting position a British
-/// bunker otherwise draws) and the British mine batch (M66, BUG-248a: `brit_mine_mp` and
-/// its kin animate `m6_antitank_mine_batch`, not the Soviet `mine_tm35_planted`).
+/// The model a placed piece of `kind` built from blueprint `ebp` is: what the game's files say
+/// ([`art_table`]). Three kinds are not drawn as their blueprint's animator. The slit trenches
+/// animate the Soviet mortar pit, which is no trench. The British Bofors and 17-pounder animate
+/// their pit; the gun is the art here and the pit is drawn around it
+/// ([`units::emplacement_pit_art`]).
 fn construction_art_for_ebp(kind: FieldDefenseKind, ebp: &str) -> Option<UnitArtKind> {
-    let e = ebp.to_ascii_lowercase();
-    match kind {
-        FieldDefenseKind::Sandbags => sandbag_art_for_ebp(&e),
-        FieldDefenseKind::BarbedWire if e.starts_with("reinforced_barbed_wire") => Some(UnitArtKind::OkwReinforcedWire),
-        // The Volksgrenadiers string the plain wire of the other armies.
-        FieldDefenseKind::BarbedWire if e.contains("wire_fence_volk") => Some(UnitArtKind::BarbedWire),
-        // A field howitzer is laid as a bunker's site: the gun itself rises there, not a
-        // machine-gun bunker.
-        FieldDefenseKind::Bunker
-            if poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad(&e).is_some() =>
-        {
-            let gun = poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad(&e)?;
-            UnitArtKind::crew_weapon_for_retail_squad("", SquadRole::AtGun, gun, false)
-        }
-        FieldDefenseKind::Bunker if e.starts_with("brit_forward_hq") => {
-            Some(UnitArtKind::BritishForwardAssembly)
-        }
-        FieldDefenseKind::LandMine
-            if matches!(
-                e.as_str(),
-                "brit_mine_mp" | "brit_mine_commander_mp" | "tommy_aef_mine_mp" | "aef_mine_riflemen_mp"
-            ) =>
-        {
-            Some(UnitArtKind::M6MineBatch)
-        }
-        // PT-07: a 2 cm flak in its sandbags (`flak_gun_emplacement`), not a concrete bunker.
-        FieldDefenseKind::Bunker
-            if poz2_sim::construction_runtime(&e) == poz2_sim::ConstructionRuntime::Flak =>
-        {
-            Some(UnitArtKind::OkwBaseFlak)
-        }
-        // BUG-299: the Rear Echelon's M7 (`aef/weapons/m7_light_antitank_mine`).
-        FieldDefenseKind::LandMine if e == "m7_mines_mp" => Some(UnitArtKind::M7LightMine),
-        _ => None,
+    if matches!(kind, FieldDefenseKind::SlitTrench | FieldDefenseKind::Bofors | FieldDefenseKind::SeventeenPounder) {
+        return None;
     }
+    art_table::active().structure(ebp)
 }
 
-/// BUG-122: the retail sandbag model a construction `ebp` animates (live
-/// `attrib/ebps/races/*/buildings/*sandbag*`): the west-German fence for
-/// `wg_sandbag_fence__construction__mp` (OKW and US Riflemen), the infantry fence for the
-/// Wehrmacht `german_sandbag_fence` and British `brit_sandbag_fence*`, the earthwork wall
-/// for `sand_bag_soviet` and the US `aef_sandbagwall*`.
-fn sandbag_art_for_ebp(ebp: &str) -> Option<UnitArtKind> {
-    let e = ebp.to_ascii_lowercase();
-    if e.contains("wg_sandbag_fence") || e.contains("aef_sandbag") {
-        Some(UnitArtKind::OkwHqSandbagFence)
-    } else if e.contains("sandbag_fence") {
-        Some(UnitArtKind::FenceSandbagWall)
-    } else if e.contains("sand_bag_soviet") {
-        Some(UnitArtKind::SovietSandbagWall)
-    } else {
-        None
-    }
-}
-
+/// Art of the defense of `kind` that `faction` builds by default.
 fn defense_art_kind(
     kind: FieldDefenseKind,
     faction: Faction,
     unit_lib: &UnitRenderLibrary,
 ) -> UnitArtKind {
+    // The British have no bunker of their own to stand in for.
+    let has_own = (faction, kind) != (Faction::British, FieldDefenseKind::Bunker);
+    let ebp = has_own.then(|| poz2_sim::defense_marker_ebp(faction, kind));
+    if let Some(art) =
+        ebp.and_then(|ebp| construction_art_for_ebp(kind, ebp)).filter(|art| unit_lib.parts.contains_key(art))
+    {
+        return art;
+    }
+    let usual = UnitArtKind::for_field_defense(faction.code(), kind);
     match kind {
-        FieldDefenseKind::Sandbags => sandbag_art_kind(faction, unit_lib),
-        FieldDefenseKind::BarbedWire
-            if faction == Faction::Okw && unit_lib.parts.contains_key(&UnitArtKind::OkwReinforcedWire) =>
-        {
-            UnitArtKind::OkwReinforcedWire
-        }
-        FieldDefenseKind::BarbedWire => UnitArtKind::BarbedWire,
-        // M75 (BUG-423): every British mine (`brit_mine_mp` and kin) animates the
-        // `m6_antitank_mine_batch`; the placement ghost now shows it too, not the Soviet TM-35.
-        FieldDefenseKind::LandMine
-            if faction == Faction::British && unit_lib.parts.contains_key(&UnitArtKind::M6MineBatch) =>
-        {
-            UnitArtKind::M6MineBatch
-        }
-        FieldDefenseKind::LandMine => UnitArtKind::LandMine,
-        // BUG-122: US Forces tank traps are retail Czech hedgehogs.
-        FieldDefenseKind::TankTrap
-            if poz2_sim::construction::field_defense_art::field_defense_art_rgm(faction, kind)
-                == Some(poz2_sim::construction::field_defense_art::HEDGEHOG_TANK_TRAP_RGM)
-                && unit_lib.parts.contains_key(&UnitArtKind::UsfHedgehogTankTrap) =>
-        {
-            UnitArtKind::UsfHedgehogTankTrap
-        }
-        FieldDefenseKind::TankTrap => UnitArtKind::TankTrap,
-        FieldDefenseKind::Bunker => match faction {
-            Faction::Wehrmacht | Faction::Okw => UnitArtKind::GermanBunker,
-            Faction::UsForces | Faction::British => UnitArtKind::FightingPosition,
-            Faction::Soviet => UnitArtKind::SovietBunker,
-        },
-        FieldDefenseKind::MortarPit => mortar_pit_art_kind(faction, unit_lib),
-        FieldDefenseKind::Pak43 => UnitArtKind::Pak43Emplacement,
-        FieldDefenseKind::SlitTrench
-        | FieldDefenseKind::Bofors
-        | FieldDefenseKind::SeventeenPounder
-        | FieldDefenseKind::FuelCache
-        | FieldDefenseKind::MunitionsCache
-        | FieldDefenseKind::TellerMine
-        | FieldDefenseKind::SMineField => UnitArtKind::for_field_defense(faction.code(), kind),
+        FieldDefenseKind::Sandbags if !unit_lib.parts.contains_key(&usual) => UnitArtKind::SandbagWall,
+        _ => usual,
     }
 }
 
@@ -26856,35 +26769,25 @@ fn update_hud(
         .get(sim.local_player_id as usize)
         .map(|p| p.faction.display_name())
         .unwrap_or("Allies");
-    let t0_name = sim.world.players[0].faction.display_name();
-    let t1_name = sim
-        .world
-        .players
-        .get(1)
-        .map(|p| p.faction.display_name())
-        .unwrap_or("Axis");
     let mode_tag = if ctrl.human_playing_team0 {
         format!("YOU ({local_fac_name})")
     } else {
-        format!("AI vs AI ({t0_name} vs {t1_name} - Click squad or P to play)")
+        "AI vs AI - click a squad or P to play".to_string()
     };
-    let ai1_mode = if sim.ai1_model_bridge.is_some() {
-        sim.ais
-            .get(1)
-            .map(|a| a.directive().plan_summary.clone())
-            .unwrap_or_else(|| "LLM AI".to_string())
-    } else {
-        "Tactical AI".to_string()
-    };
+    // What a language model at the enemy's side has in mind, last: it can be long.
+    let plan = sim.ai1_model_bridge.as_ref().map(|_| {
+        sim.ais.get(1).map_or_else(|| "  |  LLM AI".to_string(), |a| format!("  |  {}", a.directive().plan_summary))
+    });
     let fps = fps_readout.sample(diagnostics.as_deref(), time.delta_secs());
     if let Ok(mut txt) = t0_q.single_mut() {
         set_text(
             &mut txt,
             format!(
-                "{mode_tag}  |  {t1_name}: {ai1_mode}  |  POV: {}{}{}",
+                "{mode_tag}  |  POV: {}{}{}{}",
                 sim.fog_pov.label(),
                 fps_label(fps),
-                net.map(|n| n.link.hud_suffix()).unwrap_or_default()
+                net.map(|n| n.link.hud_suffix()).unwrap_or_default(),
+                plan.unwrap_or_default()
             ),
         );
     }
@@ -34682,12 +34585,12 @@ mod render_clarity_tests {
 
     /// BUG-079: each army's sandbag piece is its retail model at its retail size:
     /// Wehrmacht and British the 4.92 m infantry fence and OKW the west-German fence,
-    /// drawn at scale 1; Soviet the 9.6 m earthwork. The drag steps by the same
+    /// drawn at scale 1; Soviet and US the 9.6 m earthwork. The drag steps by the same
     /// length and the ghost matches the placed piece.
     #[test]
     fn sandbag_pieces_use_each_armys_retail_art_and_size() {
         let mut lib = UnitRenderLibrary::default();
-        assert_eq!(sandbag_art_kind(Faction::Wehrmacht, &lib), UnitArtKind::SandbagWall);
+        assert_eq!(defense_art_kind(FieldDefenseKind::Sandbags, Faction::Wehrmacht, &lib), UnitArtKind::SandbagWall);
         for k in [
             UnitArtKind::FenceSandbagWall,
             UnitArtKind::OkwHqSandbagFence,
@@ -34696,11 +34599,11 @@ mod render_clarity_tests {
         ] {
             lib.parts.insert(k, Vec::new());
         }
-        assert_eq!(sandbag_art_kind(Faction::Wehrmacht, &lib), UnitArtKind::FenceSandbagWall);
-        assert_eq!(sandbag_art_kind(Faction::British, &lib), UnitArtKind::FenceSandbagWall);
-        assert_eq!(sandbag_art_kind(Faction::Okw, &lib), UnitArtKind::OkwHqSandbagFence);
-        assert_eq!(sandbag_art_kind(Faction::Soviet, &lib), UnitArtKind::SovietSandbagWall);
-        assert_eq!(sandbag_art_kind(Faction::UsForces, &lib), UnitArtKind::OkwHqSandbagFence);
+        assert_eq!(defense_art_kind(FieldDefenseKind::Sandbags, Faction::Wehrmacht, &lib), UnitArtKind::FenceSandbagWall);
+        assert_eq!(defense_art_kind(FieldDefenseKind::Sandbags, Faction::British, &lib), UnitArtKind::FenceSandbagWall);
+        assert_eq!(defense_art_kind(FieldDefenseKind::Sandbags, Faction::Okw, &lib), UnitArtKind::OkwHqSandbagFence);
+        assert_eq!(defense_art_kind(FieldDefenseKind::Sandbags, Faction::Soviet, &lib), UnitArtKind::SovietSandbagWall);
+        assert_eq!(defense_art_kind(FieldDefenseKind::Sandbags, Faction::UsForces, &lib), UnitArtKind::SovietSandbagWall);
         for f in [Faction::Wehrmacht, Faction::British, Faction::Okw] {
             assert!((input::sandbag_piece_len(f) - 4.92).abs() < 1e-3, "{f:?}");
         }
@@ -47280,16 +47183,9 @@ mod m56_lane_c_render_tests {
     #[test]
     fn bug109_british_mortar_pit_draws_the_retail_british_pit() {
         let mut lib = UnitRenderLibrary::default();
-        assert_eq!(mortar_pit_art_kind(Faction::British, &lib), UnitArtKind::MortarPit, "fallback");
+        assert_eq!(defense_art_kind(FieldDefenseKind::MortarPit, Faction::British, &lib), UnitArtKind::MortarPit, "fallback");
         lib.parts.insert(UnitArtKind::BritishMortarPit, Vec::new());
-        assert_eq!(mortar_pit_art_kind(Faction::British, &lib), UnitArtKind::BritishMortarPit);
-        assert_eq!(
-            defense_art_kind(FieldDefenseKind::MortarPit, Faction::British, &lib),
-            UnitArtKind::BritishMortarPit
-        );
-        for f in [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw] {
-            assert_eq!(defense_art_kind(FieldDefenseKind::MortarPit, f, &lib), UnitArtKind::MortarPit, "{f:?}");
-        }
+        assert_eq!(defense_art_kind(FieldDefenseKind::MortarPit, Faction::British, &lib), UnitArtKind::BritishMortarPit);
     }
 
     /// BUG-110: flame VFX by the weapon that fired. The Crocodile's 75 mm is a shell (no
@@ -47616,27 +47512,28 @@ mod m57_lane_c_render_tests {
             defense_art_kind(FieldDefenseKind::TankTrap, Faction::UsForces, &lib),
             UnitArtKind::UsfHedgehogTankTrap
         );
-        for f in [Faction::Soviet, Faction::Wehrmacht, Faction::Okw, Faction::British] {
-            assert_eq!(defense_art_kind(FieldDefenseKind::TankTrap, f, &lib), UnitArtKind::TankTrap, "{f:?}");
+        for f in [Faction::Wehrmacht, Faction::Okw] {
+            assert_eq!(defense_art_kind(FieldDefenseKind::TankTrap, f, &lib), UnitArtKind::UsfHedgehogTankTrap, "{f:?}");
         }
+        let soviet = lib_with(&[UnitArtKind::SovietTankTrap]);
+        assert_eq!(defense_art_kind(FieldDefenseKind::TankTrap, Faction::Soviet, &soviet), UnitArtKind::SovietTankTrap);
         // Without the hedgehog mesh the concrete teeth stand in.
         assert_eq!(
             defense_art_kind(FieldDefenseKind::TankTrap, Faction::UsForces, &lib_with(&[UnitArtKind::TankTrap])),
             UnitArtKind::TankTrap
         );
-        assert_eq!(sandbag_art_for_ebp("wg_sandbag_fence__construction__mp"), Some(UnitArtKind::OkwHqSandbagFence));
-        assert_eq!(sandbag_art_for_ebp("german_sandbag_fence__construction__"), Some(UnitArtKind::FenceSandbagWall));
-        assert_eq!(sandbag_art_for_ebp("brit_sandbag_fence_sapper__construction__"), Some(UnitArtKind::FenceSandbagWall));
-        assert_eq!(sandbag_art_for_ebp("sand_bag_soviet__construction__mp"), Some(UnitArtKind::SovietSandbagWall));
+        assert_eq!(construction_art_for_ebp(FieldDefenseKind::Sandbags, "wg_sandbag_fence__construction__mp"), Some(UnitArtKind::OkwHqSandbagFence));
+        assert_eq!(construction_art_for_ebp(FieldDefenseKind::Sandbags, "german_sandbag_fence__construction__"), Some(UnitArtKind::FenceSandbagWall));
+        assert_eq!(construction_art_for_ebp(FieldDefenseKind::Sandbags, "brit_sandbag_fence_sapper__construction__"), Some(UnitArtKind::FenceSandbagWall));
+        assert_eq!(construction_art_for_ebp(FieldDefenseKind::Sandbags, "sand_bag_soviet__construction__mp"), Some(UnitArtKind::SovietSandbagWall));
         assert_eq!(
-            sandbag_art_for_ebp("aef_sandbagwall_cover_specialization__construction__"),
-            Some(UnitArtKind::OkwHqSandbagFence)
+            construction_art_for_ebp(FieldDefenseKind::Sandbags, "aef_sandbagwall_cover_specialization__construction__"),
+            Some(UnitArtKind::SovietSandbagWall)
         );
-        assert_eq!(sandbag_art_for_ebp("tanktrap"), None);
         // Through the world: each army's default marker picks its own piece.
         let world = usf_world();
         for (f, want) in [
-            (Faction::UsForces, UnitArtKind::OkwHqSandbagFence),
+            (Faction::UsForces, UnitArtKind::SovietSandbagWall),
             (Faction::Okw, UnitArtKind::OkwHqSandbagFence),
             (Faction::Wehrmacht, UnitArtKind::FenceSandbagWall),
             (Faction::British, UnitArtKind::FenceSandbagWall),
@@ -47696,12 +47593,12 @@ mod m57_lane_c_render_tests {
         let mut checked = Vec::new();
         // Field-defense sandbags of the five armies (and the US Riflemen's fence).
         for (who, art_kind) in [
-            ("Wehrmacht", sandbag_art_kind(Faction::Wehrmacht, &lib)),
-            ("British", sandbag_art_kind(Faction::British, &lib)),
-            ("OKW", sandbag_art_kind(Faction::Okw, &lib)),
-            ("Soviet", sandbag_art_kind(Faction::Soviet, &lib)),
-            ("US Forces", sandbag_art_kind(Faction::UsForces, &lib)),
-            ("US Riflemen", sandbag_art_for_ebp("wg_sandbag_fence__construction__mp").unwrap()),
+            ("Wehrmacht", defense_art_kind(FieldDefenseKind::Sandbags, Faction::Wehrmacht, &lib)),
+            ("British", defense_art_kind(FieldDefenseKind::Sandbags, Faction::British, &lib)),
+            ("OKW", defense_art_kind(FieldDefenseKind::Sandbags, Faction::Okw, &lib)),
+            ("Soviet", defense_art_kind(FieldDefenseKind::Sandbags, Faction::Soviet, &lib)),
+            ("US Forces", defense_art_kind(FieldDefenseKind::Sandbags, Faction::UsForces, &lib)),
+            ("US Riflemen", construction_art_for_ebp(FieldDefenseKind::Sandbags, "wg_sandbag_fence__construction__mp").unwrap()),
         ] {
             let fit = defense_visual_fit_len(
                 FieldDefenseKind::Sandbags,

@@ -24,7 +24,7 @@ use bevy::ui::FocusPolicy;
 use serde::{Deserialize, Serialize};
 
 use crate::gui::{
-    FIXED_CARD_H, FIXED_CARD_SCALE, FIXED_CARD_W, FactionHudRoot, GuiAction, HqSideUpgradeSlot, M41HudButton,
+    FIXED_CARD_H, FIXED_CARD_SCALE, FIXED_CARD_W, FactionHudRoot, GuiAction, M41HudButton,
     MINIMAP_BOX_PX, MinimapAction, MinimapButtonTooltip, ROSTER_CARD_PX, RosterEntryUi, SelectedUnitDescText, SelectedUnitStatsText,
     SelectedUnitVetText, SpecialUpgradeColumn, TopRightInfantryRoster, TopRightVehicleRoster, retail_card_gfx,
 };
@@ -144,6 +144,12 @@ const VP_TICKER_W: f32 = 660.0;
 /// From the middle of the screen to where the Classic roster may begin: half the ticker's bars,
 /// stars and numbers.
 pub(crate) const TOP_ROSTER_FROM_MIDDLE: f32 = 318.0;
+
+/// The widest the line at the top left may be: up to the victory points in the middle.
+fn sides_label_width(canvas: Vec2) -> f32 {
+    let middle = if canvas.x.is_finite() { canvas.x * 0.5 } else { 960.0 };
+    (middle - TOP_ROSTER_FROM_MIDDLE - 16.0).max(0.0)
+}
 
 /// Width of the bottom left corner: the minimap `k` times its size, or the wider base tabs.
 fn corner_width(k: f32) -> f32 {
@@ -386,9 +392,7 @@ fn arrange_unit_card(world: &mut World, attic: Entity, one: &impl Fn(HudPart) ->
         ))
         .insert(ChildOf(bar))
         .id();
-    let mut slots = all_with::<SpecialUpgradeColumn>(world);
-    slots.extend(all_with::<HqSideUpgradeSlot>(world));
-    for slot in slots {
+    for slot in all_with::<SpecialUpgradeColumn>(world) {
         reshape(world, slot, |n| {
             (n.flex_direction, n.flex_wrap) = (FlexDirection::Row, FlexWrap::NoWrap);
             (n.margin, n.height) = (UiRect::ZERO, Val::Auto);
@@ -494,7 +498,10 @@ pub(crate) fn place_compact(
                 (want.width, want.margin.left) = (Val::Px(width), Val::Px(-width * 0.5));
             }
             Some(HudPart::VpBar) => want.width = Val::Px(VP_BAR_W - if compact { VP_BAR_CUT } else { 0.0 }),
-            Some(HudPart::SidesLabel) => want.display = if compact { Display::None } else { Display::Flex },
+            Some(HudPart::SidesLabel) => {
+                want.display = if compact { Display::None } else { Display::Flex };
+                want.max_width = Val::Px(sides_label_width(canvas));
+            }
             Some(HudPart::TextColumn) if compact => want.margin.bottom = Val::Px(text_foot),
             _ => {}
         }

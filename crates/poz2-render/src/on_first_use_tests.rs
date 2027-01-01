@@ -38,17 +38,23 @@ fn a_mesh_goes_to_the_card_when_something_wears_it() {
 fn a_picture_goes_to_the_card_when_a_node_or_a_material_shows_it_and_stays_readable() {
     let mut app = app();
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-    let [node, sign, unseen] = [0; 3].map(|_| {
+    let [node, hidden, sign, unseen] = [0; 4].map(|_| {
         let mut picture = crate::ui_chrome::ui_texture(8, 8, vec![200; 256], false);
         picture.asset_usage = OFF;
         images.add(picture)
     });
-    app.world_mut().spawn(ImageNode::new(node.clone()));
+    let on_screen = ComputedNode { size: Vec2::splat(20.0), ..default() };
+    // A screen that is hidden wears its pictures too.
+    let shut = app.world_mut().spawn((ImageNode::new(hidden.clone()), ComputedNode::default())).id();
+    app.world_mut().spawn((ImageNode::new(node.clone()), on_screen));
     let material = StandardMaterial { base_color_texture: Some(sign.clone()), ..default() };
     let _kept = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(material);
     app.update();
     let usage = |app: &App, id: &Handle<Image>| app.world().resource::<Assets<Image>>().get(id).unwrap().asset_usage;
     assert_eq!(usage(&app, &node), OFF | ON, "in the frame it is shown");
     app.update();
-    assert_eq!([&sign, &unseen].map(|i| usage(&app, i)), [OFF | ON, OFF]);
+    assert_eq!([&sign, &hidden, &unseen].map(|i| usage(&app, i)), [OFF | ON, OFF, OFF]);
+    app.world_mut().entity_mut(shut).insert(on_screen);
+    app.update();
+    assert_eq!(usage(&app, &hidden), OFF | ON, "in the frame its screen opens");
 }

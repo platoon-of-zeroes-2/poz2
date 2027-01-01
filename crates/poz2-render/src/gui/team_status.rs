@@ -9,11 +9,10 @@ use bevy::prelude::*;
 use poz2_sim::RetailCommander;
 
 use super::{
-    CommanderPreviewAbility, HUD_GOLD, M41HudText, MINIMAP_BOX_PX, TEAM_OVERLAY_ROWS, TeamStatusRow, UiIconBank,
+    CommanderPreviewAbility, HUD_GOLD, M41HudText, TEAM_OVERLAY_ROWS, TeamStatusRow, UiIconBank,
     commander_preview_of, team_status_rows,
 };
 use crate::SimResource;
-use crate::hud_scale::{MinimapPlace, hud_canvas};
 use crate::input::PlayerControlState;
 use crate::lobby::{GOLD, PAPER};
 use crate::player_names::NameSource;
@@ -28,12 +27,14 @@ const ABILITY_ICON: f32 = 40.0;
 /// Every retail commander has five.
 const ABILITIES: u8 = 5;
 
-/// Top of the column with the TEAM button and the panel under it, and how far up it may go
-/// where the window is too low for that: to the foot of the match clock.
-pub(super) const COLUMN_TOP: f32 = 286.0;
-const COLUMN_HIGHEST: f32 = 52.0;
-/// Room left between the column's foot and what stands on the minimap.
-const COLUMN_FOOT_GAP: f32 = 6.0;
+/// Top of the column with the TEAM button and the panel under it: at the foot of the match
+/// clock, over the chat log at any window size ([`crate::chat_ping`] ends its log under
+/// [`TEAM_BUTTON_FOOT`]).
+pub(super) const COLUMN_TOP: f32 = 52.0;
+/// Height of the TEAM button.
+pub(crate) const TEAM_BUTTON_H: f32 = 22.0;
+/// Where the button ends.
+pub(crate) const TEAM_BUTTON_FOOT: f32 = COLUMN_TOP + TEAM_BUTTON_H;
 
 const WELL_BG: Color = Color::srgb(0.055, 0.060, 0.066);
 const WELL_EDGE: Color = Color::srgba(0.62, 0.58, 0.40, 0.95);
@@ -205,23 +206,6 @@ pub(super) fn spawn_ability_strip(row_box: &mut ChildSpawnerCommands, row: u8, c
 /// The column of the TEAM button and the panel.
 #[derive(Component)]
 pub struct TeamColumn;
-
-/// Begin the column higher on a low window, so that the panel ends above the minimap.
-pub fn place_team_column(
-    place: MinimapPlace,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    ui_scale: Option<Res<UiScale>>,
-    mut columns: Query<(&mut Node, &ComputedNode), With<TeamColumn>>,
-) {
-    let foot = hud_canvas(&windows, ui_scale.as_deref()).y - MINIMAP_BOX_PX.1 - place.lift() - COLUMN_FOOT_GAP;
-    for (mut node, laid) in &mut columns {
-        let height = laid.size().y * laid.inverse_scale_factor();
-        let top = Val::Px((foot - height).clamp(COLUMN_HIGHEST, COLUMN_TOP).round());
-        if node.top != top {
-            node.top = top;
-        }
-    }
-}
 
 type FaceParts<'a> = (
     &'a mut Node,

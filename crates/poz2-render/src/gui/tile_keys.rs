@@ -87,7 +87,7 @@ impl OpenCard<'_, '_> {
     }
 }
 
-/// Lend each tile of the upgrade columns, which are not on the grid, the key of a grid position
+/// Lend each tile of the upgrade column, which is not on the grid, the key of a grid position
 /// the open card leaves blank: the one it would like ([`kit_upgrade_letters`]), else the first of
 /// [`UPGRADE_KEY_SLOTS`]. With none left only the mouse presses it.
 #[allow(clippy::type_complexity)]
@@ -96,7 +96,7 @@ pub fn sync_upgrade_column_keys(
     ctrl: Res<PlayerControlState>,
     keybinds: Option<Res<KeybindConfig>>,
     card: OpenCard,
-    columns: Query<(&Node, &Children, Has<HqSideUpgradeSlot>), Or<(With<SpecialUpgradeColumn>, With<HqSideUpgradeSlot>)>>,
+    columns: Query<(&Node, &Children), With<SpecialUpgradeColumn>>,
     mut letters: Query<&mut TileRetailLetter>,
 ) {
     let mut free = [true; 12];
@@ -113,10 +113,7 @@ pub fn sync_upgrade_column_keys(
     }
     let kit = KitCard::of(&sim.world, sim.local_player_id, &ctrl);
     let liked = kit_upgrade_letters(&sim.world, sim.local_player_id, &ctrl, &kit);
-    // The column on the left picks first.
-    let mut columns: Vec<_> = columns.iter().collect();
-    columns.sort_by_key(|(_, _, hq_side)| *hq_side);
-    for (column, kids, _) in columns {
+    for (column, kids) in &columns {
         for (action, node, texts) in kids.iter().filter_map(|tile| card.tiles.get(tile).ok()) {
             let likes = match action {
                 GuiAction::PurchaseKitUpgrade(i) => liked.get(*i).copied().flatten(),

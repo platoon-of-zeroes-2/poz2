@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.99.0";
+const RELEASE: &str = "v0.99.1";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Stronger Multi-Mode AI", "Evolved Decision Model & tactics beat prior AI 71% in 1v1, 57% in 2v2 & 55% in 4v4."),
-    ("Retail Suppression Parity", "Per-squad thresholds, recovery & immunity, per-round burst hits & pinned limits."),
-    ("AoE & Fire-Cycle Accuracy", "Weapon-file AoE/deflection, FOW scatter, fractional bursts & unified Encyclopedia DPS."),
-    ("Live Penal To the Last Man", "Soviet Penal Vet 1 passive now plays live in matches alongside per-squad cap rates."),
-    ("Shared Timers & Tuning", "Shared ability timers, tuning.rgd globals, Riflemen AT gating & coaxial gun tracking."),
+    ("Retail Building Card Layout", "HQ & building command cards read live ui_position (Soviet, OKW & British HQs fixed)."),
+    ("441-Model Retail 3D Audit", "PaK 43, bunkers, DShK, traps, mines & infantry weapons use real retail 3D models."),
+    ("Full Theme Coverage", "Browse Matches, Ranked Draft & Match Loading screens now follow all 3 UI themes."),
+    ("Cleaner Match HUD", "Fixed PAUSED overlay z-order, 720p chat/TEAM & observer overlaps, and Watch Live."),
+    ("Under-800 MiB Low VRAM", "Lazy UI texture uploads cut match UI VRAM ~60%, holding Low under 800 MiB on swap."),
 ];
 
 /// One button of the link strip.

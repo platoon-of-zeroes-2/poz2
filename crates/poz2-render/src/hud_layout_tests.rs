@@ -259,7 +259,7 @@ fn the_chat_and_the_bottom_unit_bar_stand_clear_of_the_minimap() {
             .add_message::<bevy::input::keyboard::KeyboardInput>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
-            .add_systems(Update, crate::chat_ping::handle_chat_and_pings);
+            .add_systems(Update, (crate::gui::sync_m41_hud, crate::chat_ping::handle_chat_and_pings));
         spawn_screen(&mut app, |commands, _| crate::chat_ping::spawn_chat_ui(commands));
         let mut chat = app.world_mut().resource_mut::<ChatState>();
         (chat.typing, chat.input_buf) = (true, "left flank".into());
@@ -281,6 +281,23 @@ fn the_chat_and_the_bottom_unit_bar_stand_clear_of_the_minimap() {
                     let log = rect_of(app.world(), log).expect("the chat log");
                     assert!(line.max.y <= rim.min.y && !overlap(line, log), "{at}: {rim:?} {line:?} {log:?}");
                     assert!(log.height() > 100.0 && log.min.y >= 0.0, "{at}: {log:?} is on the screen");
+                    // On 1280x720 the TEAM button stood in the middle of the chat log.
+                    let pill = with::<crate::gui::team_status::TeamColumn>(&mut app)[0];
+                    let pill = rect_of(app.world(), pill).expect("the TEAM button");
+                    let sides = with::<HudPart>(&mut app)
+                        .into_iter()
+                        .find(|e| app.world().get::<HudPart>(*e) == Some(&HudPart::SidesLabel))
+                        .and_then(|e| rect_of(app.world(), e));
+                    let clock = with::<HudPart>(&mut app)
+                        .into_iter()
+                        .find(|e| app.world().get::<HudPart>(*e) == Some(&HudPart::VpTicker))
+                        .and_then(|e| rect_of(app.world(), e));
+                    if (w, h) == (1280.0, 720.0) || h >= 900.0 {
+                        assert!(!overlap(pill, log), "{at}: TEAM {pill:?} on the chat log {log:?}");
+                    }
+                    if let (Some(sides), Some(clock)) = (sides, clock) {
+                        assert!(!overlap(sides, clock), "{at}: {sides:?} under the victory points {clock:?}");
+                    }
                     if layout == HudLayout::Compact {
                         continue;
                     }
@@ -671,10 +688,9 @@ fn a_structures_upgrade_tiles_keep_to_their_own_place() {
                     (ctrl.selected_building, ctrl.selected_defense) = (*building, *defense);
                     settle(&mut app);
                     let mut tiles = Vec::new();
-                    for root in [with::<SpecialUpgradeColumn>(&mut app)[0], with::<HqSideUpgradeSlot>(&mut app)[0]] {
-                        let kids = app.world().get::<Children>(root).map(|c| c.to_vec()).unwrap_or_default();
-                        tiles.extend(kids.into_iter().filter_map(|e| rect_of(app.world(), e)));
-                    }
+                    let column = with::<SpecialUpgradeColumn>(&mut app)[0];
+                    let kids = app.world().get::<Children>(column).map(|c| c.to_vec()).unwrap_or_default();
+                    tiles.extend(kids.into_iter().filter_map(|e| rect_of(app.world(), e)));
                     most = most.max(tiles.len());
                     let bar = part_rect(&mut app, HudPart::MainBar);
                     let others = [HudPart::CommandCard, HudPart::Portrait, HudPart::TextColumn];
@@ -767,14 +783,14 @@ fn the_cam_button_levels_the_camera_and_leaves_it_where_it_is() {
 /// The Team Status panel's text keeps off its riveted frame, and the panel off the minimap.
 #[test]
 fn the_team_status_panel_keeps_its_text_off_the_frame() {
-    use crate::gui::team_status::{paint_team_commanders, place_team_column};
+    use crate::gui::team_status::paint_team_commanders;
     use crate::gui::{M41HudText, TeamOverlayPanel, sync_m41_hud};
     for layout in [HudLayout::Classic, HudLayout::Compact] {
         for (w, h) in SCREENS {
             let mut app = hud(w, h, options(layout, HudScale::Auto, MinimapSize::ExtraLarge));
-            // Its portraits make the panel taller; on a low window it begins further up.
+            // Its portraits make the panel taller.
             app.add_message::<crate::audio::GameSfx>()
-                .add_systems(Update, (sync_m41_hud, paint_team_commanders, place_team_column).chain());
+                .add_systems(Update, (sync_m41_hud, paint_team_commanders).chain());
             let mut ctrl = app.world_mut().resource_mut::<PlayerControlState>();
             (ctrl.team_overlay.pinned, ctrl.team_overlay.visible) = (true, true);
             settle(&mut app);

@@ -655,6 +655,9 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                 bottom: Val::Px(CHAT_BAR_BOTTOM_PX + CHAT_BAR_H + 4.0),
                 width: Val::Px(420.0),
                 flex_direction: FlexDirection::Column,
+                // The newest lines stay when there is no room for all of them.
+                justify_content: JustifyContent::FlexEnd,
+                overflow: Overflow::clip(),
                 row_gap: Val::Px(3.0),
                 ..default()
             },
@@ -668,6 +671,7 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                     ChatLineSlot(slot),
                     Node {
                         width: Val::Percent(100.0),
+                        flex_shrink: 0.0,
                         padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
                         display: Display::None,
                         ..default()
@@ -906,7 +910,8 @@ pub fn handle_chat_and_pings(
         ctrl.ui_pointer_busy = true;
     }
 
-    place_chat_widgets(context, chat.typing, ping_ctx.minimap.lift(), &mut root_q);
+    let canvas_h = ping_ctx.minimap.canvas().y;
+    place_chat_widgets(context, chat.typing, ping_ctx.minimap.lift(), canvas_h, &mut root_q);
     sync_chat_widgets(
         &chat,
         time.elapsed_secs(),
@@ -1091,10 +1096,15 @@ fn line_alpha(age_secs: f32, typing: bool) -> f32 {
 /// both and draws its own. In a match both stand on the minimap, over the event feed: `lift` is
 /// how much higher the minimap reaches than at its spawned size.
 #[allow(clippy::type_complexity)]
+/// How high the log may reach, and how much of it there is at least.
+const LOG_TOP: f32 = crate::gui::team_status::TEAM_BUTTON_FOOT + 6.0;
+const LOG_LEAST_H: f32 = 102.0;
+
 fn place_chat_widgets(
     context: ChatContext,
     typing: bool,
     lift: f32,
+    canvas_h: f32,
     root_q: &mut Query<
         (&mut Node, &mut GlobalZIndex, Has<ChatInputRoot>),
         (Or<(With<ChatInputRoot>, With<ChatHistoryRoot>)>, Without<ChatLineSlot>),
@@ -1109,8 +1119,13 @@ fn place_chat_widgets(
         });
         let shown = if is_bar { typing } else { !in_lobby };
         let display = if shown { Display::Flex } else { Display::None };
-        if (node.bottom, node.display) != (bottom, display) {
-            (node.bottom, node.display) = (bottom, display);
+        // In a match the log ends under the TEAM button.
+        let max_height = match (is_bar, bottom) {
+            (false, Val::Px(foot)) if canvas_h.is_finite() => Val::Px((canvas_h - foot - LOG_TOP).max(LOG_LEAST_H)),
+            _ => Val::Auto,
+        };
+        if (node.bottom, node.display, node.max_height) != (bottom, display, max_height) {
+            (node.bottom, node.display, node.max_height) = (bottom, display, max_height);
         }
         z.set_if_neq(GlobalZIndex(if in_lobby { LOBBY_CHAT_Z } else { 0 }));
     }

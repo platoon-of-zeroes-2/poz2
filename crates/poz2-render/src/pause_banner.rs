@@ -13,12 +13,14 @@ use crate::input::PlayerControlState;
 use crate::keybinds::{KeyAction, KeybindConfig};
 use crate::lobby::widgets::{button, text};
 use crate::lobby::{GO, GO_EDGE, GOLD, LobbyState, PAPER, ReplayPlaybackState, button_hover_style};
+use crate::player_loadouts_tab::LoadoutsTab;
 use crate::ui_button::Interaction;
 use crate::ui_theme::{DarkGround, Face, HudWindow, Skin, ThemedButton, sheet};
 use crate::{PauseMenuState, SimResource};
 
-/// Over the HUD, under the Esc menu (215).
-const BANNER_Z: i32 = 212;
+/// Over the HUD (60 at most), under whatever a player opens to read while the match stands:
+/// Players & Loadouts (120), the commander's card (205) and the Esc menu (215).
+pub(crate) const BANNER_Z: i32 = 100;
 
 #[derive(Component)]
 pub(crate) struct PauseBanner;
@@ -47,6 +49,7 @@ pub(crate) fn spawn_pause_banner(mut commands: Commands) {
         .spawn((
             PauseBanner,
             HudWindow,
+            crate::ui_clicks::ClicksLikeAWindow,
             DarkGround,
             Node {
                 position_type: PositionType::Absolute,
@@ -87,7 +90,7 @@ pub(crate) fn sync_pause_banner(
     lobby: Res<LobbyState>,
     replay: Option<Res<ReplayPlaybackState>>,
     hud: Option<Res<MatchVoteHud>>,
-    sync: Option<Res<MatchSync>>,
+    (sync, players): (Option<Res<MatchSync>>, Option<Res<LoadoutsTab>>),
     keys: Option<Res<KeybindConfig>>,
     mut banners: Query<&mut Node, With<PauseBanner>>,
     mut hints: Query<&mut Text, With<PauseHint>>,
@@ -97,6 +100,8 @@ pub(crate) fn sync_pause_banner(
         || lobby.open
         || replay.is_some_and(|r| r.active)
         || sync.is_some_and(|s| s.is_open())
+        // It lies across the banner and would leave the upper half of it.
+        || players.is_some_and(|tab| tab.open)
         || sim.world.winner_team.is_some();
     let offline = MatchVoteHud::default();
     let key = keys.map_or_else(|| "Pause".to_string(), |k| k.label(KeyAction::PauseGame));
@@ -133,6 +138,24 @@ mod tests {
     use crate::ui_button::Interaction;
     use super::*;
 
+    /// The banner lay over the commander's card and over Players & Loadouts, which players open
+    /// in a pause of all times.
+    #[test]
+    fn what_is_opened_in_a_pause_lies_over_the_banner() {
+        for (what, z) in [
+            ("Players & Loadouts", crate::player_loadouts_tab::LOADOUTS_Z),
+            ("the commander's card", crate::gui::COMMANDER_PREVIEW_Z),
+        ] {
+            assert!(BANNER_Z < z, "{what} at {z}");
+        }
+        assert!(BANNER_Z > 60, "over the HUD");
+        let mut app = App::new();
+        app.add_systems(Startup, spawn_pause_banner);
+        app.update();
+        let mut banner = app.world_mut().query_filtered::<&GlobalZIndex, (With<PauseBanner>, With<crate::ui_clicks::ClicksLikeAWindow>)>();
+        assert_eq!(banner.single(app.world()).unwrap().0, BANNER_Z);
+    }
+
     #[test]
     fn a_paused_match_says_so_and_one_click_goes_on() {
         let offline = MatchVoteHud::default();
@@ -152,6 +175,7 @@ mod tests {
             .init_resource::<PlayerControlState>()
             .init_resource::<PauseMenuState>()
             .init_resource::<MatchSync>()
+            .init_resource::<LoadoutsTab>()
             .add_systems(Startup, spawn_pause_banner)
             .add_systems(Update, sync_pause_banner);
         app.update();
@@ -159,6 +183,12 @@ mod tests {
             let mut banner = app.world_mut().query_filtered::<&Node, With<PauseBanner>>();
             banner.single(app.world()).unwrap().display == Display::Flex
         };
+        assert!(shown(&mut app));
+        app.world_mut().resource_mut::<LoadoutsTab>().open = true;
+        app.update();
+        assert!(!shown(&mut app), "Players & Loadouts would cut it in half");
+        app.world_mut().resource_mut::<LoadoutsTab>().open = false;
+        app.update();
         assert!(shown(&mut app));
         app.world_mut().resource_mut::<MatchSync>().line_lost(None, crate::desync_recovery::Part::Guest);
         app.update();

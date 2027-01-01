@@ -11,7 +11,8 @@ use super::*;
 use crate::chat_ping::{ChatState, entry_label, scope_label, typed_line};
 use crate::hud_panels::HudTitle;
 use crate::player_cards::{PlayerCardRegistry, compact_badge_text};
-use crate::ui_chrome::{NoChrome, PortraitCrop};
+use crate::ui_chrome::PortraitCrop;
+use crate::ui_theme::{DarkGround, OnlyIn, Skin, SteelBox, ThemeRoot, Veil};
 
 /// Retail cartridge strip: 101 upright rounds.
 const BULLET_STRIP: &str = "COH2StylesMisc_Loading_Bullet_Strip_860x56";
@@ -146,6 +147,10 @@ pub struct LoadingTeamHeader(pub u8);
 #[derive(Component)]
 pub struct LoadingTeamTitle(pub u8);
 
+/// The line under a team's name, in a theme without banners.
+#[derive(Component)]
+pub struct LoadingTeamLine(pub u8);
+
 #[derive(Component)]
 pub struct LoadingTip;
 
@@ -259,13 +264,15 @@ pub(super) fn loading_lines(state: &LobbyState, slot: &LobbySlot) -> (String, St
 /// A retail sprite stretched over its parent, or nothing when the install lacks it.
 fn spawn_skin(parent: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank, symbol: &str) -> bool {
     let Some(image) = icons.get(symbol) else { return false };
+    // The belt of cartridges fills up in every theme; plates, paper and frames are the steel's.
+    let theme = (symbol != BULLET_TROUGH).then_some(OnlyIn::Steel);
     // The seat plate, the tip note and the bullet trough are framed pictures in boxes of
     // another aspect: their frames stay in proportion.
     match symbol {
-        SEAT_PLATE => spawn_sliced_image(parent, image, [48.0, 44.0, 48.0, 44.0]),
-        TIP_FRAME => spawn_sliced_image(parent, image, [32.0, 28.0, 32.0, 32.0]),
-        BULLET_TROUGH => spawn_sliced_image(parent, image, [16.0, 8.0, 16.0, 8.0]),
-        _ => spawn_fill_image(parent, image),
+        SEAT_PLATE => spawn_sliced_image(parent, image, [48.0, 44.0, 48.0, 44.0], theme),
+        TIP_FRAME => spawn_sliced_image(parent, image, [32.0, 28.0, 32.0, 32.0], theme),
+        BULLET_TROUGH => spawn_sliced_image(parent, image, [16.0, 8.0, 16.0, 8.0], theme),
+        _ => spawn_fill_image(parent, image, theme),
     }
     true
 }
@@ -296,9 +303,16 @@ pub(super) fn spawn_loading_overlay(commands: &mut Commands, state: &LobbyState,
             FocusPolicy::Block,
             ZIndex(240),
             GlobalZIndex(240),
+            ThemeRoot,
+            DarkGround,
         ))
         .with_children(|root| {
             spawn_atmosphere(root);
+            // Where there are no plates, the dark falls in from every edge and the letters stand on it.
+            Veil::Top.spawn(root, Val::Px(260.0));
+            Veil::Bottom.spawn(root, Val::Px(330.0));
+            Veil::Left.spawn(root, Val::Percent(50.0));
+            Veil::Right.spawn(root, Val::Percent(50.0));
             root.spawn(Node {
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
@@ -349,7 +363,7 @@ fn spawn_chat_box(root: &mut ChildSpawnerCommands<'_>) {
             display: Display::None,
             ..column(4.0)
         },
-        NoChrome,
+        SteelBox::plain(),
         BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.62)),
         BorderColor::all(STEEL_EDGE.with_alpha(0.45)),
         Pickable::IGNORE,
@@ -386,12 +400,13 @@ fn spawn_title(page: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
             justify_content: JustifyContent::Center,
             ..column(3.0)
         },
+        SteelBox::plain(),
         BackgroundColor(if icons.get(TOP_BANNER).is_some() { Color::NONE } else { PARCHMENT }),
     ))
     .with_children(|banner| {
         spawn_skin(banner, icons, TOP_BANNER);
-        plain_text(banner, "", 25.0, INK, LobbyTextRole::LoadingTitle);
-        plain_text(banner, "", 13.0, INK, LobbyTextRole::LoadingRules);
+        plain_text(banner, "", 32.0, INK, LobbyTextRole::LoadingTitle);
+        plain_text(banner, "", 15.0, INK, LobbyTextRole::LoadingRules);
     });
 }
 
@@ -416,7 +431,7 @@ fn spawn_team(body: &mut ChildSpawnerCommands<'_>, team: u8, icons: &UiIconBank)
                 padding: UiRect::axes(Val::Px(14.0), Val::Px(0.0)),
                 ..default()
             },
-            Chrome::Plate(Plate::Banner),
+            SteelBox::plated(Chrome::Plate(Plate::Banner)),
             BackgroundColor(TeamSide::Mixed.color()),
             BorderColor::all(MILITARY_BRASS),
         ))
@@ -424,11 +439,14 @@ fn spawn_team(body: &mut ChildSpawnerCommands<'_>, team: u8, icons: &UiIconBank)
             bar.spawn((
                 LoadingTeamTitle(team),
                 Text::new(""),
-                TextFont { font_size: FontSize::Px(17.0), ..default() },
+                TextFont { font_size: FontSize::Px(22.0), ..default() },
                 TextColor(PAPER),
                 HudTitle,
             ));
         });
+        let line = Node { height: Val::Px(2.0), flex_shrink: 0.0, display: Display::None, ..default() };
+        let side = TeamSide::Mixed.plate_side();
+        col.spawn((LoadingTeamLine(team), OnlyIn::Flat, Skin::SideLine(side), line, BackgroundColor(Color::NONE)));
         for row in 0..4 {
             spawn_seat(col, LoadingSeat { team, row }, icons);
         }
@@ -454,6 +472,7 @@ fn spawn_seat(col: &mut ChildSpawnerCommands<'_>, seat: LoadingSeat, icons: &UiI
             padding: UiRect::axes(Val::Px(34.0), Val::Px(4.0)),
             ..default()
         },
+        SteelBox::plain(),
         BackgroundColor(if skinned { Color::NONE } else { PANEL_BG }),
     ))
     .with_children(|card| {
@@ -475,8 +494,8 @@ fn spawn_seat(col: &mut ChildSpawnerCommands<'_>, seat: LoadingSeat, icons: &UiI
             ..column(4.0)
         })
         .with_children(|info| {
-            info.spawn((line(LoadingSeatPart::Name, 18.0, PAPER), HudTitle));
-            info.spawn(line(LoadingSeatPart::Army, 13.0, BRASS));
+            info.spawn((line(LoadingSeatPart::Name, 21.0, PAPER), HudTitle));
+            info.spawn(line(LoadingSeatPart::Army, 14.0, BRASS));
             info.spawn(line(LoadingSeatPart::Badge, 12.0, GOLD)).insert(Node { display: Display::None, ..default() });
         });
         // The loadout: commanders over intel bulletins. Both rows fit the shortest card.
@@ -528,6 +547,7 @@ fn spawn_map(body: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
+                SteelBox::plain(),
                 BackgroundColor(PANEL_BG),
                 BorderColor::all(STEEL_EDGE),
             ))
@@ -563,6 +583,7 @@ fn spawn_footer(page: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
                     padding: UiRect::axes(Val::Px(30.0), Val::Px(8.0)),
                     ..default()
                 },
+                SteelBox::plain(),
                 BackgroundColor(if icons.get(TIP_FRAME).is_some() { Color::NONE } else { PARCHMENT }),
             ))
             .with_children(|tip| {
@@ -601,7 +622,7 @@ fn spawn_footer(page: &mut ChildSpawnerCommands<'_>, icons: &UiIconBank) {
             });
         footer
             .spawn(Node { justify_content: JustifyContent::Center, ..default() })
-            .with_children(|line| plain_text(line, "", 13.0, BRASS, LobbyTextRole::LoadingProgress));
+            .with_children(|line| plain_text(line, "", 16.0, PAPER, LobbyTextRole::LoadingProgress));
     });
 }
 
@@ -636,6 +657,7 @@ pub fn sync_loading_screen(
     time: Option<Res<Time>>,
     mut strip_q: Query<(&mut Node, &mut ImageNode), (With<LoadingBulletStrip>, Without<LoadingSeat>)>,
     mut header_q: Query<(&LoadingTeamHeader, &mut BackgroundColor)>,
+    mut line_q: Query<(&LoadingTeamLine, &mut Skin)>,
     mut text_q: ParamSet<(
         Query<(&LoadingTeamTitle, &mut Text)>,
         Query<(&LoadingSeat, &LoadingSeatPart, &mut Text, &mut Node)>,
@@ -667,6 +689,9 @@ pub fn sync_loading_screen(
     let side = |team| team_side(loading_lobby(state), team);
     for (header, mut bg) in &mut header_q {
         bg.set_if_neq(BackgroundColor(side(header.0).color().with_alpha(0.88)));
+    }
+    for (line, mut skin) in &mut line_q {
+        skin.set_if_neq(Skin::SideLine(side(line.0).plate_side()));
     }
     let set = |text: &mut Mut<Text>, want: String| {
         if text.0 != want {

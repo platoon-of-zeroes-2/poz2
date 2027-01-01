@@ -147,6 +147,86 @@ fn the_match_rules_fit_every_window_at_one_size() {
     }
 }
 
+/// The captains' draft before its first roll, after one, and while the captains pick: one size,
+/// and one thing to press in brass.
+#[test]
+fn the_draft_fits_every_window_at_one_size() {
+    for (w, h) in SIZES {
+        let mut app = themed_lobby(w, h);
+        app.add_systems(Update, crate::lobby::fit_lobby_button_labels.after(handle_m41_lobby_panels));
+        let root = with::<crate::lobby::M41DraftModal>(&mut app)[0];
+        let press = |app: &mut App, buttons: &[M41LobbyButton]| {
+            for button in buttons {
+                state(app).apply_m41_button(*button);
+            }
+            settle(app);
+        };
+        press(&mut app, &[M41LobbyButton::OpenDraft]);
+        let mut sizes = vec![fits_in_every_theme(&mut app, root, &format!("{w}x{h}, no draft"))];
+        press(&mut app, &[M41LobbyButton::DraftSize, M41LobbyButton::DraftSize, M41LobbyButton::DraftRoll, M41LobbyButton::DraftMap(1)]);
+        assert!(state(&mut app).ranked.draft.is_some(), "{}", state(&mut app).ranked.status);
+        sizes.push(fits_in_every_theme(&mut app, root, &format!("{w}x{h}, rolled")));
+        press(&mut app, &[M41LobbyButton::DraftMode, M41LobbyButton::DraftRoll]);
+        sizes.push(fits_in_every_theme(&mut app, root, &format!("{w}x{h}, captains")));
+        assert!(sizes.iter().all(|size| (*size - sizes[0]).length() < 1.0), "{w}x{h}: {sizes:?}");
+    }
+}
+
+/// Browse Matches, full and empty: in a window of the theme, and only HOST MATCH in brass.
+#[test]
+fn browse_matches_fits_every_window_at_one_size() {
+    use crate::lobby::online::{M78Layer, OnlineState, stage_browser_demo, sync_online_ui};
+    for (w, h) in SIZES {
+        let mut app = themed_lobby(w, h);
+        app.insert_resource(OnlineState::default())
+            .add_systems(Update, (sync_online_ui, crate::lobby::fit_lobby_button_labels).chain().after(handle_m41_lobby_panels));
+        let layers = with::<M78Layer>(&mut app);
+        let root = *layers.iter().find(|e| app.world().get(**e) == Some(&M78Layer::Browser)).expect("the window");
+        app.world_mut().resource_mut::<OnlineState>().browser_open = true;
+        settle(&mut app);
+        let empty = fits_in_every_theme(&mut app, root, &format!("{w}x{h}, no matches"));
+        stage_browser_demo(&mut app.world_mut().resource_mut::<OnlineState>());
+        settle(&mut app);
+        let full = fits_in_every_theme(&mut app, root, &format!("{w}x{h}, matches"));
+        assert!((empty - full).length() < 1.0, "{w}x{h}: {empty} and {full}");
+    }
+}
+
+/// The loading screen has retail's plates and paper in steel. In the other themes the letters
+/// stand on the dark that falls in from the edges, and everything can be read there.
+#[test]
+fn the_loading_screen_wears_the_theme() {
+    use crate::lobby::{MapLoadingOverlay, sync_loading_screen};
+    for (w, h) in SIZES {
+        let mut app = themed_lobby(w, h);
+        app.add_systems(Update, sync_loading_screen);
+        let mut lobby = state(&mut app);
+        (lobby.loading_visible, lobby.loading_progress) = (true, Some(("Port of Hamburg".into(), 0.43)));
+        let root = with::<MapLoadingOverlay>(&mut app)[0];
+        app.world_mut().get_mut::<Node>(root).unwrap().display = Display::Flex;
+        for id in UiThemeId::ALL {
+            wear(&mut app, id);
+            let what = format!("{w}x{h}, {id:?}");
+            let all = parts(&app, root);
+            let mut words = Vec::new();
+            for e in &all {
+                let Some(text) = app.world().get::<Text>(*e).filter(|text| !text.0.trim().is_empty()) else { continue };
+                if rect_of(app.world(), *e).is_none() || !shown(app.world(), *e) {
+                    continue;
+                }
+                words.push(text.0.clone());
+                let light = ink(&app, *e).to_linear();
+                let light = 0.2126 * light.red + 0.7152 * light.green + 0.0722 * light.blue;
+                let on_paper = id == UiThemeId::ClassicGunmetal && light < 0.05;
+                assert!(light > 0.15 || on_paper, "{what}: '{}' in {:?}", text.0, ink(&app, *e));
+                assert!(!(text.0.ends_with('%') && on_paper), "{what}: the percentage stands on the dark");
+            }
+            assert!(words.iter().any(|w| w == "Port of Hamburg") && words.iter().any(|w| w.ends_with('%')), "{what}: {words:?}");
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{what}");
+        }
+    }
+}
+
 /// What is not standard is in the theme's accent, everything else in its ink.
 #[test]
 fn a_rule_that_is_not_standard_stands_out() {

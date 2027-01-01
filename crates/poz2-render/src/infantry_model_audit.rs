@@ -48,7 +48,7 @@ fn parse(vfs: &poz2_vfs::Vfs, path: &str) -> Option<RgdFile> {
 /// draws: `data/art/<animator>.rgm` itself, else the local meshes its `.abp` lists
 /// (`-- Main Mesh` entries such as `"conscript"` or `"partisan_male_01\\partisan_male_01"`;
 /// shared `..\\` gear and `.abp` includes are skipped).
-fn animator_meshes(vfs: &poz2_vfs::Vfs, animator: &str) -> BTreeSet<String> {
+pub(crate) fn animator_meshes(vfs: &poz2_vfs::Vfs, animator: &str) -> BTreeSet<String> {
     let base = format!("data/art/{}", norm(animator));
     let direct = format!("{base}.rgm");
     if vfs.get(&direct).is_some() {
@@ -274,7 +274,7 @@ fn m62_named_body_and_weapon_fixes() {
 }
 
 /// Every soldier body the client can draw for squad `sbps` (`native` and its slot bodies).
-fn drawn_bodies(sbps: &str, native: UnitArtKind, models: usize) -> Vec<(usize, UnitArtKind)> {
+pub(crate) fn drawn_bodies(sbps: &str, native: UnitArtKind, models: usize) -> Vec<(usize, UnitArtKind)> {
     (0..models.max(1))
         .map(|slot| {
             // Mirrors `member_art_kind`: Commissar squads take BUG-176's slot table.

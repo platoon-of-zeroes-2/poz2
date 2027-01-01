@@ -562,6 +562,37 @@ pub enum UnitArtKind {
     /// M70 (BUG-299): the Rear Echelon's M7 mine (`m7_mines_mp`):
     /// `aef/weapons/m7_light_antitank_mine`.
     M7LightMine,
+    // Models retail's blueprints name and the client drew something else for (#176,
+    // [`crate::art_table`]).
+    /// PMD-6 box mine (`anti_personnel_mines`, `light_anti_vehicle_mines`).
+    SovietPmdMine,
+    /// Schu-Mine 42 (`schu_mine_42_mp`).
+    SchuMine,
+    /// One Teller mine instead of a batch (`riegel_43_mine_mp`).
+    LoneTellerMine,
+    /// Riegel mine 43 a half-track lays (`halftrack_riegel_43_mine_mp`).
+    RiegelMine,
+    /// Soviet tank trap of welded beams (`tanktrap`).
+    SovietTankTrap,
+    /// Concrete bunkers of the Ostheer's commanders (`concrete_bunker_commander_mp`,
+    /// `concrete_repair_bunker_commander_mp`).
+    GermanConcreteBunker,
+    /// DShK nest (`dshk_38_commander_machine_gun_nest_mp`).
+    SovietMgNest,
+    /// The DShK of that nest and its gunner ([`crate::gunners`]).
+    SovietNestGunner,
+    /// Supply tent the Soviet forward headquarters is (`soviet_forward_hq_urban_defense_mp`).
+    SupplyTent,
+    /// Repair station (`repair_station_mp`).
+    RepairStation,
+    /// Radio post the Airborne Guards rally at (`soviet_rally_point_airbourne_mp`).
+    RallyRadioPost,
+    /// Panzerbüchse 39 of the Panzergrenadiers (`panzerbusche_39_mp`).
+    GermanPzb39,
+    /// Obersoldaten's StG 44 with its infrared sight (`waffen_mp44_infrared`).
+    OkwStg44Infrared,
+    /// The Pathfinders' scoped Garand (`pathfinder_m1garand_scope_mp`).
+    UsfScopedGarand,
 }
 
 /// Milestone 57 kinds, loaded beside the rest ([`m57_retail_rgm`]).
@@ -2801,6 +2832,9 @@ impl UnitArtKind {
                 | Self::UsfGreaseGun
                 | Self::UsfM1911
                 | Self::BritishBoysRifle
+                | Self::GermanPzb39
+                | Self::OkwStg44Infrared
+                | Self::UsfScopedGarand
         )
     }
 
@@ -2813,6 +2847,8 @@ impl UnitArtKind {
                 | Self::GermanSniperRifle
                 | Self::BritishSniperRifle
                 | Self::BritishBoysRifle
+                | Self::OkwStg44Infrared
+                | Self::UsfScopedGarand
         )
     }
 
@@ -2884,6 +2920,16 @@ impl UnitArtKind {
                 | Self::BritishPitLarge
                 | Self::M6MineBatch
                 | Self::M7LightMine
+                | Self::SovietPmdMine
+                | Self::SchuMine
+                | Self::LoneTellerMine
+                | Self::RiegelMine
+                | Self::SovietTankTrap
+                | Self::GermanConcreteBunker
+                | Self::SovietMgNest
+                | Self::SupplyTent
+                | Self::RepairStation
+                | Self::RallyRadioPost
         )
     }
 
@@ -2926,7 +2972,8 @@ impl UnitArtKind {
             // `jeagar.abp` hands the officers `rifle_g43_sniper`; three of the five carry
             // `jaeger_g43_rifle_item_mp`, the G43 that sets the squad apart.
             Self::GermanSniper | Self::GermanJaegerCommand => Self::GermanSniperRifle,
-            Self::GermanInfantry | Self::GermanOstruppen | Self::OkwJaegerLight => Self::GermanRifle,
+            // `hmg.abp`, the body of the MG 34's crew too, holds the Ostheer's Kar 98k.
+            Self::GermanInfantry | Self::GermanOstruppen | Self::OkwJaegerLight | Self::OkwHmgCrew => Self::GermanRifle,
             // M62: every Ostheer crew fires `weapon_crew_&_pioneer_mp40_smg_mp`, and the
             // Field Officers' bodyguards and the Assault Grenadiers `assault_grenadier_mp40`.
             Self::GermanHmgCrew
@@ -2938,7 +2985,7 @@ impl UnitArtKind {
             | Self::GermanLuftwaffeGuard => Self::GermanMp40,
             Self::GermanFieldOfficer | Self::OkwBrigadefuhrer => Self::GermanLuger,
             Self::OkwSturmOffizier => Self::OkwStg44,
-            Self::OkwPanzerfusilier | Self::OkwHmgCrew => Self::OkwRifle,
+            Self::OkwPanzerfusilier => Self::OkwRifle,
             // M62: `lieutenant_mp` and `captain_mp` both fire `captain_m1_thompson_mp`; the
             // Major carries `m1911_45cal_pistol_mp`.
             Self::UsfLieutenant | Self::UsfCaptain => Self::UsfThompson,
@@ -2963,9 +3010,8 @@ impl UnitArtKind {
             Self::OkwSturmFlame => Self::OkwFlamethrower,
             Self::OkwSturmSweep => Self::MineDetector,
             Self::OkwOberMg34 => Self::OkwMg34,
-            // M62: `fallschirmjager_mp` fires `grenadier_kar_98k_rifle_mp`; its animator holds
-            // the FG42 hidden until the paid `fallschirmjager_gewhr_42` upgrade sets
-            // `rifle_fg42_visible`, which the sim does not model.
+            // `fallschirmjager_mp` fires `grenadier_kar_98k_rifle_mp`; the FG 42s are slot
+            // weapons (`fallschirmjager_gewehr_42_mp`).
             Self::OkwFallschirm => Self::OkwRifle,
             Self::OkwOber | Self::OkwInfantry => Self::OkwRifle,
             Self::BritishEngineer
@@ -3282,6 +3328,14 @@ impl UnitArtKind {
             | Self::UsfGreaseGun
             | Self::UsfM1911
             | Self::BritishBoysRifle
+            | Self::GermanPzb39
+            | Self::OkwStg44Infrared
+            | Self::UsfScopedGarand
+            | Self::GermanConcreteBunker
+            | Self::SovietMgNest
+            | Self::SovietNestGunner
+            | Self::SupplyTent
+            | Self::RallyRadioPost
             | Self::BritishForwardAssembly
             | Self::BritishPitSmall
             | Self::BritishPitLarge => 0.05,
@@ -3289,6 +3343,12 @@ impl UnitArtKind {
             | Self::OkwReinforcedWire
             | Self::M6MineBatch
             | Self::M7LightMine
+            | Self::SovietPmdMine
+            | Self::SchuMine
+            | Self::LoneTellerMine
+            | Self::RiegelMine
+            | Self::SovietTankTrap
+            | Self::RepairStation
             | Self::LandMine
             | Self::TankTrap
             | Self::Pak43Emplacement
@@ -3747,7 +3807,7 @@ impl PreloadedUnitArt {
             ),
             (
                 UnitArtKind::GermanStg44,
-                "data/art/armies/german/weapons/smg_mp44/smg_mp44.rgm",
+                "data/art/armies/west_german/weapons/smg_mp44_default/smg_mp44_default.rgm",
             ),
             (
                 UnitArtKind::GermanPanzerschreck,
@@ -3799,11 +3859,11 @@ impl PreloadedUnitArt {
             ),
             (
                 UnitArtKind::OkwPanzerschreck,
-                "data/art/armies/west_german/weapons/west_german_panzerschreck/west_german_panzerschreck.rgm",
+                "data/art/armies/german/weapons/panzerschreck/panzerschreck.rgm",
             ),
             (
                 UnitArtKind::OkwFlamethrower,
-                "data/art/armies/west_german/weapons/west_german_flamethrower/west_german_flamethrower.rgm",
+                "data/art/armies/german/weapons/flamethrower/flamethrower.rgm",
             ),
             (
                 UnitArtKind::BritishSniperRifle,
@@ -4060,6 +4120,7 @@ impl PreloadedUnitArt {
             .chain(m57_targets)
             .chain(m62_targets)
             .chain(m66_targets)
+            .chain(BLUEPRINT_MODELS)
             .chain(crate::gunners::targets())
             .chain(crate::air_drops::CRATES);
         targets.collect()
@@ -4378,7 +4439,7 @@ pub(crate) fn retail_rgm_of(kind: UnitArtKind) -> Option<&'static str> {
 }
 
 /// First unit kind (in load order) whose model is this retail `.rgm`.
-fn retail_kind_for_rgm(path: &str) -> Option<UnitArtKind> {
+pub(crate) fn retail_kind_for_rgm(path: &str) -> Option<UnitArtKind> {
     retail_rgm_table().1.get(path).copied()
 }
 
@@ -10139,6 +10200,23 @@ pub(crate) fn m66_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
     })
 }
 
+/// What retail's blueprints name that no other kind is (#176).
+pub(crate) const BLUEPRINT_MODELS: [(UnitArtKind, &str); 13] = [
+    (UnitArtKind::SovietPmdMine, "data/art/armies/soviet/structures/mine_pmd6_planted/mine_pmd6_planted.rgm"),
+    (UnitArtKind::SchuMine, "data/art/armies/german/weapons/schumine_batch/schumine_batch.rgm"),
+    (UnitArtKind::LoneTellerMine, "data/art/armies/german/weapons/tellermine/tellermine.rgm"),
+    (UnitArtKind::RiegelMine, "data/art/armies/german/weapons/riegelmine_43/riegelmine_43.rgm"),
+    (UnitArtKind::SovietTankTrap, "data/art/environment/objects/defenses/metal/soviet_tank_trap_01/soviet_tank_trap_01.rgm"),
+    (UnitArtKind::GermanConcreteBunker, "data/art/armies/german/structures/bunker/bunker.rgm"),
+    (UnitArtKind::SovietMgNest, "data/art/armies/soviet/structures/machinegunemplacement/machinegunemplacement.rgm"),
+    (UnitArtKind::SupplyTent, "data/art/armies/aef/structures/aef_supplytent/aef_supplytent.rgm"),
+    (UnitArtKind::RepairStation, "data/art/gameplay/resource_points/repair_station/repair_station.rgm"),
+    (UnitArtKind::RallyRadioPost, "data/art/gameplay/resource_points/radio_post_sp/radio_post_sp.rgm"),
+    (UnitArtKind::GermanPzb39, "data/art/armies/german/weapons/rifle_pzb39_at/rifle_pzb39_at.rgm"),
+    (UnitArtKind::OkwStg44Infrared, "data/art/armies/west_german/weapons/smg_mp44_infrared/smg_mp44_infrared.rgm"),
+    (UnitArtKind::UsfScopedGarand, "data/art/armies/aef/weapons/rifle_m1_garand_scope/rifle_m1_garand_scope.rgm"),
+];
+
 /// The emplacement pit drawn around a field defense's gun: the Bofors stands in
 /// `pit_small`, the 17-pounder in `pit_large` (both with their camo nets).
 pub fn emplacement_pit_art(kind: poz2_sim::FieldDefenseKind) -> Option<UnitArtKind> {
@@ -10907,7 +10985,15 @@ impl UnitArtKind {
 /// Handheld model of a retail slot weapon stem (`guard_troop_ptrs_41_mp`,
 /// `grenadier_mg42lmg_mp`, `m9_bazooka_mp`, `minesweeper`) for a soldier of
 /// `faction_code`.
+///
+/// The model is the one the game's files show for it ([`crate::art_table`]); its name decides
+/// where they say nothing, and between two armies' kinds of one model.
 pub(crate) fn handheld_kind_for_stem(faction_code: &str, stem: &str) -> Option<UnitArtKind> {
+    crate::art_table::active().held(stem, handheld_kind_by_name(faction_code, stem))
+}
+
+/// What the name of slot weapon `stem` suggests.
+fn handheld_kind_by_name(faction_code: &str, stem: &str) -> Option<UnitArtKind> {
     let s = stem.to_ascii_lowercase();
     let f = ArtFaction::from_code(faction_code);
     let has = |k: &str| s.contains(k);
@@ -10950,7 +11036,7 @@ pub(crate) fn handheld_kind_for_stem(faction_code: &str, stem: &str) -> Option<U
         }
     } else if has("g43") {
         UnitArtKind::GermanSniperRifle
-    } else if has("fg42") {
+    } else if has("fg42") || has("gewehr_42") {
         UnitArtKind::OkwFg42
     } else if has("mp40") {
         UnitArtKind::GermanMp40
@@ -10970,6 +11056,8 @@ pub(crate) fn handheld_kind_for_stem(faction_code: &str, stem: &str) -> Option<U
         UnitArtKind::BritishBren
     } else if has("piat") {
         UnitArtKind::BritishPiat
+    } else if has("boys_at") {
+        UnitArtKind::BritishBoysRifle
     } else if has("sten") {
         UnitArtKind::BritishSten
     } else {

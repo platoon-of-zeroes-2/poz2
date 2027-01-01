@@ -558,7 +558,7 @@ mod tests {
         these.iter().filter(|t| !near(cell(t))).count()
     }
 
-    /// Retail shows 29 kinds of structure being built, and each of them ends as what stands
+    /// Retail shows 31 kinds of structure being built, and each of them ends as what stands
     /// there afterwards.
     #[test]
     fn m85_structures_are_built_in_retails_own_stages() {
@@ -566,7 +566,7 @@ mod tests {
         let Some(vfs) = retail() else { return };
         let all = all(&vfs);
         let kinds: Vec<K> = all.iter().map(|(kind, ..)| *kind).collect();
-        assert_eq!(kinds.len(), 29, "{kinds:?}");
+        assert_eq!(kinds.len(), 31, "{kinds:?}");
         // Nobody builds a headquarters, and what the US Forces have in their base stands there
         // from the start.
         let never = [
@@ -585,10 +585,12 @@ mod tests {
             let whole = look_of(model, looks, Look::default());
             let end = plan.seen(stages.len() - 1, 1e3, 1.0);
             let (elsewhere, lacks) = (missing(&end, &whole), missing(&whole, &end));
-            // The mortars of the two pits are there once those are done.
+            // What a kind lacks until it is done, in hundredths. The pits get their mortars then.
             let late = match kind {
                 K::MortarPit => 47,
                 K::BritishMortarPit => 17,
+                // Its wall panels only drop into place once the work is done (`pannels_drop`).
+                K::GermanConcreteBunker => 24,
                 _ => 6,
             };
             assert!(

@@ -40,7 +40,7 @@ pub const LOADOUTS_KEY: KeyCode = KeyCode::KeyL;
 /// Commanders, and bulletins, a player brings.
 const LOADOUT: usize = 3;
 /// Above the HUD and its hints, below the pause menu and every dialog.
-const LOADOUTS_Z: i32 = 120;
+pub(crate) const LOADOUTS_Z: i32 = 120;
 const PANEL_W: f32 = 1448.0;
 const CARD_W: f32 = 706.0;
 const CELL_W: f32 = 226.0;

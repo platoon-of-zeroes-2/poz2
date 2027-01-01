@@ -85,13 +85,15 @@ impl Theme {
     fn decode(&self) -> Option<Image> {
         let (_, bytes) = ART.iter().find(|(slug, _)| *slug == self.slug)?;
         let (width, height, rgba) = jpeg::decode(bytes)?;
-        Some(Image::new(
+        let mut picture = Image::new(
             Extent3d { width, height, depth_or_array_layers: 1 },
             TextureDimension::D2,
             rgba,
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-        ))
+        );
+        picture.texture_descriptor.label = Some("wallpaper");
+        Some(picture)
     }
 }
 
@@ -167,15 +169,26 @@ impl Plugin for MenuThemesPlugin {
     }
 }
 
-/// Hand the lobby the wallpaper to draw, once, when it is another one.
+/// Hand the lobby the wallpaper to draw, once, when it is another one. In a match nobody sees it,
+/// so there it lies neither on the card nor in memory.
 fn show_menu_theme(
     mut themes: ResMut<MenuThemes>,
     options: Res<GameOptions>,
     mut lobby: ResMut<LobbyState>,
     mut images: ResMut<Assets<Image>>,
+    mut walls: Query<&mut ImageNode, With<LobbyBackdrop>>,
 ) {
+    if !lobby.open && !lobby.loading_visible {
+        if themes.uploaded.take().is_some() {
+            lobby.backdrop_image = Handle::default();
+            for mut wall in &mut walls {
+                *wall = ImageNode { image_mode: wall.image_mode.clone(), ..default() };
+            }
+        }
+        return;
+    }
     let wanted = themes.index(&options);
-    if !lobby.open || themes.uploaded == Some(wanted) {
+    if themes.uploaded == Some(wanted) {
         return;
     }
     themes.uploaded = Some(wanted);
@@ -293,5 +306,20 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 1, "the one before is let go");
+
+        // The loading screen has it too; the match has not, and the menu has it again.
+        let shown = app.world().resource::<LobbyState>().backdrop_image.clone();
+        let wall = app.world_mut().spawn((LobbyBackdrop, ImageNode::new(shown))).id();
+        let mut show = |open: bool, loading: bool| {
+            let mut lobby = app.world_mut().resource_mut::<LobbyState>();
+            (lobby.open, lobby.loading_visible) = (open, loading);
+            for _ in 0..3 {
+                app.update();
+            }
+            (app.world().resource::<Assets<Image>>().len(), app.world().get::<ImageNode>(wall).unwrap().image == ImageNode::default().image)
+        };
+        assert_eq!(show(false, true), (1, false));
+        assert_eq!(show(false, false), (0, true));
+        assert_eq!(show(true, false).0, 1);
     }
 }

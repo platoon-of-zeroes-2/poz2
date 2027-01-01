@@ -124,6 +124,48 @@ pub const GRID_RESEARCH_CELLS: &[(&str, &str, u8)] = &[
     ("british_hq_truck_mp", "tech_structure_1_mp", 31),
     ("british_hq_truck_mp", "tech_structure_2_mp", 32),
     ("company_weapons_pool_mp", "captain_dispatched_upgrade_mp", 11),
+    ("brit_3_inch_mortar_emplacement_commander_mp", "ability_lock_out_mortar_emplacement_slot_1_default_loaded", 21),
+    ("brit_3_inch_mortar_emplacement_commander_mp", "ability_lock_out_mortar_emplacement_slot_1_special_1_loaded", 32),
+    ("brit_3_inch_mortar_emplacement_commander_mp", "ability_lock_out_mortar_emplacement_slot_1_special_2_loaded", 33),
+];
+
+/// `(building or structure, upgrade, position)` of the upgrade column, as
+/// `upgrade_ext/standard_upgrades` lists them.
+pub const UPGRADE_COLUMN_POSITIONS: &[(&str, &str, u8)] = &[
+    ("armored_rifle_command_mp", "platoon_command_unlock_mp", 1),
+    ("british_building_1_mp", "platoon_aec_research_building_mp", 1),
+    ("british_building_1_mp", "platoon_bofors_research_building_mp", 2),
+    ("british_building_2_mp", "company_hammer_building_mp", 1),
+    ("british_building_2_mp", "company_anvil_building_mp", 2),
+    ("british_hq_truck_mp", "weapon_rack_unlock_mp", 2),
+    ("british_hq_truck_mp", "tommy_increased_squad_size_mp", 3),
+    ("british_hq_truck_mp", "tommy_mills_bomb_mp", 2),
+    ("company_weapons_pool_mp", "company_command_unlock_mp", 1),
+    ("german_hq_mp", "battle_phase_2_mp", 1),
+    ("german_hq_mp", "battle_phase_3_mp", 1),
+    ("german_hq_mp", "battle_phase_4_mp", 1),
+    ("heavy_armor_support_mp", "retreat_point_unlock_upgrade", 3),
+    ("heavy_armor_support_mp", "medic_healing_mp", 2),
+    ("heavy_armor_support_mp", "battle_group_mechanized_mp", 1),
+    ("hq_mp", "hq_healing_aura_mp", 1),
+    ("hq_mp", "hq_grenade_package_mp", 3),
+    ("infantry_support_mp", "panzer_authorization_upgrade_mp", 2),
+    ("light_armor_support_mp", "repair_engineers_mp", 1),
+    ("motorpool_mp", "mobilize_reserves_mp", 3),
+    ("rifle_command_mp", "rifle_command_grenade_mp", 1),
+    ("rifle_command_mp", "weapon_rack_upgrade_mp", 1),
+    ("bunker_mp", "bunker_mg42_addition_mp", 1),
+    ("bunker_mp", "bunker_medic_station_mp", 2),
+    ("bunker_mp", "bunker_command_mp", 3),
+    ("bunker_westgerman_mp", "bunker_mg42_addition_mp", 1),
+    ("fighting_position_mp", "fighting_position_mg_addition_mp", 1),
+    ("dshk_38_commander_machine_gun_nest_mp", "bunker_mg_dhsk38_addition_mp", 1),
+    ("brit_forward_hq_mp", "fwd_hq_retreat_mp", 1),
+    ("brit_forward_hq_mp", "advanced_assembly_research_repair_mp", 3),
+    ("brit_forward_hq_mp", "advanced_assembly_research_medics_mp", 2),
+    ("brit_forward_hq_mp", "forward_assembly_fhq", 3),
+    ("brit_3_inch_mortar_emplacement_commander_mp", "mortar_pit_second_mortar", 3),
+    ("brit_bofors_40mm_autocannon_mp", "improved_fortifcation_squad", 3),
 ];
 
 /// `(builder, construction menu, cell of its button)`.

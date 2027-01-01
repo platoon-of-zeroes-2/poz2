@@ -15,12 +15,17 @@ fn an_army_has_everything_that_is_its_own() {
         let own = kinds(&[army]);
         let missing: Vec<_> = all.iter().filter(|kind| format!("{kind:?}").starts_with(name) && !own.contains(kind)).collect();
         assert!(missing.is_empty(), "{army:?}: {missing:?}");
-        // What is named after nobody is anybody's, but for a thing or two.
+        // What is named after nobody is anybody's, but for a thing or two and the mines that only
+        // Germans lay.
+        let few = [UnitArtKind::FightingPosition, UnitArtKind::SupplyTent, UnitArtKind::SchuMine, UnitArtKind::LoneTellerMine, UnitArtKind::RiegelMine];
         let named = |kind: &UnitArtKind| names.iter().any(|(name, _)| format!("{kind:?}").starts_with(name));
         let missing: Vec<_> = all.iter().filter(|kind| !named(kind) && !own.contains(kind)).collect();
-        assert!(missing.iter().all(|kind| **kind == UnitArtKind::FightingPosition), "{army:?}: {missing:?}");
+        assert!(missing.iter().all(|kind| few.contains(kind)), "{army:?}: {missing:?}");
     }
     assert!(kinds(&[Faction::British]).contains(&UnitArtKind::FightingPosition));
+    for army in [Faction::Wehrmacht, Faction::Okw] {
+        assert!([UnitArtKind::SchuMine, UnitArtKind::RiegelMine].iter().all(|mine| kinds(&[army]).contains(mine)), "{army:?}");
+    }
 }
 
 #[test]

@@ -31,7 +31,7 @@ fn panel_app(w: f32, h: f32, scale: HudScale, sim: SimResource) -> App {
     app.insert_resource(sim)
         .insert_resource(ctrl)
         .add_message::<crate::audio::GameSfx>()
-        .add_systems(Update, (sync_m41_hud, paint_team_commanders, place_team_column).chain());
+        .add_systems(Update, (sync_m41_hud, paint_team_commanders).chain());
     spawn_screen(&mut app, |commands, icons| {
         crate::spawn_hud(commands, icons);
         crate::minimap::spawn_minimap_and_tacmap(commands, &minimap, None, None);
@@ -176,7 +176,7 @@ fn the_panel_hugs_its_content() {
 /// With Allied Logistics every teammate has a row of buttons more. The panel still ends above the
 /// minimap in both layouts, and its column stays on the screen.
 #[test]
-fn a_tall_panel_begins_higher_instead_of_covering_the_minimap() {
+fn a_tall_panel_ends_above_the_minimap() {
     use crate::hud_layout::HudLayout;
     for layout in HudLayout::ALL {
         for (w, h) in SCREENS {
@@ -196,7 +196,7 @@ fn a_tall_panel_begins_higher_instead_of_covering_the_minimap() {
                 }
             }
             let column = rect::<TeamColumn>(&mut app, |_| true).expect("the column");
-            assert!(column.min.y >= COLUMN_HIGHEST - 1.0, "{what}: {column:?}");
+            assert!((column.min.y - COLUMN_TOP).abs() <= 1.0, "{what}: {column:?}");
             assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{what}");
         }
     }

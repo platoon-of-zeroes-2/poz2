@@ -247,13 +247,17 @@ fn weapon_of(
         .find_map(|c| c.tubes.get(tube).filter(|w| !w.is_empty()).cloned())
 }
 
-/// [`read_indirect_book`], once per install directory for the life of the process.
+/// [`read_indirect_book`], once per install directory for the life of the process, or anew with a
+/// mod's files over it.
 pub(crate) fn live_book(
     vfs: &Vfs,
     idx: &RgdPathIndex,
     kits: &HashMap<String, RetailSquadKit>,
 ) -> IndirectBook {
     static CACHE: Mutex<BTreeMap<std::path::PathBuf, IndirectBook>> = Mutex::new(BTreeMap::new());
+    if vfs.is_overlaid() {
+        return read_indirect_book(vfs, idx, kits);
+    }
     if let Some(hit) = CACHE
         .lock()
         .ok()

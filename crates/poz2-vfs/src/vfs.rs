@@ -27,6 +27,8 @@ pub struct Vfs {
     pub module: ModuleFile,
     pub archives: Vec<Arc<SgaArchive>>,
     entries: BTreeMap<String, VfsEntry>,
+    /// A mod's files lie over the game's own.
+    overlaid: bool,
 }
 
 impl Vfs {
@@ -91,7 +93,14 @@ impl Vfs {
             module,
             archives,
             entries,
+            overlaid: false,
         })
+    }
+
+    /// Whether a mod replaced or added any file. What was read from the plain archives of
+    /// [`Self::root_dir`] says nothing about these then.
+    pub fn is_overlaid(&self) -> bool {
+        self.overlaid
     }
 
     pub fn file_count(&self) -> usize {
@@ -159,6 +168,7 @@ impl Vfs {
         }
         let key = entry.vfs_path.clone();
         self.entries.insert(key, entry);
+        self.overlaid = true;
         true
     }
 }

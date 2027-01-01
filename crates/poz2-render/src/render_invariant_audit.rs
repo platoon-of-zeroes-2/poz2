@@ -382,6 +382,7 @@ fn is_flat_structure(k: UnitArtKind) -> bool {
     matches!(
         k,
         UnitArtKind::LandMine | UnitArtKind::TellerMine | UnitArtKind::SMineField | UnitArtKind::M6MineBatch | UnitArtKind::M7LightMine
+            | UnitArtKind::SovietPmdMine | UnitArtKind::SchuMine | UnitArtKind::LoneTellerMine | UnitArtKind::RiegelMine
     )
 }
 

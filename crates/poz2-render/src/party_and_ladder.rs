@@ -792,10 +792,19 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
             live.get(usize::from(i)).map_or_else(nothing, |(row, live)| watch_cell(row, &lobby.catalog, live, col))
         }
         SocialText::WatchStatus if !social.watch_status.is_empty() => (social.watch_status.clone(), PAPER),
-        SocialText::WatchStatus if live.is_empty() => {
-            (format!("Nobody is playing right now. {}", online.browser_status), MUTED)
-        }
+        SocialText::WatchStatus if live.is_empty() => (nothing_to_watch(online), MUTED),
         SocialText::WatchStatus => (online.browser_status.clone(), MUTED),
+    }
+}
+
+/// Why the list of running matches is empty. The browser's own line counts every match, those
+/// still in their lobby too, so the two together said that nobody plays and that somebody does.
+fn nothing_to_watch(online: &OnlineState) -> String {
+    match online.rows.len() {
+        0 if online.browser_status.is_empty() => "Nobody is playing right now.".into(),
+        0 => format!("Nobody is playing right now. {}", online.browser_status),
+        1 => "No match to watch right now. One is listed: still in its lobby, or closed to spectators.".into(),
+        n => format!("No match to watch right now. {n} are listed: still in their lobbies, or closed to spectators."),
     }
 }
 
@@ -1665,7 +1674,7 @@ pub(crate) fn stage_sheet_demo(online: &mut OnlineState, sheet: Sheet) {
             running(1, "Community EU", "4p_rails_and_metal", TeamSize::TwoVTwo),
             running(2, "Community US", "8p_la_gleize", TeamSize::FourVFour),
         ];
-        online.browser_status = "3 match(es) from 2 of 2 server(s).".into();
+        online.browser_status = "3 matches from 2 of 2 servers.".into();
     }
 }
 
@@ -2007,7 +2016,7 @@ pub(crate) mod tests {
             let mut state = online(&mut app);
             state.social.open = Some(Sheet::Watch);
             state.rows = (0..WATCH_ROWS as u32).map(|i| live_row(TeamSize::FourVFour, i * 700, i, &wire)).collect();
-            state.browser_status = "8 match(es) from 3 of 3 server(s).".into();
+            state.browser_status = "8 matches from 3 of 3 servers.".into();
             sizes.push(fits_in_every_theme(&mut app, &format!("{w}x{h} full watch list")));
             assert!(sizes.iter().all(|size| (*size - sizes[0]).length() < 1.0), "{w}x{h}: one frame for all: {sizes:?}");
         }
@@ -2351,6 +2360,27 @@ pub(crate) mod tests {
 
     fn check_layout_of_sheet(app: &mut App) {
         assert_eq!(cut_texts(app), Vec::<String>::new());
+    }
+
+    /// The window said "Nobody is playing right now. 1 match(es) from 1 of 1 server(s).": the
+    /// browser counts the matches in their lobby too.
+    #[test]
+    fn an_empty_watch_live_never_says_both_that_nobody_plays_and_that_somebody_does() {
+        let mut online = OnlineState::default();
+        online.browser_status = "1 match from 1 of 1 server.".into();
+        online.rows = vec![live_row(TeamSize::OneVOne, 0, 0, "")];
+        online.rows[0].listing.live = None;
+        for (rows, listed) in [(1, "One is listed"), (3, "3 are listed")] {
+            online.rows = vec![online.rows[0].clone(); rows];
+            let said = nothing_to_watch(&online);
+            assert!(said.starts_with("No match to watch right now.") && said.contains(listed), "{said}");
+            assert!(!said.contains("Nobody") && !said.contains("server"), "{said}");
+        }
+        online.rows.clear();
+        online.browser_status = "Asking 3 servers...".into();
+        assert_eq!(nothing_to_watch(&online), "Nobody is playing right now. Asking 3 servers...");
+        online.browser_status.clear();
+        assert_eq!(nothing_to_watch(&online), "Nobody is playing right now.");
     }
 
     /// The list from a real server, and the click that joins as a delayed spectator.
