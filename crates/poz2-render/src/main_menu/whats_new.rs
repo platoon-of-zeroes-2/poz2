@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.99.4";
+const RELEASE: &str = "v0.99.5";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Play on Multiple Computers", "Link Steam on a second PC to add it to your account, with the same #XXXX tag & Elo."),
-    ("One-Time Device Pairing Codes", "No Steam? An encrypted code moves your account, loadouts & vetoes to another PC."),
-    ("Manage & Revoke Devices", "See your linked PCs in Options > Profile and remove a lost one on poz2.org/link."),
-    ("Shared Friends, DMs & Queues", "Linked PCs share friends, DMs & presence; a new search replaces the older one."),
-    ("Seamless Upgrade & Backup", "Your account carries over as it is, and pairing by code backs up the PC's old key."),
+    ("Web Unit Encyclopedia", "Real CoH2 stats, DPS curves, Compare & 20x Duels live at poz2.org/encyclopedia."),
+    ("Retail Parity Sweep Round 2", "104 more retail fields read: vehicle guns, sight cones, camo, mines & repairs."),
+    ("Structures Block Direct Fire", "Bunkers & base buildings stop shots; sheltered gun crews survive as in retail."),
+    ("Medic Bunker & Kübelwagen Fix", "German medic bunkers heal at the retail rate; the Kübelwagen hides in cover no more."),
+    ("M15A1 & Upgrade Tree Fixes", "M15A1 blind-side aiming & full upgrade requirements fixed; 0 parity-audit diffs."),
 ];
 
 /// One button of the link strip.

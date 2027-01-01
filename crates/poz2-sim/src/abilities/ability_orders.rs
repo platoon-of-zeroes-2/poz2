@@ -30,6 +30,7 @@ use crate::commanders::commander_cards::{CardState, CrateKind};
 use crate::commanders::recon_flights::{
     self, P47_RECON_LANE_M, ReconAim, STUKA_RECON_LANE_M, TYPHOON_RECON_SIGHT_M, UHU_RECON_STEM,
 };
+use crate::abilities::heal_auras::{self, HealZone};
 use crate::squad_kits::{AbilityArchetype, AbilityTargetMode, RetailAbilitySpec};
 use crate::{
     BuildingId, BuildingKind, DamageSource, FieldDefenseKind, PlayerId, PointId, PointKind,
@@ -42,10 +43,6 @@ pub const REGEN_PER_SEC: f32 = SIM_TICK_HZ as f32;
 
 /// How near a wreck or an empty weapon the salvage click may land (m).
 const SALVAGE_CLICK_M: f32 = 10.0;
-/// Seconds without fighting the retail healing auras ask for (`in_combat_since` 10).
-const AURA_CALM_SECS: u64 = 10;
-/// `tommy_medic_healing_aura_mp`, `ambulance_healing_aura_mp`: +0.25.
-const AURA_REGEN: f32 = 0.25;
 /// `hold_ext/on_loaded_squad_actions` of the M5, M3 and 251 half-tracks: +0.4.
 const PASSENGER_REGEN: f32 = 0.4;
 
@@ -112,17 +109,8 @@ impl SimWorld {
 /// The Sd.Kfz. 251/20's searchlight sweep.
 pub(crate) const UHU_DETECTION_STEM: &str = "detection_ir_half_track_mp";
 
-/// Abilities that switch a unit's `extended_sight` on: `(ability, radius, finds vehicles)`;
-/// the others find infantry. What they find is seen through the fog.
-pub const DETECTORS: &[(&str, f32, bool)] = &[
-    ("conscript_tank_detection_mp", 90.0, true),
-    ("stormtrooper_tank_detection_mp", 90.0, true),
-    ("tommy_tank_detection_mp", 90.0, true),
-    ("partisan_tank_detection_mp", 80.0, true),
-    ("scout_car_halftrack_infantry_awareness_mp", 70.0, false),
-    (UHU_DETECTION_STEM, 90.0, false),
-    (UHU_DETECTION_STEM, 90.0, true),
-];
+/// `jaeger_interrogation`, `stormtrooper_jaeger_interrogation`: `timed_action/duration` (s).
+const INTERROGATION_SECS: f32 = 10.0;
 
 /// Abilities the keyword rules aim wrongly: retail `ability_bag/target`.
 pub(crate) fn target_mode(stem: &str) -> Option<AbilityTargetMode> {
@@ -253,6 +241,8 @@ pub struct HealArea {
     /// It ends when its squad moves off (`move_enable_modifier`).
     #[serde(default)]
     pub stationary: bool,
+    /// The retail aura it is ([`heal_auras`]).
+    pub aura: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +266,8 @@ pub struct M72State {
     pub supervising: BTreeMap<SquadId, BuildingId>,
     /// Spotter planes circling a command vehicle: seconds left.
     pub spotter_planes: BTreeMap<SquadId, f32>,
+    /// Who had a casualty interrogated, and for how long his headquarters finds everybody (s).
+    pub interrogations: BTreeMap<PlayerId, f32>,
     pub casualties: Vec<Casualty>,
     /// Soldiers each infantry squad had last tick, with its place and side.
     last_models: BTreeMap<SquadId, (u32, f32, f32, TeamId, PlayerId)>,
@@ -597,6 +589,7 @@ impl SimWorld {
                     radius: 10.0,
                     secs: 30.0,
                     stationary: false,
+                    aura: heal_auras::TIMED_HEAL.to_string(),
                 });
                 Some(true)
             }
@@ -617,6 +610,7 @@ impl SimWorld {
                     radius: 15.0,
                     secs: 30.0,
                     stationary: true,
+                    aura: heal_auras::MEDIC_STATION.to_string(),
                 });
                 Some(true)
             }
@@ -768,7 +762,8 @@ impl SimWorld {
         let profile = crate::stats::AoeProfile {
             near_frac: 2.5 / radius,
             mid_frac: 5.0 / radius,
-            far_frac: 1.0,
+            // `area_effect/distance/far` is 10: the curve is cut off at 8 m on its way there.
+            far_frac: 10.0 / radius,
             mid_mult: 0.75,
             far_mult: 0.25,
             max_members: -1,
@@ -1037,51 +1032,18 @@ impl SimWorld {
             *secs > 0.0
         });
         self.m72.spotter_planes = planes;
-        self.m72_step_detectors();
-    }
-
-    fn m72_step_detectors(&mut self) {
-        let mut found = Vec::new();
-        for (id, state) in &self.m23.squads {
-            for (_, radius, vehicles) in DETECTORS
-                .iter()
-                .filter(|(stem, ..)| state.active_buffs.contains_key(*stem))
-            {
-                let Some(s) = self.squads.get(id).filter(|s| s.models > 0) else {
-                    continue;
-                };
-                found.extend(
-                    self.squads
-                        .values()
-                        .filter(|t| {
-                            t.team != s.team && t.models > 0 && t.role.is_vehicle() == *vehicles
-                        })
-                        .filter(|t| dist_sq(t.x, t.z, s.x, s.z) <= radius * radius)
-                        .map(|t| ReconReveal {
-                            team: s.team,
-                            x: t.x,
-                            z: t.z,
-                            radius: 2.0,
-                            remaining_secs: SIM_DT * 1.5,
-                        }),
-                );
-            }
-        }
-        self.recon_reveals.extend(found);
+        self.m72.interrogations.retain(|_, secs| {
+            *secs -= SIM_DT;
+            *secs > 0.0
+        });
     }
 
     fn m72_finish(&mut self, a: DelayedAct) {
         let at = (a.x, a.z);
         match a.act {
-            // The HQ sees everything for ten seconds (`extended_sight` 1000 m).
+            // The headquarters finds everybody: dots on the minimap, no view.
             Act::Interrogate => {
-                self.recon_reveals.push(ReconReveal {
-                    team: a.team,
-                    x: a.x,
-                    z: a.z,
-                    radius: 1000.0,
-                    remaining_secs: 10.0,
-                });
+                self.m72.interrogations.insert(a.owner, INTERROGATION_SECS);
                 self.push_ticker(a.x, a.z, "INTERROGATED", TickerKind::Xp);
             }
             Act::ForceRetreat(t) => {
@@ -1162,6 +1124,7 @@ impl SimWorld {
                     radius: 10.0,
                     secs: 30.0,
                     stationary: false,
+                    aura: heal_auras::TIMED_HEAL.to_string(),
                 });
             }
             Act::Crate { munitions, fuel } => {
@@ -1316,17 +1279,21 @@ impl SimWorld {
             a.secs > 0.0
         });
         // The Opel Blitz's area is a toggle; the WC54 has its own step.
-        let trucks: Vec<(TeamId, f32, f32, f32)> = self
+        let zone = |team, (x, z), radius, aura: &str| {
+            let aura = self.heal_aura(aura);
+            HealZone { team, x, z, radius, rate: aura.regen * REGEN_PER_SEC, aura }
+        };
+        let trucks: Vec<HealZone> = self
             .m23
             .squads
             .iter()
             .filter(|(_, s)| s.active_toggles.contains("opel_heal_area"))
             .filter_map(|(id, _)| self.squads.get(id).filter(|s| s.models > 0))
-            .map(|s| (s.team, s.x, s.z, 20.0))
+            .map(|s| zone(s.team, (s.x, s.z), 20.0, heal_auras::AMBULANCE))
             .collect();
-        let zones: Vec<(TeamId, f32, f32, f32)> = areas
+        let zones: Vec<HealZone> = areas
             .iter()
-            .map(|a| (a.team, a.x, a.z, a.radius))
+            .map(|a| zone(a.team, (a.x, a.z), a.radius, &a.aura))
             .chain(trucks)
             .collect();
         self.m72.heals = areas;
@@ -1348,35 +1315,12 @@ impl SimWorld {
                     })
             })
             .collect();
-        if zones.is_empty() && ambulances.is_empty() {
-            return;
-        }
-        let calm = AURA_CALM_SECS * u64::from(SIM_TICK_HZ);
-        let tick = self.tick;
-        for s in self
-            .squads
-            .values_mut()
-            .filter(|s| s.models > 0 && s.role.is_infantry() && !s.role.is_vehicle())
-        {
-            let rate = if s.boarded_in.is_some_and(|t| ambulances.contains(&t)) {
-                PASSENGER_REGEN
-            } else if s
-                .last_combat_tick
-                .is_none_or(|t| tick.saturating_sub(t) >= calm)
-                && zones
-                    .iter()
-                    .any(|z| z.0 == s.team && dist_sq(z.1, z.2, s.x, s.z) <= z.3 * z.3)
-            {
-                AURA_REGEN
-            } else {
-                continue;
-            };
-            let full = s.hp_per_model;
-            for hp in s.model_hps.iter_mut().filter(|hp| **hp < full) {
-                *hp = (*hp + rate * REGEN_PER_SEC * SIM_DT).min(full);
+        for s in self.squads.values_mut().filter(|s| s.models > 0 && s.role.is_infantry()) {
+            if s.boarded_in.is_some_and(|t| ambulances.contains(&t)) {
+                s.mend(PASSENGER_REGEN * REGEN_PER_SEC);
             }
-            s.current_model_hp = s.model_hps.last().copied().unwrap_or(0.0);
         }
+        self.heal_in_zones(&zones);
     }
 
     /// Remember where soldiers fell, for the Jaeger's interrogation.
@@ -1431,6 +1375,9 @@ impl SimWorld {
         }
         for (s, secs) in &m.spotter_planes {
             mix_u64(h, u64::from(*s) ^ f(*secs) << 32);
+        }
+        for (p, secs) in &m.interrogations {
+            mix_u64(h, 0x7201_0000 ^ u64::from(*p) ^ f(*secs) << 32);
         }
         mix_u64(h, m.casualties.len() as u64);
         for (id, pen) in &m.shell_pen {

@@ -159,6 +159,7 @@ pub const UPGRADE_COLUMN_POSITIONS: &[(&str, &str, u8)] = &[
     ("bunker_mp", "bunker_command_mp", 3),
     ("bunker_westgerman_mp", "bunker_mg42_addition_mp", 1),
     ("fighting_position_mp", "fighting_position_mg_addition_mp", 1),
+    ("fighting_position_riflemen_mp", "fighting_position_mg_addition_mp", 1),
     ("dshk_38_commander_machine_gun_nest_mp", "bunker_mg_dhsk38_addition_mp", 1),
     ("brit_forward_hq_mp", "fwd_hq_retreat_mp", 1),
     ("brit_forward_hq_mp", "advanced_assembly_research_repair_mp", 3),

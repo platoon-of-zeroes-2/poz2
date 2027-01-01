@@ -38,6 +38,7 @@ fn grant_jaeger(w: &mut SimWorld) {
     w.players[0]
         .doctrine_unlocks
         .insert(row.rgd_path.to_string());
+    w.players[0].command_points = w.players[0].command_points.max(2);
 }
 
 fn place(w: &mut SimWorld, id: SquadId) {

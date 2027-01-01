@@ -2,14 +2,19 @@
 //! structures put on the field once their research (or bunker upgrade) is done.
 //!
 //! - Soviet HQ (`hq_mp`) with Field Infirmary (`hq_healing_aura_mp`): two [`AttendantKind::Medic`].
-//! - Wehrmacht Medic Station bunker ([`BunkerUpgrade::Medic`]): three medics, 20 m.
+//! - Wehrmacht Medic Station bunker ([`BunkerUpgrade::Medic`]): as many medics, as far and as
+//!   fast as `bunker_mp` says, each mending one man at a time ([`BuildingAttendant::one_man`]).
 //! - OKW Battlegroup HQ with Field Medics ([`BuildingTech::OkwBattlegroupMedics`]): two medics.
-//! - OKW Mechanized Regiment HQ with Repair Pioneers ([`BuildingTech::OkwRepairPioneers`]): two
-//!   [`AttendantKind::RepairPioneer`].
+//! - OKW Mechanized Regiment HQ with Repair Pioneers ([`BuildingTech::OkwRepairPioneers`]),
+//!   repair bunkers and stations: as many [`AttendantKind::RepairPioneer`] as their files say.
+//!
+//! How far from home they work, and how many repair soldiers and bunker medics there are and
+//! how fast they mend, comes from the building's `repair_station_ext`
+//! ([`crate::construction::repair_stations`]).
 //!
 //! The healing and repairing of these structures happens only through live attendants: an
 //! attendant walks to the nearest wounded friendly squad (or damaged vehicle) within
-//! [`ATTENDANT_SCAN_RADIUS_M`] of its home, works on it while in reach, and walks back to its
+//! its station's radius of its home, works on it while in reach, and walks back to its
 //! idle post when nothing needs it. Attendants take blast damage and enemy small-arms fire;
 //! a dead one comes back [`ATTENDANT_RESPAWN_SECS`] later while its building still stands, and
 //! all of them vanish with their building. Retail soldier figures (`german_medic_mp`,
@@ -24,34 +29,34 @@ use crate::{
     clear_criticals_if_repaired, dist_sq, faction_has_hq_medics,
 };
 
-/// Attendants each structure keeps on the field, unless it is listed below.
+/// Medics each structure but the Medical Bunker keeps on the field. Retail keeps three, each
+/// mending one man at 5 a second; here such a medic mends the whole squad he kneels by at
+/// [`MEDIC_HEAL_HP_PER_SEC`] a man. The maintainer settled the bunker only (2027-01-01); the
+/// others wait for a decision of their own (`docs/bug-log.md`).
 pub const ATTENDANTS_PER_SOURCE: usize = 2;
-/// `bunker_medic_station_mp`: three `german_medic_mp`.
-pub const BUNKER_MEDICS: usize = 3;
-/// `bunker_medic_station_mp`: the medics work within 20 m of the bunker.
-pub const BUNKER_MEDIC_RADIUS_M: f32 = 20.0;
+/// The building of the Medical Bunker.
+pub const MEDIC_BUNKER: &str = "bunker_mp";
 /// Retail medic soldier hit points (`german_medic_mp` / `usf_medic_mp` / `brit_medic_mp`).
 pub const ATTENDANT_MAX_HP: f32 = 80.0;
 /// Retail medic soldier walking speed (m/s).
 pub const ATTENDANT_SPEED: f32 = 3.0;
 /// Seconds before a killed attendant walks out of its building again.
 pub const ATTENDANT_RESPAWN_SECS: f32 = 15.0;
-/// How far from its home an attendant looks for work (m).
-pub const ATTENDANT_SCAN_RADIUS_M: f32 = 24.0;
 /// A medic kneels and heals within this distance of its squad (m).
 pub const MEDIC_WORK_REACH_M: f32 = 3.2;
 /// A repair pioneer welds within this distance of its vehicle (m).
 pub const PIONEER_WORK_REACH_M: f32 = 4.0;
-/// Hit points per second one medic restores to each wounded soldier of its squad.
+/// How far a gun pit's rim is from its middle (m): that much farther off he works on one.
+const PIT_RIM_M: f32 = 3.0;
+/// Hit points per second one medic restores to each wounded soldier of its squad, where the
+/// station does not go by its file ([`ATTENDANTS_PER_SOURCE`]).
 pub const MEDIC_HEAL_HP_PER_SEC: f32 = 4.5;
-/// Hit points per second one repair pioneer restores to its vehicle.
-pub const PIONEER_REPAIR_HP_PER_SEC: f32 = 10.0;
 /// Distance of an attendant's idle post from its building's centre (m).
 pub const ATTENDANT_IDLE_OFFSET_M: f32 = 4.5;
 /// A repaired vehicle back at this share of its hit points has its engine working again
 /// (Milestone 33: full health, the same rule as every other repairable critical).
 pub const PIONEER_ENGINE_FIX_RATIO: f32 = crate::CRITICAL_REPAIR_RATIO;
-/// A squad hit within this many seconds is in combat and is not healed.
+/// A squad hit within this many seconds is in combat: most stations leave it alone.
 const MEDIC_OUT_OF_COMBAT_SECS: u64 = 4;
 
 /// What an attendant does.
@@ -101,6 +106,21 @@ pub struct BuildingAttendant {
     /// Index among its structure's attendants (picks the idle post).
     #[serde(default)]
     pub slot: u8,
+    /// How far from home it looks for work (m).
+    pub radius_m: f32,
+    /// Hit points a second it restores.
+    pub rate: f32,
+    /// It leaves alone who is in combat.
+    pub spares_combat: bool,
+    /// It mends the army's gun pits when no vehicle needs it.
+    #[serde(default)]
+    pub mends_emplacements: bool,
+    /// It tends one man at a time, and nobody another medic tends (`has_other_healer`).
+    #[serde(default)]
+    pub one_man: bool,
+    /// How far the healing aura reaches that it carries (m), 0 without one.
+    #[serde(default)]
+    pub aura_m: f32,
 }
 
 impl BuildingAttendant {
@@ -108,16 +128,6 @@ impl BuildingAttendant {
     /// home, on the side facing the map centre, the two slots either side of that line.
     pub fn idle_post(&self) -> (f32, f32) {
         idle_post(self.home_x, self.home_z, self.slot)
-    }
-
-    /// How far from home it looks for work (m).
-    fn scan_radius(&self) -> f32 {
-        match (self.source, self.kind, self.faction) {
-            (AttendantSource::FieldDefense(_), AttendantKind::Medic, Faction::Wehrmacht) => {
-                BUNKER_MEDIC_RADIUS_M
-            }
-            _ => ATTENDANT_SCAN_RADIUS_M,
-        }
     }
 
     fn work_reach(&self) -> f32 {
@@ -143,9 +153,18 @@ fn idle_post(home_x: f32, home_z: f32, slot: u8) -> (f32, f32) {
     )
 }
 
+/// The first wounded man of `sq` no medic `tends` (squad, man).
+fn untended_man(sq: &crate::Squad, tended: &[(SquadId, usize)]) -> Option<usize> {
+    (sq.model_hps.iter().enumerate())
+        .find(|(man, hp)| **hp < sq.hp_per_model - 0.01 && !tended.contains(&(sq.id, *man)))
+        .map(|(man, _)| man)
+}
+
 /// A structure that should keep attendants this tick.
 struct WantedSource {
     source: AttendantSource,
+    /// The building its [`StationProfile`] is read from.
+    ebp: String,
     owner: PlayerId,
     team: TeamId,
     faction: Faction,
@@ -191,8 +210,10 @@ impl SimWorld {
                 }
                 _ => continue,
             };
+            let ebp = crate::construction::construction_markers::building_marker_ebp(p.faction, b.kind);
             out.push(WantedSource {
                 source: AttendantSource::Building(b.id),
+                ebp: ebp.unwrap_or_default().to_string(),
                 owner: b.owner,
                 team: b.team,
                 faction: p.faction,
@@ -210,6 +231,7 @@ impl SimWorld {
             {
                 out.push(WantedSource {
                     source: AttendantSource::FieldDefense(d.id),
+                    ebp: MEDIC_BUNKER.to_string(),
                     owner: d.owner,
                     team: d.team,
                     faction: d.faction,
@@ -222,8 +244,14 @@ impl SimWorld {
         // Retail repair bunkers and stations, and forward HQs (milestone 25).
         for (id, kind) in self.retail_attendant_sources() {
             if let Some(d) = self.field_defenses.iter().find(|d| d.id == id) {
+                let ebp = if kind == AttendantKind::RepairPioneer && self.is_forward_assembly(id) {
+                    "brit_forward_hq_repair_mp"
+                } else {
+                    self.retail_placed.get(&id).map_or("", |p| p.ebp.as_str())
+                };
                 out.push(WantedSource {
                     source: AttendantSource::FieldDefense(d.id),
+                    ebp: ebp.to_string(),
                     owner: d.owner,
                     team: d.team,
                     faction: d.faction,
@@ -245,12 +273,18 @@ impl SimWorld {
                 .any(|w| w.source == a.source && w.kind == a.kind && w.owner == a.owner)
         });
         for w in wanted {
-            let count = match (w.source, w.kind, w.faction) {
-                (AttendantSource::FieldDefense(_), AttendantKind::Medic, Faction::Wehrmacht) => {
-                    BUNKER_MEDICS
-                }
-                _ => ATTENDANTS_PER_SOURCE,
+            let Some(station) = self.stats.repair_station(&w.ebp, w.faction).filter(|s| s.kind == w.kind) else {
+                continue;
             };
+            let (radius_m, spares_combat, mends_emplacements) =
+                (station.radius_m, station.spares_combat, station.mends_emplacements);
+            let one_man = w.kind == AttendantKind::Medic && w.ebp == MEDIC_BUNKER;
+            let (count, rate) = if one_man || w.kind == AttendantKind::RepairPioneer {
+                (usize::from(station.count), station.rate)
+            } else {
+                (ATTENDANTS_PER_SOURCE, MEDIC_HEAL_HP_PER_SEC)
+            };
+            let aura_m = if one_man { station.aura_m.unwrap_or(0.0) } else { 0.0 };
             // "Valor & Gallantry!": British medics walk 5% faster (Milestone 70, BUG-290).
             let speed_mult = if w.faction == Faction::British && w.kind == AttendantKind::Medic {
                 self.unit_type_bulletin_mult(w.owner, "brit_medic", crate::BulletinStat::MaxSpeed)
@@ -289,16 +323,23 @@ impl SimWorld {
                     working: false,
                     cur_speed: 0.0,
                     slot,
+                    radius_m,
+                    rate,
+                    spares_combat,
+                    mends_emplacements,
+                    one_man,
+                    aura_m,
                 });
             }
         }
     }
 
     /// The squad an attendant should go to: the nearest one needing it within reach of its
-    /// home, preferring one its sibling is not already on.
-    fn pick_attendant_target(&self, idx: usize, claimed: &[SquadId]) -> Option<SquadId> {
+    /// home, preferring one its sibling is not already on. Who tends one man goes to the nearest
+    /// squad with a wounded man nobody `tends` yet (squad, man).
+    fn pick_attendant_target(&self, idx: usize, claimed: &[SquadId], tended: &[(SquadId, usize)]) -> Option<SquadId> {
         let a = &self.attendants[idx];
-        let r2 = a.scan_radius() * a.scan_radius();
+        let r2 = a.radius_m * a.radius_m;
         let tick = self.tick;
         let combat_ticks = u64::from(SIM_TICK_HZ) * MEDIC_OUT_OF_COMBAT_SECS;
         let mut best: Option<(bool, f32, SquadId)> = None;
@@ -311,24 +352,23 @@ impl SimWorld {
             {
                 continue;
             }
-            let wounded = sq.model_hps.iter().any(|&hp| hp < sq.hp_per_model - 0.01);
+            let wounded = if a.one_man {
+                untended_man(sq, tended).is_some()
+            } else {
+                sq.model_hps.iter().any(|&hp| hp < sq.hp_per_model - 0.01)
+            };
             if !wounded {
                 continue;
             }
+            let in_combat = sq.last_combat_tick.is_some_and(|t| tick.saturating_sub(t) < combat_ticks);
             let fits = match a.kind {
-                AttendantKind::Medic => {
-                    sq.role.is_infantry()
-                        && !sq.retreating
-                        && !sq
-                            .last_combat_tick
-                            .is_some_and(|t| tick.saturating_sub(t) < combat_ticks)
-                }
+                AttendantKind::Medic => sq.role.is_infantry() && !sq.retreating,
                 AttendantKind::RepairPioneer => sq.role.is_vehicle(),
             };
-            if !fits {
+            if !fits || a.spares_combat && in_combat {
                 continue;
             }
-            let taken = claimed.contains(&sq.id);
+            let taken = !a.one_man && claimed.contains(&sq.id);
             let d2 = dist_sq(sq.x, sq.z, a.x, a.z);
             let better = match best {
                 None => true,
@@ -341,11 +381,26 @@ impl SimWorld {
         best.map(|(_, _, id)| id)
     }
 
+    /// The damaged emplacement attendant `idx` mends when no vehicle needs it: the nearest.
+    fn pick_attendant_emplacement(&self, idx: usize) -> Option<u32> {
+        use FieldDefenseKind::{Bofors, MortarPit, SeventeenPounder};
+        let a = &self.attendants[idx];
+        self.field_defenses
+            .iter()
+            .filter(|d| a.mends_emplacements && d.team == a.team && !d.destroyed && d.build_progress >= 0.999)
+            // Typed `commonwealth_emplacements` in their files.
+            .filter(|d| matches!(d.kind, Bofors | MortarPit | SeventeenPounder) && d.hp < d.max_hp - 0.01)
+            .filter(|d| dist_sq(d.x, d.z, a.home_x, a.home_z) <= a.radius_m * a.radius_m)
+            .min_by(|p, q| dist_sq(p.x, p.z, a.x, a.z).total_cmp(&dist_sq(q.x, q.z, a.x, a.z)).then(p.id.cmp(&q.id)))
+            .map(|d| d.id)
+    }
+
     /// Per tick: spawn, respawn, walk, heal and repair.
     pub(crate) fn step_attendants(&mut self) {
         self.last_attendant_deaths.clear();
         self.sync_attendants();
         let mut claimed: Vec<(AttendantSource, SquadId)> = Vec::new();
+        let mut tended: Vec<(SquadId, usize)> = Vec::new();
         for i in 0..self.attendants.len() {
             if !self.attendants[i].alive {
                 let a = &mut self.attendants[i];
@@ -367,12 +422,21 @@ impl SimWorld {
                 .filter(|(s, _)| *s == source)
                 .map(|&(_, id)| id)
                 .collect();
-            let target = self.pick_attendant_target(i, &sibling_claims);
+            let target = self.pick_attendant_target(i, &sibling_claims, &tended);
             if let Some(t) = target {
                 claimed.push((source, t));
             }
-            let goal = target.and_then(|t| self.squads.get(&t)).map(|s| (s.x, s.z));
-            let reach = self.attendants[i].work_reach();
+            let patient = if self.attendants[i].one_man {
+                target.and_then(|t| untended_man(self.squads.get(&t)?, &tended).map(|man| (t, man)))
+            } else {
+                None
+            };
+            tended.extend(patient);
+            let pit = if target.is_none() { self.pick_attendant_emplacement(i) } else { None };
+            let pit_at = pit.and_then(|id| self.field_defenses.iter().find(|d| d.id == id)).map(|d| (d.x, d.z));
+            let goal = target.and_then(|t| self.squads.get(&t)).map(|s| (s.x, s.z)).or(pit_at);
+            // A pit is worked on from its rim.
+            let reach = self.attendants[i].work_reach() + if pit.is_some() { PIT_RIM_M } else { 0.0 };
             let (ax, az) = (self.attendants[i].x, self.attendants[i].z);
             let (gx, gz, stop_at) = match goal {
                 Some((x, z)) => (x, z, reach),
@@ -405,15 +469,16 @@ impl SimWorld {
                 continue;
             }
             let kind = self.attendants[i].kind;
+            if let Some(d) = pit.and_then(|id| self.field_defenses.iter_mut().find(|d| d.id == id)) {
+                d.hp = (d.hp + self.attendants[i].rate * SIM_DT).min(d.max_hp);
+                continue;
+            }
             let Some(sq) = target.and_then(|t| self.squads.get_mut(&t)) else {
                 continue;
             };
-            let rate = match kind {
-                AttendantKind::Medic => MEDIC_HEAL_HP_PER_SEC,
-                AttendantKind::RepairPioneer => PIONEER_REPAIR_HP_PER_SEC,
-            } * SIM_DT;
-            for hp in &mut sq.model_hps {
-                if *hp < sq.hp_per_model {
+            let rate = self.attendants[i].rate * SIM_DT;
+            for (man, hp) in sq.model_hps.iter_mut().enumerate() {
+                if *hp < sq.hp_per_model && patient.is_none_or(|(_, his)| his == man) {
                     *hp = (*hp + rate).min(sq.hp_per_model);
                 }
             }

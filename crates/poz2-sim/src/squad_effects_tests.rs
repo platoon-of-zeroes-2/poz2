@@ -246,6 +246,8 @@ fn with_hull_down(l: &Live, stem: &str) -> (SimWorld, SquadId) {
     let id = spawn(&mut w, l, 0, stem, 0.0, 0.0, 0.0).unwrap();
     let card = DoctrineAbility::by_key("hull_down").unwrap();
     w.players[0].doctrine_unlocks.insert(card.rgd_path.into());
+    // `german_hulldown_tanks_mp` asks for five beside the card.
+    w.players[0].command_points = 5;
     (w, id)
 }
 

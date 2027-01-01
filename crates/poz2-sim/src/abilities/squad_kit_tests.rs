@@ -1,15 +1,16 @@
 //! Milestone 23 wave 1: retail squad kits, the kit commands, barrage cadence, the effects
 //! of every kit archetype and the walk-on distance.
 use crate::*;
+use crate::requirements::Requirement;
 use crate::squad_kits::*;
 use crate::abilities::ramming::RETAIL_T34_RAM;
 
-fn live_vfs() -> Option<poz2_vfs::Vfs> {
+pub(crate) fn live_vfs() -> Option<poz2_vfs::Vfs> {
     let dir = poz2_vfs::discover_coh2_install(None).ok()?;
     poz2_vfs::Vfs::mount(&dir, "english").ok()
 }
 
-fn live_db() -> Option<ArmyStatsDb> {
+pub(crate) fn live_db() -> Option<ArmyStatsDb> {
     live_vfs().map(|v| ArmyStatsDb::load_from_vfs(&v))
 }
 
@@ -38,7 +39,7 @@ fn regenerate_offline_kit_table() {
 // Helpers
 // ---------------------------------------------------------------------------------------
 
-fn duel(f0: Faction, f1: Faction) -> SimWorld {
+pub(crate) fn duel(f0: Faction, f1: Faction) -> SimWorld {
     let mut w = SimWorld::from_map_with_setup(
         gameplay_tests::test_map(false),
         ArmyStatsDb::defaults(),
@@ -57,7 +58,7 @@ fn duel(f0: Faction, f1: Faction) -> SimWorld {
 }
 
 /// A squad of `role` wearing the retail squad `sbps`, standing still at `(x, z)`.
-fn kit_squad(
+pub(crate) fn kit_squad(
     w: &mut SimWorld,
     pid: PlayerId,
     role: SquadRole,
@@ -76,7 +77,7 @@ fn kit_squad(
     id
 }
 
-fn steps(w: &mut SimWorld, secs: f32) {
+pub(crate) fn steps(w: &mut SimWorld, secs: f32) {
     for _ in 0..(secs * SIM_TICK_HZ as f32).round() as u32 {
         w.step();
     }
@@ -104,7 +105,7 @@ fn activate(
     );
 }
 
-fn buy(w: &mut SimWorld, pid: PlayerId, id: SquadId, stem: &str) {
+pub(crate) fn buy(w: &mut SimWorld, pid: PlayerId, id: SquadId, stem: &str) {
     w.apply_commands(
         pid,
         &[SimCommand::PurchaseSquadKitUpgrade {
@@ -115,7 +116,7 @@ fn buy(w: &mut SimWorld, pid: PlayerId, id: SquadId, stem: &str) {
 }
 
 /// Grant a player upgrade (a commander passive or research) by its retail stem.
-fn grant(w: &mut SimWorld, pid: PlayerId, upgrade: &str) {
+pub(crate) fn grant(w: &mut SimWorld, pid: PlayerId, upgrade: &str) {
     w.players[pid as usize]
         .doctrine_unlocks
         .insert(format!("attrib/upgrade/test/{upgrade}.rgd"));
@@ -820,9 +821,16 @@ fn self_repair_heals_while_still_and_stops_on_a_move() {
     }
     let hp0 = w.squads[&car].total_hp();
     activate(&mut w, 0, car, "wc_51_self_repair_mp", (0.0, 0.0), None);
+    // `wc_51_self_repair_mp`: 2 a second, and 6 more out of combat for 3 s.
     steps(&mut w, 2.0);
     let healed = w.squads[&car].total_hp() - hp0;
-    assert!((20.0..=28.0).contains(&healed), "healed {healed} in 2 s");
+    assert!((healed - 16.0).abs() < 0.5, "healed {healed} in 2 s");
+    let now = w.tick;
+    w.squads.get_mut(&car).unwrap().last_combat_tick = Some(now);
+    let hp0 = w.squads[&car].total_hp();
+    steps(&mut w, 2.0);
+    let healed = w.squads[&car].total_hp() - hp0;
+    assert!((healed - 4.0).abs() < 0.5, "healed {healed} in 2 s of combat");
     w.apply_commands(
         0,
         &[SimCommand::Move {
@@ -839,6 +847,33 @@ fn self_repair_heals_while_still_and_stops_on_a_move() {
         (w.squads[&car].total_hp() - hp1).abs() < 1e-3,
         "moving ends the repair"
     );
+}
+
+/// A Soviet tank crew mends 10 a second until the hull is whole, a British one 11 for 45 s.
+#[test]
+fn tank_crews_repair_at_the_rate_of_their_own_ability() {
+    for (army, sbps, stem, rate) in [
+        (Faction::Soviet, "t_34_76_squad_mp", "vehicle_crew_repair_toggle_mp", 10.0),
+        (Faction::British, "cromwell_mk4_75mm_squad_mp", "brit_vehicle_crew_repair_mp", 11.0),
+    ] {
+        let mut w = duel(army, Faction::Wehrmacht);
+        let tank = kit_squad(&mut w, 0, SquadRole::LightTank, sbps, 0.0, 0.0);
+        let upgrades = w.squad_kit(&w.squads[&tank]).unwrap().ability(stem).unwrap().gates.clone();
+        for up in upgrades.iter().filter_map(|g| g.strip_prefix("player:")) {
+            grant(&mut w, 0, up);
+        }
+        w.players[0].command_points = 20;
+        let sq = w.squads.get_mut(&tank).unwrap();
+        sq.model_hps.iter_mut().for_each(|hp| *hp *= 0.2);
+        let hp0 = sq.total_hp();
+        activate(&mut w, 0, tank, stem, (0.0, 0.0), None);
+        steps(&mut w, 2.0);
+        let healed = w.squads[&tank].total_hp() - hp0;
+        assert!((healed - 2.0 * rate).abs() < 1.0, "{stem} healed {healed} in 2 s");
+        steps(&mut w, 38.0);
+        let healed = w.squads[&tank].total_hp() - hp0;
+        assert!((healed - 40.0 * rate).abs() < 2.0, "{stem} healed {healed} in 40 s");
+    }
 }
 
 /// Retail `combat_engineer_timed_demo_mp` ("Plant Demolition Charge", UCS extra text
@@ -1287,6 +1322,7 @@ fn pintle_optics_and_vehicle_commander_upgrades_apply() {
         "locked"
     );
     grant(&mut w2, 0, "stationary_los_gain");
+    w2.players[0].command_points = 5;
     let sight = w2.squads[&p4].vision_radius;
     buy(&mut w2, 0, p4, "vehicles_optics");
     steps(&mut w2, 23.0);
@@ -1605,15 +1641,23 @@ fn obersoldaten_ir_stg44_holds_two_slots() {
 fn live_the_rifle_at_grenade_needs_a_whole_set_of_upgrades() {
     let Some(db) = live_db() else { return };
     let spec = db.squad_kits["riflemen_squad_mp"].ability("rifleman_at_rifle_grenade_vet").unwrap().clone();
-    assert!(spec.player_sets.iter().any(|s| s.len() == 2), "{:?}", spec.player_sets);
-    let sets: Vec<Vec<BuildingTech>> = spec
-        .player_sets
+    let Some(ways) = spec.requires.parts().iter().find_map(|r| match r {
+        Requirement::Any(ways) => Some(ways.clone()),
+        _ => None,
+    }) else {
+        panic!("{:?}", spec.requires)
+    };
+    let sets: Vec<Vec<BuildingTech>> = ways
         .iter()
-        .map(|set| {
-            let tech = |u: &String| *BuildingTech::ALL.iter().find(|t| t.retail_blueprint() == u).expect(u);
-            set.iter().map(tech).collect()
+        .map(|way| {
+            let tech = |r: &Requirement| match r {
+                Requirement::Player(u) => *BuildingTech::ALL.iter().find(|t| t.retail_blueprint() == u).expect(u),
+                r => panic!("{r:?}"),
+            };
+            way.parts().iter().map(tech).collect()
         })
         .collect();
+    assert!(sets.iter().any(|s| s.len() == 2), "{sets:?}");
     let mut w = duel(Faction::UsForces, Faction::Okw);
     w.stats = db;
     let bp = w.stats.retail_unit_blueprint("riflemen_squad_mp").unwrap().clone();
@@ -1633,9 +1677,36 @@ fn live_the_rifle_at_grenade_needs_a_whole_set_of_upgrades() {
     }
 }
 
-/// A squad fits an upgrade once and any number of squads may have it: no upgrade on a squad's
-/// card has a `upgrade_bag/local_max_limit` above one or a `global_max_limit`, so the sim needs
-/// no counting.
+/// `global_max_limit` is how many squads of a player may have an upgrade; the others are
+/// refused and pay nothing, until one that has it is lost. Another player counts for himself.
+#[test]
+fn a_global_limit_counts_a_players_squads() {
+    let mut w = duel(Faction::Wehrmacht, Faction::Wehrmacht);
+    let kit = std::sync::Arc::make_mut(&mut w.stats.squad_kits).get_mut("grenadier_squad_mp").unwrap();
+    let u = kit.upgrades.iter_mut().find(|u| u.stem == "grenadier_mg42_lmg_mp").unwrap();
+    (u.player_limit, u.requires) = (1, Requirement::default());
+    let squads = [0, 0, 1].map(|pid| kit_squad(&mut w, pid, SquadRole::LineInfantry, "grenadier_squad_mp", 0.0, -40.0));
+    for id in squads {
+        w.squads.get_mut(&id).unwrap().hold_fire = true;
+    }
+    for p in &mut w.players {
+        p.resources.munitions = 500.0;
+    }
+    let buy = |w: &mut SimWorld, n: usize, pid: PlayerId| w.purchase_squad_kit_upgrade(pid, squads[n], "grenadier_mg42_lmg_mp");
+    assert!(buy(&mut w, 0, 0));
+    assert!(!buy(&mut w, 1, 0), "while the first is being fitted");
+    steps(&mut w, 60.0);
+    assert!(w.m23.squads[&squads[0]].installed_kit_upgrades.contains("grenadier_mg42_lmg_mp"));
+    let left = w.players[0].resources.munitions;
+    assert!(!buy(&mut w, 1, 0), "once it is fitted");
+    assert_eq!(w.players[0].resources.munitions, left);
+    assert!(buy(&mut w, 2, 1), "the other player has his own");
+    w.squads.get_mut(&squads[0]).unwrap().models = 0;
+    assert!(buy(&mut w, 1, 0), "the first one is gone");
+}
+
+/// Retail limits no upgrade on a squad's card: none has a `upgrade_bag/local_max_limit` above
+/// one or a `global_max_limit`. A balance pack may set the second one.
 #[test]
 fn live_no_squad_upgrade_is_counted() {
     let Some(vfs) = live_vfs() else { return };

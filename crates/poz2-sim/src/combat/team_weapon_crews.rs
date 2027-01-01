@@ -183,6 +183,10 @@ impl SimWorld {
                 continue;
             }
             let sq = sq.clone();
+            // Under its net the gun alone may open fire.
+            if self.others_hold_fire(&sq) {
+                continue;
+            }
             let Some(faction) = self
                 .players
                 .iter()
@@ -211,7 +215,10 @@ impl SimWorld {
                 }
                 if !self.is_squad_visible_to_team(tid, sq.team)
                     || self.line_blocked_by_smoke(sq.x, sq.z, t.x, t.z)
-                    || self.direct_fire_blocked_at(&sq, t)
+                    // Their own rifles, not the gun: a mortar's crew does not shoot over a
+                    // wall, nor the PaK 43's through it.
+                    || self.direct_fire_line_blocked(sq.x, sq.z, t)
+                    || self.rubble_blocks_direct_fire(sq.x, sq.z, t.x, t.z)
                 {
                     continue;
                 }

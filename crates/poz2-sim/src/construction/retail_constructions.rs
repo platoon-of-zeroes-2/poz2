@@ -43,6 +43,7 @@ use poz2_vfs::Vfs;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{BunkerUpgrade, FieldDefense, FieldDefenseKind};
+use crate::construction::mine_profile::MineBlast;
 use crate::*;
 
 /// What a construction is, for menus and tests.
@@ -125,12 +126,17 @@ pub struct RetailConstructionView {
     pub affordable: bool,
 }
 
-/// Who sets a retail mine off (`mine_ext/trigger_type`, and the weapon's damage table).
+/// Who sets a retail mine off (`mine_ext/trigger_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MineTrigger {
+    /// Nobody's file says this: the S-mine and the PMD-6 name no type, which is any unit, and
+    /// their own text lets vehicles set them off "without much effect". Here vehicles pass.
     Infantry,
+    /// `vehicle`.
     Vehicles,
-    InfantryAndLightVehicles,
+    /// No type: whoever steps or drives on it.
+    #[serde(alias = "InfantryAndLightVehicles")]
+    Any,
 }
 
 /// The critical a mine's weapon puts on a vehicle.
@@ -147,103 +153,20 @@ pub enum MineVehicleCritical {
     EngineDestroyed,
 }
 
-/// Retail weapon of a mine.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What is this build's own about a mine with a row of its own. Its damage, blast and arming
+/// time are its files' ([`crate::construction::mine_profile::RetailMine`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RetailMineProfile {
-    /// `attrib/weapon/**` stem.
-    pub weapon: &'static str,
     pub trigger: MineTrigger,
-    /// `weapon_bag/damage/max` against infantry (after its target-type multiplier).
-    pub infantry_damage: f32,
-    /// `weapon_bag/damage/max` against vehicles.
-    pub vehicle_damage: f32,
-    /// `area_effect/area_info/radius` and the far distance the full damage reaches (m).
-    pub blast_radius: f32,
-    pub full_damage_m: f32,
     pub vehicle_critical: MineVehicleCritical,
 }
 
-/// [`RetailMineProfile`] as it is written into a world snapshot (Milestone 40): the
-/// weapon stem owned, interned back to `&'static str` on load.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct RetailMineProfileData {
-    weapon: String,
-    trigger: MineTrigger,
-    infantry_damage: f32,
-    vehicle_damage: f32,
-    blast_radius: f32,
-    full_damage_m: f32,
-    vehicle_critical: MineVehicleCritical,
-}
-
-impl From<RetailMineProfileData> for RetailMineProfile {
-    fn from(d: RetailMineProfileData) -> Self {
-        Self {
-            weapon: crate::snapshot::serde_shared::serde_static_str::intern(&d.weapon),
-            trigger: d.trigger,
-            infantry_damage: d.infantry_damage,
-            vehicle_damage: d.vehicle_damage,
-            blast_radius: d.blast_radius,
-            full_damage_m: d.full_damage_m,
-            vehicle_critical: d.vehicle_critical,
-        }
-    }
-}
-
-impl serde::Serialize for RetailMineProfile {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        RetailMineProfileData::from(*self).serialize(s)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RetailMineProfile {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        RetailMineProfileData::deserialize(d).map(Self::from)
-    }
-}
-
-impl From<RetailMineProfile> for RetailMineProfileData {
-    fn from(p: RetailMineProfile) -> Self {
-        Self {
-            weapon: p.weapon.to_owned(),
-            trigger: p.trigger,
-            infantry_damage: p.infantry_damage,
-            vehicle_damage: p.vehicle_damage,
-            blast_radius: p.blast_radius,
-            full_damage_m: p.full_damage_m,
-            vehicle_critical: p.vehicle_critical,
-        }
-    }
-}
-
-/// Riegel 43 heavy AT mine (BUG-249, M67): `weapon/axis/explosive_weapons/mines/axis_riegel_43_mine_mp`
-/// (4.0.24336.0): damage 320 (penetration 1000), infantry `target_type_table` x0.35 (112),
-/// `area_effect` radius 5 with distance 1.25 / 2.5 / 3.75; `on_penetrated_actions` vs vehicle:
-/// 100% `trigger_critical_action` `vehicle_lose_treads_or_wheels`. `mine_ext/trigger_type`
-/// vehicle. Laid by the 251 (`lay_heavy_at_mine` spawns `halftrack_riegel_43_mine_mp`) and
-/// built as `riegel_43_mine_mp` (60 munitions, 30 s); both carry this weapon.
-pub const RIEGEL_43_MINE: RetailMineProfile = RetailMineProfile {
-    weapon: "axis_riegel_43_mine_mp",
+/// The heavy AT mines (BUG-249, M67): `on_penetrated_actions` of `axis_riegel_43_mine_mp` and
+/// `m20_m6_mine_mp` put `vehicle_lose_treads_or_wheels` on a vehicle, always. The 251 lays the
+/// Riegel 43 (`lay_heavy_at_mine`), and it is built as `riegel_43_mine_mp`; the M20 lays the M6
+/// (`m8_lay_heavy_mine` and its Vet 3 copy).
+pub const HEAVY_AT_MINE: RetailMineProfile = RetailMineProfile {
     trigger: MineTrigger::Vehicles,
-    infantry_damage: 112.0,
-    vehicle_damage: 320.0,
-    blast_radius: 5.0,
-    full_damage_m: 3.75,
-    vehicle_critical: MineVehicleCritical::EngineDestroyed,
-};
-
-/// The M20's M6 heavy AT mine (BUG-249, M67): `weapon/aef/explosive_weapons/mines/m20_m6_mine_mp`
-/// (4.0.24336.0): damage 400 (penetration 1000, no target-type multiplier), `area_effect`
-/// radius 5 with distance 1.5 / 2 / 2.5; `on_penetrated_actions` vs vehicle:
-/// `trigger_critical_action` `vehicle_lose_treads_or_wheels`. `mine_ext/trigger_type` vehicle.
-/// `m8_lay_heavy_mine` (60 munitions, 12 s) and its Vet 3 copy (7 s) spawn `m20_m6_at_mine_mp`.
-pub const M20_M6_MINE: RetailMineProfile = RetailMineProfile {
-    weapon: "m20_m6_mine_mp",
-    trigger: MineTrigger::Vehicles,
-    infantry_damage: 400.0,
-    vehicle_damage: 400.0,
-    blast_radius: 5.0,
-    full_damage_m: 2.5,
     vehicle_critical: MineVehicleCritical::EngineDestroyed,
 };
 
@@ -251,10 +174,13 @@ pub const M20_M6_MINE: RetailMineProfile = RetailMineProfile {
 pub const MINE_TREADS_DESTROYED_TICKER: &str = "TREADS DESTROYED! IMMOBILIZED!";
 
 /// The mine blueprint a retail mine-laying ability spawns (`spawn_entity/entity_blueprint`)
-/// when that mine has its own [`RetailMineProfile`] (BUG-249, M67).
+/// when that mine has its own [`RetailMineProfile`] (BUG-249, M67). A `live_` test holds it to
+/// every mine-laying ability.
 pub fn ability_mine_ebp(ability_stem: &str) -> Option<&'static str> {
     match ability_stem {
-        "lay_heavy_at_mine" => Some("halftrack_riegel_43_mine_mp"),
+        "lay_heavy_at_mine" | "scout_car_221_lay_heavy_mine" => Some("halftrack_riegel_43_mine_mp"),
+        "raid_section_general_mine_mp" => Some("brit_mine_mp"),
+        "lay_schu_mine" => Some("schu_mine_42_mp"),
         // The Vet 3 copy spawns the same blueprint, faster.
         "m8_lay_heavy_mine" | "m8_lay_heavy_mine_vet_3" => Some("m20_m6_at_mine_mp"),
         _ => None,
@@ -266,6 +192,7 @@ fn ability_mine_display_name(ebp: &str) -> Option<&'static str> {
     match ebp {
         "riegel_43_mine_mp" | "halftrack_riegel_43_mine_mp" => Some("Riegel 43 Anti-tank Mine"),
         "m20_m6_at_mine_mp" | "m20_m6_at_mine_vet_3_mp" => Some("M6 Anti-Tank Mine"),
+        "schu_mine_42_mp" => Some("Schu-Mine 42"),
         _ => None,
     }
 }
@@ -273,8 +200,6 @@ fn ability_mine_display_name(ebp: &str) -> Option<&'static str> {
 /// Hit points of an ability-laid retail mine (`health_ext/hitpoints` 20).
 const ABILITY_MINE_HP: f32 = 20.0;
 
-/// Seconds a laid retail mine waits before it can go off (`mine_ext/initial_delay_seconds`).
-pub const RETAIL_MINE_ARM_SECS: f32 = 2.5;
 /// A trigger within this distance of the mine sets it off (m): retail `detonate_radius` 0.01
 /// against the victim's footprint.
 pub const RETAIL_MINE_TRIGGER_M: f32 = 2.0;
@@ -324,44 +249,22 @@ pub fn construction_runtime(ebp: &str) -> ConstructionRuntime {
     use FieldDefenseKind as K;
     match ebp {
         "anti_personnel_mines" => R::Mine(RetailMineProfile {
-            weapon: "axis_mine_anti_personnel_mp",
             trigger: MineTrigger::Infantry,
-            infantry_damage: 40.0,
-            vehicle_damage: 0.0,
-            blast_radius: 5.0,
-            full_damage_m: 3.75,
             vehicle_critical: MineVehicleCritical::None,
         }),
-        "light_anti_vehicle_mines" => R::Mine(RetailMineProfile {
-            weapon: "light_anti_vehicle_mines",
+        "light_anti_vehicle_mines" | "m7_mines_mp" => R::Mine(RetailMineProfile {
             trigger: MineTrigger::Vehicles,
-            infantry_damage: 0.0,
-            vehicle_damage: 40.0,
-            blast_radius: 5.0,
-            full_damage_m: 2.5,
-            vehicle_critical: MineVehicleCritical::Debuff(8.0),
-        }),
-        "m7_mines_mp" => R::Mine(RetailMineProfile {
-            weapon: "rear_echelon_mines_mp",
-            trigger: MineTrigger::Vehicles,
-            infantry_damage: 30.0,
-            vehicle_damage: 80.0,
-            blast_radius: 5.0,
-            full_damage_m: 3.75,
             vehicle_critical: MineVehicleCritical::Debuff(8.0),
         }),
         "schu_mine_42_mp" => R::Mine(RetailMineProfile {
-            weapon: "tm-35_mine_mp",
-            trigger: MineTrigger::InfantryAndLightVehicles,
-            infantry_damage: 200.0,
-            vehicle_damage: 200.0,
-            blast_radius: 5.0,
-            full_damage_m: 2.5,
+            trigger: MineTrigger::Any,
             vehicle_critical: MineVehicleCritical::EngineDamage,
         }),
         // BUG-249 (M67): the heavy AT mines break treads instead of damaging the engine.
-        "riegel_43_mine_mp" | "halftrack_riegel_43_mine_mp" => R::Mine(RIEGEL_43_MINE),
-        "m20_m6_at_mine_mp" | "m20_m6_at_mine_vet_3_mp" => R::Mine(M20_M6_MINE),
+        "riegel_43_mine_mp"
+        | "halftrack_riegel_43_mine_mp"
+        | "m20_m6_at_mine_mp"
+        | "m20_m6_at_mine_vet_3_mp" => R::Mine(HEAVY_AT_MINE),
         "soviet_mine_mp" | "brit_mine_mp" => R::Field(K::LandMine),
         "teller_mine_mp" => R::Field(K::TellerMine),
         "mine_field_mp" | "mine_field_westgerman_mp" => R::Field(K::SMineField),
@@ -693,8 +596,6 @@ pub struct PlacedRetailConstruction {
     pub ebp: String,
     pub category: ConstructionCategory,
     pub runtime: ConstructionRuntime,
-    /// Tick a mine arms at, once laid.
-    pub armed_at: Option<u64>,
     /// Flak: seconds until the next burst.
     pub fire_cd: f32,
     /// `(manpower, munitions, fuel)` paid when placed: a cancel refunds exactly this.
@@ -986,7 +887,6 @@ impl SimWorld {
                 ebp: ebp.to_string(),
                 category: row.spec.category,
                 runtime,
-                armed_at: None,
                 fire_cd: 0.0,
                 paid: (mp, mun, fuel),
             },
@@ -1061,7 +961,6 @@ impl SimWorld {
                 ebp: ebp.to_string(),
                 category: ConstructionCategory::HeavyAtMine,
                 runtime,
-                armed_at: None,
                 fire_cd: 0.0,
                 paid: (0.0, 0.0, 0.0),
             },
@@ -1140,7 +1039,7 @@ impl SimWorld {
             .collect()
     }
 
-    /// Arm laid retail mines, set off armed ones, and fire flak emplacements.
+    /// Set off armed retail mines and fire flak emplacements.
     pub(crate) fn step_retail_constructions(&mut self) {
         if self.retail_placed.is_empty() {
             return;
@@ -1159,40 +1058,21 @@ impl SimWorld {
         for id in gone {
             self.retail_placed.remove(&id);
         }
-        let arm_ticks = (RETAIL_MINE_ARM_SECS * SIM_TICK_HZ as f32).round() as u64;
-        let tick = self.tick;
-        for d in &self.field_defenses {
-            if d.build_progress < 0.999 || d.destroyed {
-                continue;
-            }
-            if let Some(p) = self.retail_placed.get_mut(&d.id)
-                && matches!(p.runtime, ConstructionRuntime::Mine(_))
-                && p.armed_at.is_none()
-            {
-                p.armed_at = Some(tick + arm_ticks);
-            }
-        }
         self.trigger_retail_mines();
         self.fire_retail_flak();
     }
 
     /// Whether `sq` sets off a mine that `trigger` arms against.
-    fn retail_mine_trips(trigger: MineTrigger, sq: &Squad) -> bool {
-        let light = matches!(sq.role, SquadRole::ScoutVehicle | SquadRole::Halftrack)
-            || RetailUnitIdentity::by_sbps(&sq.retail_squad)
-                .is_some_and(|u| u.unit_types.contains(&"light_vehicle"));
+    pub(crate) fn retail_mine_trips(trigger: MineTrigger, sq: &Squad) -> bool {
         match trigger {
             MineTrigger::Infantry => sq.role.is_infantry(),
             MineTrigger::Vehicles => sq.role.is_vehicle(),
-            MineTrigger::InfantryAndLightVehicles => {
-                sq.role.is_infantry() || (sq.role.is_vehicle() && light)
-            }
+            MineTrigger::Any => true,
         }
     }
 
     fn trigger_retail_mines(&mut self) {
-        let tick = self.tick;
-        let hits: Vec<(u32, SquadId)> = self
+        let hits: Vec<u32> = self
             .field_defenses
             .iter()
             .filter(|d| !d.destroyed && d.build_progress >= 0.999)
@@ -1201,32 +1081,34 @@ impl SimWorld {
                 let ConstructionRuntime::Mine(profile) = placed.runtime else {
                     return None;
                 };
-                if placed.armed_at.is_none_or(|t| tick < t) {
+                if !self.mine_armed(d.id, 0) {
                     return None;
                 }
+                // Its file says who sets it off, save for the PMD-6 ([`MineTrigger::Infantry`]).
+                let trigger = match profile.trigger {
+                    MineTrigger::Infantry => MineTrigger::Infantry,
+                    _ => self.mine_profile(d).trigger,
+                };
                 let r2 = RETAIL_MINE_TRIGGER_M * RETAIL_MINE_TRIGGER_M;
                 self.squads
                     .values()
-                    .filter(|s| {
+                    .any(|s| {
                         s.team != d.team
                             && s.models > 0
                             && s.boarded_in.is_none()
                             && s.garrisoned_in.is_none()
                             && dist_sq(s.x, s.z, d.x, d.z) <= r2
-                            && Self::retail_mine_trips(profile.trigger, s)
+                            && Self::retail_mine_trips(trigger, s)
                     })
-                    .min_by(|a, b| {
-                        dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z))
-                    })
-                    .map(|s| (d.id, s.id))
+                    .then_some(d.id)
             })
             .collect();
-        for (did, victim) in hits {
-            self.detonate_retail_mine(did, victim);
+        for did in hits {
+            self.detonate_retail_mine(did);
         }
     }
 
-    fn detonate_retail_mine(&mut self, defense_id: u32, victim: SquadId) {
+    fn detonate_retail_mine(&mut self, defense_id: u32) {
         let Some(ConstructionRuntime::Mine(profile)) =
             self.retail_placed.get(&defense_id).map(|p| p.runtime)
         else {
@@ -1245,100 +1127,52 @@ impl SimWorld {
             .map(|r| r.spec.display_name.clone())
             .or_else(|| ability_mine_display_name(ebp).map(str::to_string))
             .unwrap_or_else(|| "Mine".to_string());
-        let Some((x, z, owner)) = self
-            .field_defenses
-            .iter_mut()
-            .find(|d| d.id == defense_id && !d.destroyed)
-            .map(|d| {
-                d.destroyed = true;
-                d.hp = 0.0;
-                (d.x, d.z, d.owner)
-            })
-        else {
+        let Some(d) = self.field_defenses.iter().find(|d| d.id == defense_id && !d.destroyed) else {
             return;
         };
+        let (x, z) = (d.x, d.z);
+        let blast = MineBlast {
+            mine: self.mine_profile(d).clone(),
+            at: (x, z),
+            team: Some(d.team),
+            source: DamageSource::labeled(d.owner, display.clone(), SquadRole::Pioneer, false),
+        };
+        let radius = blast.mine.radius.min(4.5);
+        self.spend_mine(defense_id);
         self.retail_placed.remove(&defense_id);
-        let source = DamageSource::labeled(owner, display.clone(), SquadRole::Pioneer, false);
-        let hits: Vec<(SquadId, bool)> = self
-            .squads
-            .values()
-            .filter(|s| s.models > 0 && s.boarded_in.is_none())
-            .filter(|s| {
-                let reach = if s.id == victim {
-                    profile.blast_radius
-                } else {
-                    profile.full_damage_m
-                };
-                dist_sq(s.x, s.z, x, z) <= reach * reach
-            })
-            .map(|s| (s.id, s.role.is_vehicle()))
-            .collect();
-        let mut dead = Vec::new();
         let mut crits: Vec<(f32, f32, &'static str)> = Vec::new();
-        for (sid, vehicle) in hits {
-            if vehicle {
-                // Only the vehicle that set it off is struck; light AT mines spare the rest.
-                if sid != victim || profile.vehicle_damage <= 0.0 {
-                    continue;
+        // `on_penetrated_actions`: the critical is for every vehicle the blast gets into.
+        for (sid, _) in self.blow_mine(&blast) {
+            let Some(sq) = self.squads.get_mut(&sid) else { continue };
+            match profile.vehicle_critical {
+                MineVehicleCritical::None => {}
+                MineVehicleCritical::Debuff(secs) => {
+                    let ticks = (secs * SIM_TICK_HZ as f32).round() as u32;
+                    sq.engine_damaged_ticks = sq.engine_damaged_ticks.max(ticks);
+                    crits.push((sq.x, sq.z, "ENGINE DEBUFFED!"));
                 }
-                if self.hurt_and_record(sid, profile.vehicle_damage, &source) {
-                    dead.push(sid);
+                MineVehicleCritical::EngineDamage => {
+                    let ticks = (crate::TELLER_MINE_ENGINE_SNARE_SECS * SIM_TICK_HZ as f32)
+                        .round() as u32;
+                    sq.engine_damaged_ticks = sq.engine_damaged_ticks.max(ticks);
+                    sq.engine_damaged = true;
+                    crits.push((sq.x, sq.z, "ENGINE DAMAGED!"));
                 }
-                if let Some(sq) = self.squads.get_mut(&sid) {
-                    match profile.vehicle_critical {
-                        MineVehicleCritical::None => {}
-                        MineVehicleCritical::Debuff(secs) => {
-                            let ticks = (secs * SIM_TICK_HZ as f32).round() as u32;
-                            sq.engine_damaged_ticks = sq.engine_damaged_ticks.max(ticks);
-                            crits.push((sq.x, sq.z, "ENGINE DEBUFFED!"));
-                        }
-                        MineVehicleCritical::EngineDamage => {
-                            let ticks = (crate::TELLER_MINE_ENGINE_SNARE_SECS * SIM_TICK_HZ as f32)
-                                .round() as u32;
-                            sq.engine_damaged_ticks = sq.engine_damaged_ticks.max(ticks);
-                            sq.engine_damaged = true;
-                            crits.push((sq.x, sq.z, "ENGINE DAMAGED!"));
-                        }
-                        MineVehicleCritical::EngineDestroyed => {
-                            // `vehicle_lose_treads_or_wheels`: immobile until fully repaired.
-                            sq.engine_destroyed = true;
-                            sq.cur_speed = 0.0;
-                            crits.push((sq.x, sq.z, MINE_TREADS_DESTROYED_TICKER));
-                        }
-                    }
-                }
-            } else if profile.infantry_damage > 0.0 {
-                let frac = (profile.full_damage_m / profile.blast_radius).clamp(0.05, 1.0);
-                let aoe = stats::AoeProfile {
-                    near_frac: frac * 0.34,
-                    mid_frac: frac * 0.67,
-                    far_frac: frac,
-                    mid_mult: 1.0,
-                    far_mult: 1.0,
-                    max_members: -1,
-                    near_mult: 1.0,
-                };
-                if self.blast_and_record(
-                    sid,
-                    x,
-                    z,
-                    profile.blast_radius,
-                    profile.infantry_damage,
-                    &aoe,
-                    &source,
-                ) {
-                    dead.push(sid);
+                MineVehicleCritical::EngineDestroyed => {
+                    // `vehicle_lose_treads_or_wheels`: immobile until fully repaired.
+                    sq.engine_destroyed = true;
+                    sq.cur_speed = 0.0;
+                    crits.push((sq.x, sq.z, MINE_TREADS_DESTROYED_TICKER));
                 }
             }
         }
-        self.cleanup_dead_squads(dead);
         for (cx, cz, text) in crits {
             self.push_ticker(cx, cz, text, TickerKind::Critical);
         }
         let boom = ExplosionEvent {
             x,
             z,
-            radius: profile.blast_radius.min(4.5),
+            radius,
             remaining_secs: 0.7,
         };
         self.explosions.push(boom);

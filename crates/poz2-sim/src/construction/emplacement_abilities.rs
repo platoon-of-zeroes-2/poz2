@@ -104,6 +104,8 @@ pub struct EmplacementRoundInFlight {
 /// `brit_17_pounder_piercing_shell_ability_mp`: 60 munitions, 34 s, 90 s recharge. The
 /// piercing round (`17_pounder_piercing_shot_mp`) deals its retail 320.
 pub const PIERCING_SHOT_DAMAGE: f32 = 320.0;
+/// Its weapon file.
+pub const PIERCING_ROUND: &str = "17_pounder_piercing_shot_mp";
 
 /// The British emplacement abilities (BUG-239, BUG-248). Brace is
 /// [`crate::SimCommand::BraceEmplacement`]; hold fire is
@@ -521,6 +523,18 @@ impl SimWorld {
         } else {
             base
         }
+    }
+
+    /// Whether the 17-pounder fires through what stands in its way: with the piercing round
+    /// loaded, whose file says `ignore_shot_blocking` and `piercing` ("smashing through most
+    /// obstacles").
+    pub(crate) fn seventeen_pounder_pierces(&self, defense_id: u32) -> bool {
+        self.piercing_shot_secs(defense_id) > 0.0
+            && self
+                .stats
+                .slot_weapon(PIERCING_ROUND)
+                .and_then(|w| w.handling)
+                .is_some_and(|h| h.ignore_shot_blocking && h.piercing)
     }
 
     /// Per tick (before combat): Forward Assembly research, emplacement abilities, AT

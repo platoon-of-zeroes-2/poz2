@@ -32,7 +32,7 @@ fn road(obs: &mut PlayerObservation) {
 }
 
 fn dot(x: f32, z: f32, owner: u8) -> MinimapContact {
-    MinimapContact { owner, x, z }
+    MinimapContact { owner, x, z, vehicle: false }
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn the_net_comes_off_before_the_gun_goes_anywhere() {
     let mut ai = playing(Rule::Camo);
     let mut obs = west(2);
     rak(&mut obs);
-    obs.m85.m86.okw.nets = vec![(5, true)];
+    obs.m85.m86.okw.nets = vec![(5, "a_net".into(), true)];
     obs.m85.m86.postures = vec![Posture {
         squad: 5,
         holds_fire: false,

@@ -272,6 +272,10 @@ fn forward_assembly_upgrades_send_once_and_exclude_each_other() {
     let fa = forward_assembly(&mut w, -60.0, 10.0);
     assert!(w.bunker_upgrades_offered(fa).is_empty(), "no bunker upgrades on its card");
     assert!(input::forward_assembly_target(&w, 0, Some(fa)).is_some());
+    w.players[0].unlocked_company_post = false;
+    assert!(input::forward_assembly_command(&w, 0, Some(fa), ForwardAssemblyUpgrade::RetreatPoint).is_none());
+    assert!(input::forward_assembly_command(&w, 0, Some(fa), ForwardAssemblyUpgrade::MedicStation).is_some());
+    w.players[0].unlocked_company_post = true;
     let cmd = input::forward_assembly_command(&w, 0, Some(fa), ForwardAssemblyUpgrade::RetreatPoint).expect("open");
     assert_eq!(cmd, SimCommand::UpgradeForwardAssembly { defense_id: fa, upgrade: ForwardAssemblyUpgrade::RetreatPoint });
     w.apply_commands(0, &[cmd]);

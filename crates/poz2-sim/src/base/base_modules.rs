@@ -20,9 +20,9 @@ use crate::protocol::{BuildingKind, BuildingTech, Faction, SquadRole};
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct M22State {
-    /// Tick until which a squad that just broke its ambush camouflage keeps its first-strike
-    /// bonus.
-    pub(crate) ambush_until: BTreeMap<SquadId, u64>,
+    /// The first strikes of squads that just fired out of hiding.
+    #[serde(default)]
+    pub(crate) first_strikes: BTreeMap<SquadId, Vec<crate::visibility::squad_camouflage::StrikeOn>>,
     /// Seconds before each S-mine square can go off again, by `(defense id, square)`.
     pub(crate) smine_rearm: BTreeMap<(u32, u8), f32>,
     /// S-mines gone off, by `(defense id, square, mine)`.

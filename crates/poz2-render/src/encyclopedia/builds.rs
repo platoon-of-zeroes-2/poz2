@@ -3,7 +3,7 @@
 
 use poz2_sim::base::forward_assembly::is_forward_assembly_ebp;
 use poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad;
-use poz2_sim::construction::retail_constructions::{FLAK_EMPLACEMENT_RANGE_M, RETAIL_MINE_ARM_SECS};
+use poz2_sim::construction::retail_constructions::FLAK_EMPLACEMENT_RANGE_M;
 use poz2_sim::doctrine::sbps_stem;
 use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats};
 use poz2_sim::{
@@ -55,7 +55,7 @@ fn trigger(on: MineTrigger) -> &'static str {
     match on {
         MineTrigger::Infantry => "Goes off under infantry only; vehicles drive over it", // data-driven-ok: POZ2's own words
         MineTrigger::Vehicles => "Goes off under vehicles only; infantry walk over it", // data-driven-ok: POZ2's own words
-        MineTrigger::InfantryAndLightVehicles => "Goes off under infantry and light vehicles, not under heavy armor", // data-driven-ok: POZ2's own words
+        MineTrigger::Any => "Goes off under infantry and vehicles alike", // data-driven-ok: POZ2's own words
     }
 }
 
@@ -74,11 +74,15 @@ pub(super) fn construction(stats: &ArmyStatsDb, army: Faction, row: &RetailConst
     article.count("HIT POINTS", row.hitpoints);
     let mut lines: Vec<String> = Vec::new();
     let armed = |secs: f32| format!("Armed {} s after it is laid", number(secs));
+    if let Some(mine) = stats.mine_of_row(&spec.ebp) {
+        article.count("INFANTRY DAMAGE", mine.infantry_damage());
+        article.count("VEHICLE DAMAGE", mine.vehicle_damage());
+        article.count("PENETRATION", mine.penetration);
+        article.metres("BLAST RADIUS", mine.radius);
+        lines.push(armed(mine.arm_secs));
+    }
     match construction_runtime(&spec.ebp) {
         ConstructionRuntime::Mine(mine) => {
-            article.count("INFANTRY DAMAGE", mine.infantry_damage);
-            article.count("VEHICLE DAMAGE", mine.vehicle_damage);
-            article.metres("BLAST RADIUS", mine.blast_radius);
             lines.push(trigger(mine.trigger).into());
             match mine.vehicle_critical {
                 MineVehicleCritical::None => {}
@@ -88,23 +92,16 @@ pub(super) fn construction(stats: &ArmyStatsDb, army: Faction, row: &RetailConst
                 MineVehicleCritical::EngineDamage => lines.push(ENGINE.into()),
                 MineVehicleCritical::EngineDestroyed => lines.push("Stops the vehicle until it is repaired".into()), // data-driven-ok: POZ2's own words
             }
-            lines.push(armed(RETAIL_MINE_ARM_SECS));
         }
         ConstructionRuntime::Field(K::TellerMine) => {
-            article.count("VEHICLE DAMAGE", poz2_sim::TELLER_MINE_DAMAGE);
-            lines.extend([trigger(MineTrigger::Vehicles).into(), ENGINE.into(), armed(poz2_sim::MINE_ARM_SECS)]);
+            lines.extend([trigger(MineTrigger::Vehicles).into(), ENGINE.into()]);
         }
         ConstructionRuntime::Field(K::SMineField) => {
-            article.count("INFANTRY DAMAGE", poz2_sim::SMINE_DAMAGE);
-            article.metres("BLAST RADIUS", poz2_sim::SMINE_BLAST_RADIUS_M);
             article.count("MINES", f32::from(poz2_sim::SMINE_FIELD_SQUARES) * f32::from(poz2_sim::SMINE_MINES_PER_SQUARE));
-            lines.extend([trigger(MineTrigger::Infantry).into(), armed(poz2_sim::MINE_ARM_SECS)]);
+            lines.push(trigger(MineTrigger::Infantry).into());
         }
         ConstructionRuntime::Field(K::LandMine) => {
-            article.count("INFANTRY DAMAGE", poz2_sim::LAND_MINE_DAMAGE);
-            article.count("VEHICLE DAMAGE", poz2_sim::LAND_MINE_DAMAGE);
-            article.metres("BLAST RADIUS", poz2_sim::LAND_MINE_BLAST_RADIUS_M);
-            lines.extend(["Goes off under infantry and vehicles alike".into(), ENGINE.into()]); // data-driven-ok: POZ2's own words
+            lines.extend([trigger(MineTrigger::Any).into(), ENGINE.into()]);
         }
         ConstructionRuntime::Field(K::FuelCache) => article.fact("INCOME", format!("+{} FU a minute", number(poz2_sim::FUEL_CACHE_FUEL_PER_MIN))),
         ConstructionRuntime::Field(K::MunitionsCache) => {

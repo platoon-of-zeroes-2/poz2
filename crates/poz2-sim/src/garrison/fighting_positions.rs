@@ -1,6 +1,7 @@
 //! Fighting positions and slit trenches a squad can occupy and leave.
 //!
-//! *  **USF Fighting Position** (`fighting_position_mp`, 400 hp): `hold_ext/num_squad_slots`
+//! *  **USF Fighting Position** (`fighting_position_mp`, 400 hp, and the Riflemen's own
+//!    `fighting_position_riflemen_mp`): `hold_ext/num_squad_slots`
 //!    1 infantry squad (Heavy cover inside), `fighting_position_mg_addition_mp` .50 cal
 //!    (60 munitions, the existing [`crate::SimCommand::UpgradeBunker`] MG upgrade). Retail
 //!    offers no mortar upgrade on it.
@@ -24,7 +25,7 @@ impl SimWorld {
     pub fn is_fighting_position(&self, defense_id: u32) -> bool {
         self.retail_placed
             .get(&defense_id)
-            .is_some_and(|p| p.ebp == "fighting_position_mp")
+            .is_some_and(|p| matches!(p.ebp.as_str(), "fighting_position_mp" | "fighting_position_riflemen_mp"))
     }
 
     /// Whether a squad can sit in field defense `defense_id`: a US Forces fighting

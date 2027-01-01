@@ -2601,6 +2601,8 @@ fn cover_class_of(ebp_name: &str, ebp_folder: Option<&str>) -> Option<CoverClass
     let class = match (cover_table::retail_cover_level(ebp_name), heuristic) {
         (Some(level), Some(class)) if class.destructible => Some(CoverClass { level, ..class }),
         (Some(2), None) => Some(RETAIL_HEAVY_PROP),
+        // Lamp posts, pillars and snow edges: an object on the map that shelters nobody.
+        (Some(0), None) => Some(CoverClass { level: 0, ..RETAIL_HEAVY_PROP }),
         (Some(_), None) => Some(RETAIL_LIGHT_PROP),
         (_, class) => class,
     };
@@ -2946,7 +2948,7 @@ fn stamp_clump_cover(
                 continue;
             }
             let cell = &mut cells[gz * gw + gx];
-            if *cell == COVER_CELL_NEGATIVE || *cell < clump.level {
+            if clump.level > 0 && (*cell == COVER_CELL_NEGATIVE || *cell < clump.level) {
                 *cell = clump.level;
             }
         }

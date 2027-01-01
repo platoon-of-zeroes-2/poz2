@@ -100,7 +100,7 @@ class Deriver:
 
     # -- map tables -----------------------------------------------------------
 
-    COVER_LEVEL = {"tp_light": 1, "tp_heavy": 2, "tp_defcover": 2}
+    COVER_LEVEL = {"tp_light": 1, "tp_heavy": 2, "tp_defcover": 0}  # 0: in cover, sheltered from nothing
 
     def prop_cover(self):
         pairs = []
@@ -108,7 +108,7 @@ class Deriver:
             if "/buildings/" in path:
                 continue
             level = self.COVER_LEVEL.get(get(self.retail.table(path), "obj_cover_ext", "cover_type"))
-            if level:
+            if level is not None:
                 pairs.append((stem_of(path), (level,), path))
         return Derived(("cover level",), *self._rows(pairs))
 
@@ -249,16 +249,6 @@ class Deriver:
         for path, _ in self.loadout(squad_path):
             out.update(v for _, v in walk(get(self.retail.table(path), "type_ext", "unit_type_list") or ()) if v)
         return out
-
-    def camouflage(self):
-        def read(path, _table):
-            for entity, _ in self.loadout(path):
-                ext = get(self.retail.table(entity), "camouflage_ext")
-                if ext is not None and get(ext, "camouflage_type"):
-                    return tuple(get(ext, key) or 0.0 for key in columns)
-            return None
-        columns = ("revert_time", "revert_multiplier", "revert_max", "combat_reset_time", "detection_radius")
-        return self._per_squad(columns, read)
 
     def camo_detection(self):
         def read(path, _table):

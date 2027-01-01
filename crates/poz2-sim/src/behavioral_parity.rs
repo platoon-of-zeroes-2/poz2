@@ -188,15 +188,14 @@ const WALL_HUG_M: f32 = 1.5;
 /// How far behind the face of the wall a stopped shell bursts (m).
 const WALL_BURST_DEPTH_M: f32 = 0.1;
 
-/// Whether `gun`'s shell is stopped by a house: a flat-shooting cannon whose retail weapon
-/// keeps `ignore_shot_blocking false`. Only the PaK 43 among them has it `true`; flames,
-/// mortars and rockets are no shells of that kind.
+/// Whether `gun`'s shell is stopped by a house: a flat-shooting cannon whose retail weapon is
+/// not `piercing`. Flames, mortars and rockets are no shells of that kind.
 fn stopped_by_houses(gun: &Squad) -> bool {
     gun.weapon.is_cannon
         && !gun.weapon.is_mortar
         && !matches!(gun.role, SquadRole::Mortar | SquadRole::RocketArtillery)
         && !crate::squad_fires_flame(gun)
-        && !crate::combat::shot_blockers::ignores_shot_blocking(gun)
+        && !crate::combat::shot_blockers::shell_pierces(gun)
 }
 
 /// What a shot is aimed at, when that is itself a structure: its own walls do not stop it.
@@ -248,6 +247,19 @@ impl SimWorld {
         at: (f32, f32),
         aimed_at: AimedAt,
     ) -> Option<(f32, f32)> {
+        self.wall_on_line(from, own_house, at, aimed_at, true)
+    }
+
+    /// The same; `map_houses` false: the houses of the map do not stop it, the buildings of
+    /// either side do.
+    pub(crate) fn wall_on_line(
+        &self,
+        from: (f32, f32),
+        own_house: Option<u32>,
+        at: (f32, f32),
+        aimed_at: AimedAt,
+        map_houses: bool,
+    ) -> Option<(f32, f32)> {
         let (gx, gz) = from;
         let (dx, dz) = (at.0 - gx, at.1 - gz);
         let len = (dx * dx + dz * dz).sqrt();
@@ -263,7 +275,7 @@ impl SimWorld {
                 .map(|f| f * len)
         };
         let mut first = f32::MAX;
-        for b in &self.world_buildings {
+        for b in self.world_buildings.iter().filter(|_| map_houses) {
             if b.destroyed
                 || aimed_at == AimedAt::House(b.id)
                 || Some(b.id) == own_house

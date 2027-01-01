@@ -130,7 +130,6 @@ fn dug_fighting_position() -> PlacedRetailConstruction {
         ebp: "fighting_position_mp".into(),
         category: ConstructionCategory::Bunker,
         runtime: ConstructionRuntime::Bunker { mg: false, reinforce_m: 0.0 },
-        armed_at: None,
         fire_cd: 0.0,
         paid: (0.0, 0.0, 0.0),
     }

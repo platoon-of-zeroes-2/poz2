@@ -39,7 +39,7 @@ pub const BRIDGE_MIN_BLAST_DAMAGE: f32 = 100.0;
 /// An engineer squad repairs a bridge from this close to its bank end (m).
 pub const BRIDGE_REPAIR_REACH_M: f32 = 6.0;
 /// Bridge repair per soldier per second (sim rate: a 4-man squad rebuilds a 1200 hp span
-/// in two minutes, like [`crate::PIONEER_REPAIR_HP_PER_SEC`] x 4 / 4).
+/// in two minutes).
 pub const BRIDGE_REPAIR_HP_PER_MAN_SEC: f32 = 2.5;
 
 /// The retail bridge `stem` names (`bridge_25_01`, `bridge_25_01_rebuilt`), or `None` for

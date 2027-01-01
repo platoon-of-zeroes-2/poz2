@@ -449,13 +449,13 @@ fn kubelwagen_captures_alone() {
     assert_eq!(pt.capture_progress, 0.0);
 }
 
-/// 5. Kubelwagen: camouflage in cover hides it from plain infantry; Detection Mode (+20 m
-///    over its 10 m) spots it at 25 m and halves the detector's speed.
+/// 5. Kubelwagen: Detection Mode (+20 m over its 25 m) spots a hidden Luchs at 27 m and halves
+///    the detector's speed.
 #[test]
-fn kubelwagen_camouflage_and_detection_mode() {
+fn kubelwagen_detection_mode() {
     let mut w = offline(Faction::Okw, Faction::Okw);
-    w.map_mut().cover.cells.fill(2);
-    let hider = spawn_roster(&mut w, 0, "kubelwagen_squad_mp");
+    let hider = spawn_roster(&mut w, 0, "panzer_ii_luchs_squad_mp");
+    w.squads.get_mut(&hider).unwrap().vet_level = 1;
     let rifles = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
     let seeker = spawn_roster(&mut w, 1, "kubelwagen_squad_mp");
     put(&mut w, hider, -30.0, 70.0);
@@ -463,19 +463,11 @@ fn kubelwagen_camouflage_and_detection_mode() {
     // 27 m: past the Kubelwagen's retail 25 m camouflage detection (Milestone 50).
     put(&mut w, seeker, -3.0, 70.0);
     quiet(&mut w);
-    // Milestone 20: the in-cover camouflage is on by default; the toggle still works.
-    assert!(
-        w.squads[&hider].vehicle_camo,
-        "Kübelwagen camo is on from spawn"
-    );
     w.apply_commands(0, &[SimCommand::ToggleVehicleCamo { squad_id: hider }]);
-    assert!(!w.squads[&hider].vehicle_camo);
-    w.apply_commands(0, &[SimCommand::ToggleVehicleCamo { squad_id: hider }]);
-    assert!(w.squads[&hider].vehicle_camo);
-    for _ in 0..4 {
+    for _ in 0..(6 * SIM_TICK_HZ) {
         w.step();
     }
-    assert!(w.squads[&hider].stealthed, "hidden in heavy cover");
+    assert!(w.squads[&hider].stealthed);
     assert!(
         !w.is_squad_visible_to_team(hider, 1),
         "20 m rifles and a 27 m Kubel miss it"
@@ -494,13 +486,9 @@ fn kubelwagen_camouflage_and_detection_mode() {
         w.is_squad_visible_to_team(hider, 1),
         "Detection Mode sees 45 m"
     );
-    // Out in the open the camouflage drops.
-    w.map_mut().cover.cells.fill(0);
-    w.step();
-    assert!(!w.squads[&hider].stealthed);
 }
 
-/// 5. Luchs: camouflage only from Vet 1, after 5.5 s out of combat, at half speed.
+/// 5. Luchs: camouflage only from Vet 1, after 5.5 s out of combat, at half speed once hidden.
 #[test]
 fn luchs_camouflage_needs_vet_one() {
     let mut w = offline(Faction::Okw, Faction::Soviet);
@@ -512,14 +500,12 @@ fn luchs_camouflage_needs_vet_one() {
     w.squads.get_mut(&luchs).unwrap().vet_level = 1;
     w.apply_commands(0, &[SimCommand::ToggleVehicleCamo { squad_id: luchs }]);
     assert!(w.squads[&luchs].vehicle_camo);
-    assert_eq!(
-        w.squads[&luchs].okw_toggle_speed_mult(),
-        OKW_TOGGLE_SPEED_MULT
-    );
+    assert!(w.camo_paces().is_empty(), "no slower before it is hidden");
     for _ in 0..(6 * SIM_TICK_HZ) {
         w.step();
     }
     assert!(w.squads[&luchs].stealthed);
+    assert_eq!(w.camo_paces().get(&luchs), Some(&0.5));
 }
 
 /// 5. Live archive: the Luchs 2 cm fires its 9-round clip at the 0.25 s aim cadence, then

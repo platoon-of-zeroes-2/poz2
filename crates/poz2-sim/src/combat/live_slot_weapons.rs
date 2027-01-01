@@ -24,8 +24,10 @@ pub(crate) fn load_live_slot_weapons(
     swapped_guns: &BTreeSet<String>,
 ) -> (HashMap<String, WeaponStats>, BTreeMap<String, String>) {
     let mut weapons = HashMap::new();
-    // Milestone 72: guns an upgrade puts on a hardpoint directly, with no slot item.
-    for stem in swapped_guns {
+    // Milestone 72: guns an upgrade puts on a hardpoint directly, with no slot item; and the
+    // rounds and guns abilities load, which the embedded table lists by name.
+    let listed = crate::stats::RETAIL_SLOT_WEAPON_STEMS.iter().map(|s| s.to_string());
+    for stem in &swapped_guns.iter().cloned().chain(listed).collect::<BTreeSet<_>>() {
         if let Some(path) = idx.weapons.get(stem) {
             let mut w = WeaponStats::default();
             patch_weapon_from_rgd(vfs, path, &mut w, false);

@@ -2,14 +2,15 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_cyclic_dps, fielded_dps_against};
+use poz2_sim::field_manual::{SOLDIER, army_units, median};
 use poz2_sim::penetration_ratio;
 use poz2_sim::stats::{ArmyStatsDb, WeaponStats};
 
-use super::catalog::{ArticleKind, CommanderEntry, UnitEntry, army_units};
+use super::catalog::{ArticleKind, CommanderEntry, UnitEntry};
 use super::compare::stat_rows;
 use super::loadout::*;
 use super::search::Search;
-use super::unit_card::{SOLDIER, UnitCard, dps_bands, median, unit_card};
+use super::unit_card::{UnitCard, dps_bands, unit_card};
 use super::*;
 use crate::lobby::GO_EDGE;
 use crate::ui_theme::{UiTheme, UiThemeId};
@@ -95,6 +96,47 @@ fn gun(stats: &ArmyStatsDb) -> WeaponStats {
     let mut w = stats.get_for_faction(Faction::Soviet, SquadRole::LineInfantry).weapon.clone();
     (w.damage, w.is_mortar, w.deflection_damage_multiplier) = (10.0, false, 0.0);
     w
+}
+
+/// The website's encyclopedia (#157) says of a unit what this one does: at every rank, behind every
+/// cover and with any number of soldiers left.
+#[test]
+fn the_website_and_the_game_say_the_same() {
+    use poz2_sim::field_manual::{Stance, Targets, sheet};
+    for stats in databases() {
+        let (catalog, targets) = (Catalog::of(&stats), Targets::of(&stats));
+        let mut tried = 0;
+        for entry in &catalog.units {
+            let bp = &entry.unit;
+            for (vet, cover, fallen) in (0..=entry.max_vet)
+                .flat_map(|vet| Cover::ALL.map(|cover| (vet, cover)))
+                .flat_map(|(vet, cover)| (0..bp.models as u8).map(move |fallen| (vet, cover, fallen)))
+            {
+                let mut load = Loadout { vet, cover, fallen, ..Loadout::default() };
+                load.settle(entry, &catalog);
+                let game = field(&catalog, entry, &load);
+                let web = sheet(&stats, &targets, entry.army, bp, Stance { vet, cover: load.duellist(entry, &catalog).cover, fallen: u32::from(fallen) });
+                let figures = |models, hp, squad_hp, (front, rear), size, taken, speed, sight, halted: Option<f32>, immobile| {
+                    (models, [hp, squad_hp, front, rear, size, taken, speed, sight, halted.unwrap_or_default()], immobile)
+                };
+                let (a, b) = (
+                    figures(game.models, game.hp_per_model, game.squad_hp, game.armor, game.size, game.damage_taken, game.speed, game.sight, game.sight_halted, game.immobile),
+                    figures(web.models, web.hp_per_model, web.squad_hp, web.armor, web.size, web.damage_taken, web.speed, web.sight, web.sight_halted, web.immobile),
+                );
+                let at = format!("{} vet {vet} {cover:?} without {fallen}", bp.retail_squad);
+                assert!((a.0, a.2) == (b.0, b.2) && a.1.iter().zip(b.1).all(|(a, b)| near(*a, b)), "{at}: {a:?} and {b:?}");
+                assert_eq!(game.reinforce, web.reinforce, "{at}");
+                let card = unit_card(bp, &game, &catalog.targets);
+                assert!(near(card.reach, web.reach()), "{at}");
+                for (group, target) in card.dps.iter().zip([Some(SOLDIER), targets.tank].into_iter().flatten()) {
+                    let curve = web.curve(target);
+                    assert!(group.curve.len() == curve.len() && group.curve.iter().zip(&curve).all(|(a, b)| near(*a, *b)), "{at}: {}", group.title);
+                }
+                tried += 1;
+            }
+        }
+        assert!(tried > 1000, "{tried}");
+    }
 }
 
 // ------------------------------------------------------------------------------ the entries
@@ -1913,18 +1955,18 @@ fn constructions_are_pages_of_their_own() {
         let find = |search: &str| catalog.list(&View { search: search.into(), ..View::default() });
         assert!(find("mine").contains(&mine) && find("m7").contains(&mine));
         // The figures of the blast are the simulation's.
-        let poz2_sim::ConstructionRuntime::Mine(spec) = poz2_sim::construction_runtime("m7_mines_mp") else { panic!("a mine") };
+        let spec = stats.mine_of_row("m7_mines_mp").expect("a mine");
         let facts = &catalog.article(mine).unwrap().facts;
         let fact = |label: &str| facts.iter().find(|(l, _)| *l == label).map(|(_, v)| v.clone());
-        assert_eq!(fact("VEHICLE DAMAGE"), (spec.vehicle_damage > 0.0).then(|| number(spec.vehicle_damage)));
+        assert_eq!(fact("VEHICLE DAMAGE"), Some(number(spec.vehicle_damage())));
         let land_mine = |ebp: &String| {
             poz2_sim::construction_runtime(ebp) == poz2_sim::ConstructionRuntime::Field(poz2_sim::FieldDefenseKind::LandMine)
         };
         let page = catalog.constructions.iter().find(|a| a.stems.iter().any(land_mine)).expect("a land mine");
         for (label, value) in [
-            ("INFANTRY DAMAGE", number(poz2_sim::LAND_MINE_DAMAGE)),
-            ("VEHICLE DAMAGE", number(poz2_sim::LAND_MINE_DAMAGE)),
-            ("BLAST RADIUS", format!("{} m", number(poz2_sim::LAND_MINE_BLAST_RADIUS_M))),
+            ("INFANTRY DAMAGE", "200".to_string()),
+            ("VEHICLE DAMAGE", "200".to_string()),
+            ("BLAST RADIUS", "5 m".to_string()),
         ] {
             assert!(page.facts.iter().any(|(l, v)| *l == label && *v == value), "{label}: {:?}", page.facts);
         }

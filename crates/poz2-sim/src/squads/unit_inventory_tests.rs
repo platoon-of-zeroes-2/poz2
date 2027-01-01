@@ -1461,7 +1461,8 @@ fn actions_named(t: &RgdTable, action_ref: &str, out: &mut Vec<String>) {
 }
 
 /// The largest `required_slot_item_size.required_free_slot_size` under `t` that no
-/// `required_not` negates (`0` when there is none).
+/// `required_not` negates (`0` when there is none). One way of a `required_any_in_list` is not
+/// needed: the minesweepers ask for a free slot or a perk every army has.
 fn free_slots_needed(t: &RgdTable, negated: bool) -> f32 {
     let r = t.get("$REF").and_then(RgdValue::as_str).unwrap_or("");
     if r == "requirements\\required_slot_item_size.lua" {
@@ -1470,6 +1471,9 @@ fn free_slots_needed(t: &RgdTable, negated: bool) -> f32 {
         } else {
             f(t, &["required_free_slot_size"]).unwrap_or(0.0)
         };
+    }
+    if r == "requirements\\required_any_in_list.lua" {
+        return 0.0;
     }
     let negated = negated != (r == "requirements\\required_not.lua");
     t.entries

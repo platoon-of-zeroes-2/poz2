@@ -100,3 +100,37 @@ fn update_list_show_delete() {
     assert!(store.get(&id).unwrap().is_none());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// What `serve` says up to where it takes its port, which somebody else has.
+fn serve(args: &[&str], stats: Option<&str>) -> String {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = std::env::temp_dir().join(format!("poz2-web-serve-{}", taken.local_addr().unwrap().port()));
+    let mut cmd = bin();
+    cmd.args(["serve", "--bind", &taken.local_addr().unwrap().to_string(), "--data-dir", root.to_str().unwrap()]);
+    cmd.args(args).env_remove("POZ2_WEB_STATS_JSON").envs(stats.map(|file| ("POZ2_WEB_STATS_JSON", file)));
+    let out = cmd.output().unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    assert!(!out.status.success());
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("os error"), "it got as far as its port: {said}");
+    said
+}
+
+/// An empty value turns an optional part off, and a stats file that is not there takes nothing
+/// else down.
+#[test]
+fn serve_takes_empty_paths_and_goes_on_without_stats() {
+    for (args, stats) in [(&["--ladder-dir", ""][..], None), (&["--stats-json", ""], None), (&[], Some(""))] {
+        assert!(!serve(args, stats).contains("encyclopedia"), "{args:?}");
+    }
+    let nowhere = "/nonexistent/stats.json";
+    for (args, stats) in [(&["--stats-json", nowhere][..], None), (&[], Some(nowhere))] {
+        let said = serve(args, stats);
+        assert!(said.contains("the encyclopedia shows estimates: /nonexistent/stats.json"), "{said}");
+    }
+    let file = std::env::temp_dir().join(format!("poz2-web-serve-stats-{}.json", std::process::id()));
+    std::fs::write(&file, poz2_sim::stats_export::to_json(&poz2_sim::ArmyStatsDb::defaults()).unwrap()).unwrap();
+    let said = serve(&["--stats-json", file.to_str().unwrap()], None);
+    std::fs::remove_file(&file).unwrap();
+    assert!(said.contains("encyclopedia stats from") && said.contains("export them again"), "{said}");
+}

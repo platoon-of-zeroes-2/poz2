@@ -9,23 +9,23 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use poz2_sim::abilities::kit_upgrade_visibility::is_replacement_stem;
-use poz2_sim::base::british_company_tanks::BRITISH_SPEC_ROSTER;
 use poz2_sim::commanders::commander_cards::{air_plan, army_effect};
 use poz2_sim::commanders::directional_air_strikes::doctrine_directional_air_strike;
 use poz2_sim::commanders::loiter_strikes::loiter_strike;
 use poz2_sim::doctrine::{DoctrineAbility, DoctrineEffect, DoctrineKind, StrikePayload, sbps_stem};
 use poz2_sim::duel_sim::buffs::{outside_buffs, own_buffs};
+use poz2_sim::field_manual::{Targets, army_units, reinforce_terms};
 use poz2_sim::indirect::retail_barrages::RetailBarrage;
 use poz2_sim::protocol::RetailUnitIdentity;
 use poz2_sim::squad_kits::{AbilityArchetype, RetailAbilitySpec, RetailSquadKit};
 use poz2_sim::stats::{ArmyStatsDb, ReinforceTerms, UnitBlueprintStats, WeaponStats};
-use poz2_sim::{BuildingTech, Faction, RetailCommander, RetailConstructionRow, SquadRole, UnitVariant, retail_roster};
+use poz2_sim::{BuildingTech, Faction, RetailCommander, RetailConstructionRow, SquadRole};
 
 use super::builds::{builds_of, construction};
 use super::loadout::{Buff, Fielded, Loadout, UpgradeOption, buffs_of, field, options_of, pickup_weapons, slots_of};
-use super::reinforce::{crew_terms, terms_of};
+use super::reinforce::crew_terms;
 use super::search::{Name, Search};
-use super::unit_card::{MEASURED, Targets, cost_line, measure};
+use super::unit_card::{MEASURED, cost_line, measure};
 use super::unlocks::{Unlocks, granted_by};
 use super::{ARMIES, Category, Scope, View, number, one_line};
 
@@ -196,45 +196,6 @@ impl Kind {
             _ => Self::Infantry,
         }
     }
-}
-
-/// Every unit `army` can field, by name: what its buildings train and what its commanders
-/// call in.
-pub(crate) fn army_units(stats: &ArmyStatsDb, army: Faction) -> Vec<UnitBlueprintStats> {
-    let core = [
-        SquadRole::Pioneer,
-        SquadRole::LineInfantry,
-        SquadRole::MachineGun,
-        SquadRole::AtGun,
-        SquadRole::LightTank,
-    ];
-    let mut units: Vec<UnitBlueprintStats> = core.map(|role| stats.get_for_faction(army, role).clone()).into();
-    let mut extended: Vec<_> = stats.extended_roster.iter().filter(|((f, _), _)| *f == army).collect();
-    extended.sort_by_key(|((_, role), _)| *role as u8);
-    units.extend(extended.into_iter().map(|(_, unit)| unit.clone()));
-    units.extend(retail_roster(army).map(|unit| stats.roster_blueprint(unit)));
-    if army == Faction::British {
-        units.extend(BRITISH_SPEC_ROSTER.iter().map(|unit| stats.roster_blueprint(unit)));
-    }
-    if UnitVariant::T70.faction() == army {
-        units.push(poz2_sim::variant_blueprint(stats, UnitVariant::T70));
-    }
-    // `attrib/sbps/races/<army>/...`
-    let race = |path: &str| path.split('/').nth(3).and_then(Faction::from_code);
-    let mut called: Vec<_> = stats.doctrine_units.iter().filter(|(path, _)| race(path) == Some(army)).collect();
-    called.sort_by_key(|(path, _)| path.as_str());
-    units.extend(called.into_iter().map(|(_, unit)| unit.clone()));
-
-    let mut seen = std::collections::HashSet::new();
-    units.retain(|u| {
-        u.models > 0
-            && u.hp_per_model > 0.0
-            && !u.display_name.trim().is_empty()
-            // Two blueprints of one name differ in ways only their files know.
-            && seen.insert(u.display_name.trim().to_lowercase())
-    });
-    units.sort_by_key(|u| u.display_name.to_lowercase());
-    units
 }
 
 /// Orders and fire discipline, not abilities worth an entry.
@@ -557,7 +518,7 @@ impl Catalog {
                     slots: slots_of(&unit, kit),
                     // Offline the ranks are known, but not what they give.
                     max_vet: if ranks.is_some() || (stats.rgds_loaded == 0 && kit.is_some()) { of_army } else { 0 },
-                    reinforce: terms_of(stats, army, &unit),
+                    reinforce: reinforce_terms(stats, army, &unit),
                     called_by: Vec::new(),
                     unit,
                 });

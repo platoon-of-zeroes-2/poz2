@@ -1,4 +1,5 @@
-//! `poz2-web`: the POZ2 website: the project homepage, the bug desk and the leaderboards.
+//! `poz2-web`: the POZ2 website: the project homepage, the bug desk, the leaderboards and
+//! the encyclopedia.
 //!
 //! The bug desk is an open form (no login) where players report bugs with screenshots and logs,
 //! and CLI subcommands (`list`, `show`, `update`, `delete`) that agents run over SSH to triage.
@@ -15,10 +16,14 @@
 //! history ([`ladder`]), and lets players link their key to a Steam account ([`steam`],
 //! [`identity`]).
 //!
+//! The encyclopedia ([`encyclopedia`]) shows every unit's figures, compares two of them and lets
+//! them fight, all of it worked out by `poz2-sim`.
+//!
 //! It counts downloads and update checks, nothing about who made them ([`metrics`]). The
 //! maintainers read those and the server's numbers at `/admin/stats`, with the update token, or
 //! with `poz2-web stats` ([`stats`]).
 
+pub mod encyclopedia;
 pub mod github;
 pub mod http;
 mod https;

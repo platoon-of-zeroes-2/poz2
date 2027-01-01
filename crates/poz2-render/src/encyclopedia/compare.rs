@@ -1,10 +1,12 @@
 //! Two units side by side (issue #65): the aligned rows of the comparison and which side of
 //! each is the better one.
 
+use poz2_sim::field_manual::{SOLDIER, Targets};
+
 use super::Side;
 use super::loadout::{Fielded, health_line};
 use super::number;
-use super::unit_card::{SOLDIER, Targets, armor_line, best_execute, dps_bands, penetration, seconds_line, sight_line, speed_line};
+use super::unit_card::{armor_line, best_execute, dps_bands, penetration, seconds_line, sight_line, speed_line};
 
 /// Whether more or less of a stat is the better.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

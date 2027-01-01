@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 use crate::{*, SimWorld, Squad, SquadId};
 use crate::abilities::squad_kit_actions::SquadKitState;
 use crate::abilities::squad_kit_barrages::is_primary_barrage;
+use crate::commanders::commander_cards::SMOKE_RAID;
 use crate::construction::retail_constructions::{construction_runtime, ConstructionRuntime};
 use crate::protocol::FieldDefenseKind;
+use crate::requirements::{GateFail, AMBUSH_PACKAGE};
 use crate::squad_kits::{
     AbilityArchetype, AbilityTargetMode, RetailAbilitySpec, RetailSquadKit, RetailSquadUpgradeSpec,
 };
@@ -257,7 +259,14 @@ impl SimWorld {
         // Milestone 72 (BUG-363): and those a card that casts an ability granted at its CP.
         if let Some(commander) = self.active_retail_commander(player_id) {
             for row in commander.doctrine() {
-                if self.commander_card_upgrade_granted(player_id, row) {
+                // The Smoke Raid Operation's upgrade is there while the raid runs, not from the
+                // command points on: with it the army holds fire under smoke.
+                let here = if row.upgrade == SMOKE_RAID {
+                    self.m72.cards.runs(player_id, row.key())
+                } else {
+                    self.commander_card_upgrade_granted(player_id, row)
+                };
+                if here {
                     out.insert(row.upgrade.to_string());
                 }
             }
@@ -277,119 +286,6 @@ impl SimWorld {
             out.insert(u.to_string());
         }
         out
-    }
-
-    /// Whether `player` owns one whole set of `sets` ([`RetailAbilitySpec::player_sets`]). No
-    /// sets, or one the sim cannot grant, asks for nothing.
-    pub(crate) fn owns_a_player_set(&self, player: PlayerId, sets: &[Vec<String>]) -> bool {
-        if sets.is_empty() || !sets.iter().flatten().all(|u| sim_models_player_upgrade(u)) {
-            return true;
-        }
-        let owned = self.player_retail_upgrades(player);
-        sets.iter().any(|set| set.iter().all(|u| owned.contains(u)))
-    }
-
-    /// `Err` with the lock when a gate token list is not met.
-    fn gates_status(
-        &self,
-        sq: &Squad,
-        kit: Option<&RetailSquadKit>,
-        gates: &[String],
-        forbidden: &[String],
-    ) -> Result<(), GateFail> {
-        let owned = self.player_retail_upgrades(sq.owner);
-        let state = self.m23.squads.get(&sq.id);
-        let installed = |stem: &str| state.is_some_and(|s| s.installed_kit_upgrades.contains(stem));
-        let toggled = |stem: &str| state.is_some_and(|s| s.active_toggles.contains(stem));
-        // Player gates: one owned unlock of the listed ones is enough (`required_any`). An
-        // unlock the sim has no way to grant (a scripted or command-point unlock) counts as
-        // met; the ability is on the retail card either way.
-        let player: Vec<&str> = gates
-            .iter()
-            .filter_map(|g| g.strip_prefix("player:"))
-            .collect();
-        // BUG-672: `required_structure` gates (the Grenadier Panzerfaust's Infanterie or
-        // Leichte Mechanized Kompanie) share one `required_any_in_list` with the upgrades
-        // beside them: one finished building, or one owned upgrade, is enough.
-        let structures: Vec<crate::BuildingKind> = gates
-            .iter()
-            .filter_map(|g| g.strip_prefix("structure:"))
-            .filter_map(crate::behavioral_parity::retail_structure_kind)
-            .collect();
-        let built = structures.iter().any(|k| self.has_building(sq.owner, *k))
-            || structures.contains(&crate::BuildingKind::Barracks)
-                && self.fields_grenadiers(sq.owner);
-        if !structures.is_empty() && !built && !player.iter().any(|u| owned.contains(*u)) {
-            return Err(GateFail::Tech);
-        }
-        let all_modeled = !built && player.iter().all(|u| sim_models_player_upgrade(u));
-        if !player.is_empty() && all_modeled && !player.iter().any(|u| owned.contains(*u)) {
-            return Err(if player.iter().all(|u| is_tech_unlock(u)) {
-                GateFail::Tech
-            } else {
-                GateFail::Commander
-            });
-        }
-        for g in gates {
-            if let Some(up) = g.strip_prefix("squad:") {
-                // A kit upgrade must be fitted; markers the sim does not model pass.
-                let is_kit_upgrade = kit.is_some_and(|k| k.upgrade(up).is_some());
-                if is_kit_upgrade && !installed(up) {
-                    return Err(GateFail::Tech);
-                }
-                if up == "base_conscript_molotov_unlock_mp" && !owned.contains(up) {
-                    return Err(GateFail::Tech);
-                }
-                // Milestone 57 (BUG-132): spawn markers only some blueprints carry.
-                if !is_kit_upgrade
-                    && crate::construction::field_defense_art::spawn_marker_met(sq, up, installed(up)) == Some(false)
-                {
-                    return Err(GateFail::Tech);
-                }
-            } else if let Some(item) = g.strip_prefix("slot:") {
-                // Any fitted kit upgrade that grants the item meets the gate.
-                let granters: Vec<&str> = kit
-                    .map(|k| {
-                        k.upgrades
-                            .iter()
-                            .filter(|u| u.grants_slot_items.iter().any(|s| s == item))
-                            .map(|u| u.stem.as_str())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !granters.is_empty() && !granters.iter().any(|u| installed(u)) {
-                    return Err(GateFail::Tech);
-                }
-            }
-        }
-        for f in forbidden {
-            if let Some(up) = f.strip_prefix("squad:") {
-                // Retail's counter barrage stance excludes the ordered barrage. The stance of a
-                // built howitzer ([`EMPLACEMENT_COUNTER_BATTERY_STEM`]) is the sim's own and
-                // does not: it locked the leFH 18, ML-20 and B-4 barrages for good, with a
-                // badge that asked for research.
-                let counter = (up.contains("counter_barrage") || up.contains("counter_battery"))
-                    && self.m23.counter_battery.get(&sq.id).is_some_and(|stance| {
-                        stance != crate::construction::engineer_constructions::EMPLACEMENT_COUNTER_BATTERY_STEM
-                    });
-                if installed(up)
-                    || toggled(up)
-                    || counter
-                {
-                    return Err(GateFail::Exclusive);
-                }
-            } else if let Some(up) = f.strip_prefix("player:")
-                && owned.contains(up)
-            {
-                return Err(GateFail::Exclusive);
-            } else if let Some(item) = f.strip_prefix("slot:")
-                && self.m53_carries_slot_item(sq, kit, item)
-            {
-                // Milestone 53 (BUG-085): retail `max_owned 0` slot rows exclude.
-                return Err(GateFail::Exclusive);
-            }
-        }
-        Ok(())
     }
 
     /// Whether ability `a` is on `sq`'s card at all (Milestone 39): every retail
@@ -472,6 +368,7 @@ impl SimWorld {
         let owned = self.player_retail_upgrades(sq.owner);
         let kit = self.squad_kit(sq);
         let state = self.m23.squads.get(&sq.id);
+        let spawned = |up: &str| kit.is_some_and(|k| k.spawn_upgrades.iter().any(|u| u == up));
         let met = |g: &str| -> bool {
             if let Some(up) = g.strip_prefix("player:") {
                 owned.contains(up)
@@ -505,7 +402,9 @@ impl SimWorld {
                 } else if up == TUNED_UP_MARKER || kit.is_some_and(|k| k.upgrade(up).is_some()) {
                     fitted
                 } else {
-                    crate::construction::field_defense_art::spawn_marker_met(sq, up, fitted).unwrap_or(true)
+                    // A package only another squad's card sells is not on this one.
+                    crate::construction::field_defense_art::spawn_marker_met(sq, up, fitted)
+                        .unwrap_or_else(|| fitted || spawned(up) || !self.stats.is_sold_upgrade(up))
                 }
             } else {
                 true
@@ -537,13 +436,10 @@ impl SimWorld {
         if a.vet_required > 0 && sq.vet_level < a.vet_required {
             return Some(AbilityLockReason::Vet(a.vet_required));
         }
-        match self.gates_status(sq, self.squad_kit(sq), &a.gates, &a.forbidden) {
+        match self.requirement_met(sq, self.squad_kit(sq), &a.requires) {
             Err(GateFail::Commander) => return Some(AbilityLockReason::Commander),
-            Err(GateFail::Tech | GateFail::Exclusive) => return Some(AbilityLockReason::Tech),
+            Err(_) => return Some(AbilityLockReason::Tech),
             Ok(()) => {}
-        }
-        if !self.owns_a_player_set(sq.owner, &a.player_sets) {
-            return Some(AbilityLockReason::Tech);
         }
         let state = self.m23.squads.get(&sq.id);
         if state.is_some_and(|s| s.used_once.contains(&a.stem)) {
@@ -576,6 +472,16 @@ impl SimWorld {
         None
     }
 
+    /// Squads of `player` that have upgrade `stem` or are fitting it.
+    fn squads_with_upgrade(&self, player: PlayerId, stem: &str) -> usize {
+        let own = self.squads.values().filter(|s| s.owner == player && s.models > 0);
+        own.filter_map(|s| self.m23.squads.get(&s.id))
+            .filter(|s| {
+                s.installed_kit_upgrades.contains(stem) || s.pending_kit_upgrade.as_ref().is_some_and(|p| p.0 == stem)
+            })
+            .count()
+    }
+
     pub(crate) fn upgrade_lock(
         &self,
         sq: &Squad,
@@ -601,30 +507,26 @@ impl SimWorld {
                 return Some(UpgradeLockReason::MutuallyExclusive);
             }
         }
+        // A Jaeger officer comes with the ambush package: it is not sold to them again.
+        let fitted = state.is_some_and(|s| s.installed_kit_upgrades.contains(&u.stem));
+        if u.stem == AMBUSH_PACKAGE && !fitted && sq.has_upgrade(SquadUpgrade::AmbushCamo) {
+            return Some(UpgradeLockReason::MutuallyExclusive);
+        }
+        if u.player_limit > 0 && !fitted && self.squads_with_upgrade(sq.owner, &u.stem) >= usize::from(u.player_limit) {
+            return Some(UpgradeLockReason::MutuallyExclusive);
+        }
         if !self.upgrade_displayed(sq, u) {
             return Some(UpgradeLockReason::Commander);
         }
         if u.vet_required > 0 && sq.vet_level < u.vet_required {
             return Some(UpgradeLockReason::Vet(u.vet_required));
         }
-        match self.gates_status(sq, Some(kit), &u.gates, &u.forbidden) {
+        match self.requirement_met(sq, Some(kit), &u.requires) {
             Err(GateFail::Commander) => return Some(UpgradeLockReason::Commander),
             Err(GateFail::Tech) => return Some(UpgradeLockReason::Tech),
             Err(GateFail::Exclusive) => return Some(UpgradeLockReason::MutuallyExclusive),
+            Err(GateFail::Slots) => return Some(UpgradeLockReason::Slots),
             Ok(()) => {}
-        }
-        if u.slot_item_size > 0 {
-            let used = u32::from(sq.weapon_slots_used);
-            // M75 (BUG-407): a team weapon's crew carries no slot items, whatever its
-            // retail `num_slots` (the pack howitzer's 1, the 17-pounder's 4).
-            let max = if sq.role.is_team_weapon() {
-                0
-            } else {
-                u32::from(kit.max_weapon_slots.max(sq.weapon_slots_max))
-            };
-            if used + u32::from(u.slot_item_size) > max {
-                return Some(UpgradeLockReason::Slots);
-            }
         }
         // BUG-151 (M58): retail `required_in_territory in_supply`.
         if self.upgrade_out_of_supply(sq, &u.stem) {
@@ -643,13 +545,6 @@ impl SimWorld {
 /// (`company_hammer_mp`) lets them: Emergency War Speed shows on a British tank with either of
 /// the two, so without Hammer it is not on the card of a Churchill, which comes with Anvil.
 const TUNED_UP_MARKER: &str = "can_tune_up_mp";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GateFail {
-    Commander,
-    Tech,
-    Exclusive,
-}
 
 /// The upgrade a British company specialization gives the army besides the one it is bought
 /// as: units ask for this one. It used to be unknown here, and what nobody can grant counts as
@@ -700,7 +595,7 @@ pub fn sim_models_player_upgrade(name: &str) -> bool {
 }
 
 /// Player upgrades that are base research, not commander unlocks.
-fn is_tech_unlock(name: &str) -> bool {
+pub(crate) fn is_tech_unlock(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     crate::protocol::FactionTech::ALL
         .iter()

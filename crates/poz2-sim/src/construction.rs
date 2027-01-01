@@ -30,10 +30,16 @@ pub mod engineer_repair;
 pub mod field_defense_art;
 #[cfg(test)]
 mod ice_placement_tests;
+pub mod mine_profile;
+#[cfg(test)]
+mod mine_profile_tests;
 pub mod mine_sweeping;
 pub(crate) mod minefields;
 pub mod okw_supply_trucks;
 pub mod remembered_mines;
+pub mod repair_stations;
+#[cfg(test)]
+mod repair_stations_tests;
 pub mod resource_caches;
 pub mod retail_constructions;
 pub mod right_click_targets;

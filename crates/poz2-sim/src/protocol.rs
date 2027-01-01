@@ -6768,10 +6768,7 @@ pub enum SimCommand {
     CancelScuttleBeacon {
         beacon_id: u32,
     },
-    /// OKW vehicle camouflage. Luchs from Vet 1 (`tiger_prowl_mp`: camouflaged when
-    /// stopped and 5.5 s out of combat, speed x0.5 while on). Kubelwagen: its always-on
-    /// `kubelwagen_in_cover_auto_camouflage_mp` (camouflaged when stopped in light or heavy
-    /// cover), which this switches off and on again.
+    /// OKW vehicle camouflage: the Luchs from Vet 1 (`tiger_prowl_mp`).
     ToggleVehicleCamo {
         squad_id: SquadId,
     },

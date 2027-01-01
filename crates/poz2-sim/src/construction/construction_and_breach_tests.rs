@@ -1667,8 +1667,9 @@ fn su85_focused_sight_sees_far_ahead_and_little_to_the_side() {
         (w.squads[&su].speed - speed0 * FOCUSED_SIGHT_SPEED_MULT).abs() < 1e-3,
         "slower"
     );
-    let (_, half, range) = w.squad_focused_sight_cone(&w.squads[&su]).unwrap();
-    assert!((half.to_degrees() - 12.15).abs() < 0.1 && (range - 65.0).abs() < 1e-3);
+    let cone = w.sight_cone(&w.squads[&su]).unwrap();
+    assert!((cone.half.to_degrees() - 12.15).abs() < 0.1 && (cone.range - 65.0).abs() < 1e-3);
+    assert_eq!(cone.inner, 5.0);
 
     // Toggle off: back to normal.
     assert!(w.activate_squad_ability(0, su, FOCUSED_SIGHT_STEM, (0.0, 0.0), None, None));

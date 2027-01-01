@@ -1051,8 +1051,7 @@ fn issue78_a_vehicle_machine_gun_suppresses_beside_its_target() {
             required_upgrade: None,
             cooldown_secs: 0.0,
             mag_remaining: 30,
-            parent: None,
-            laid_yaw: None,
+            ..Default::default()
         }];
         worst(&mut w, &[hit, near, far], 3)
     };

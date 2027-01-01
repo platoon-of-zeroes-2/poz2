@@ -6,7 +6,7 @@ use super::abilities::execution_audit_tests::{army_of, foe_of, put, range_world,
 use super::*;
 use crate::combat::veterancy_and_ballistics_tests::{live, Live};
 use crate::vehicles::secondary_weapons_and_visuals_tests::body_entity;
-use crate::vehicles::vehicle_secondary_weapons::SecondaryMount;
+use crate::vehicles::vehicle_secondary_weapons::{GunUnlock, SecondaryMount};
 use crate::vehicle_arcs::{main_gun_half_arc_deg, retail_gun_arc_deg};
 use poz2_rgd::RgdValue;
 
@@ -451,4 +451,233 @@ fn live_issue98_a_held_or_empty_cannon_still_lays_its_coaxial_gun() {
     };
     gun(&mut other);
     assert_ne!(w.state_hash(), other.state_hash());
+}
+
+// ---- where the guns sit: retail `origin`, `heading` and `enable_weapon_modifier` -----------
+
+/// The guns retail switches off at the factory are silent until the rank that brings them.
+#[test]
+fn live_guns_switched_off_at_the_factory_wait_for_their_rank() {
+    let Some(l) = live() else { return };
+    let mut locked = Vec::new();
+    for stem in vehicles(&l) {
+        let Some(bp) = l.try_blueprint(&stem) else { continue };
+        for g in bp.secondary_weapons.iter().filter(|g| g.unlock != GunUnlock::Always) {
+            locked.push(format!("{stem} {} {:?}", g.hardpoint, g.unlock));
+        }
+    }
+    let want = [
+        "churchill_default_squad_mp 6 Rank(1)",
+        "churchill_default_squad_mp 7 Rank(1)",
+        "comet_tank_squad_mp 5 Rank(3)",
+        "comet_tank_squad_mp 6 Rank(3)",
+        "m26_pershing_mp 4 Rank(2)",
+        "sturmtiger_squad_mp 3 Never",
+    ];
+    assert_eq!(locked, want);
+}
+
+/// Shots of `gun` (a part of its stem) in `secs` by a hull held still at infantry `yaw` radians
+/// to the left of its nose.
+fn side_shots(l: &Live, stem: &str, gun: &str, vet: u8, yaw: f32, dist: f32, secs: u32) -> usize {
+    let army = army_of(&l.db, stem);
+    let foe = if foe_of(army) == Faction::Soviet { "conscript_squad_mp" } else { "grenadier_squad_mp" };
+    let mut w = range_world(&l.db, army, 9);
+    let id = spawn(&mut w, l, 0, stem, 0.0, 0.0, 0.0).expect(stem);
+    crate::sandbox::set_veterancy(w.squads.get_mut(&id).unwrap(), vet);
+    assert_eq!(w.squads[&id].vet_level, vet);
+    let (x, z) = (yaw.psin() * dist, yaw.pcos() * dist);
+    let men = spawn(&mut w, l, 1, foe, x, z, 0.0).unwrap();
+    let mut shots = 0;
+    for _ in 0..secs * SIM_TICK_HZ {
+        put(&mut w, id, 0.0, 0.0, 0.0);
+        put(&mut w, men, x, z, 0.0);
+        w.squads.get_mut(&id).unwrap().shot_cooldown = 1.0e6;
+        let m = w.squads.get_mut(&men).unwrap();
+        m.hold_fire = true;
+        m.hp_per_model = 1.0e6;
+        m.model_hps.fill(1.0e6);
+        w.step();
+        shots += w.last_shots.iter().filter(|s| s.weapon_stem.as_str().contains(gun)).count();
+    }
+    shots
+}
+
+/// A Comet throws its crew's grenades at men beside it from rank 3 on, a Churchill uses its
+/// hull defence from rank 1, and each side gun covers its own side: nothing ahead.
+#[test]
+fn live_side_guns_cover_their_side_once_the_crew_has_the_rank() {
+    let Some(l) = live() else { return };
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let comet = |vet, yaw| side_shots(&l, "comet_tank_squad_mp", "comet_auto_crew_grenades", vet, yaw, 10.0, 20);
+    assert_eq!(comet(0, quarter), 0, "no free grenades for a green crew");
+    assert!(comet(3, quarter) > 0 && comet(3, -quarter) > 0);
+    let churchill = |gun: &str, vet, yaw| side_shots(&l, "churchill_default_squad_mp", gun, vet, yaw, 20.0, 12);
+    let (left, right) = ("churchill_hull_defense_left", "churchill_hull_defense_right");
+    assert_eq!(churchill(left, 0, quarter), 0);
+    assert!(churchill(left, 1, quarter) > 0, "the left one covers the left");
+    assert!(churchill(right, 1, -quarter) > 0, "the right one the right");
+    for (gun, yaw) in [(left, 0.0), (right, 0.0), (left, -quarter), (right, quarter)] {
+        assert_eq!(churchill(gun, 1, yaw), 0, "{gun} at {yaw}");
+    }
+}
+
+/// Every stock gun rests where its hardpoint's `heading` points: the rear machine guns back.
+#[test]
+fn live_every_secondary_rests_where_its_heading_points() {
+    let Some(l) = live() else { return };
+    let (mut checked, mut back) = (0, 0);
+    for stem in vehicles(&l) {
+        let Some(bp) = l.try_blueprint(&stem) else { continue };
+        for g in bp.secondary_weapons.iter().filter(|g| g.is_stock()) {
+            // The guns of these come with an upgrade they spawn with: their hardpoint is empty.
+            if ["scoutcar_sdkfz222_mp", "sdkfz_251_halftrack_squad_mp_2"].contains(&stem.as_str()) {
+                continue;
+            }
+            let rest = g.rest_yaw().abs();
+            assert!(g.origin.is_some() && g.heading.is_some(), "{stem} {}", g.weapon_stem);
+            if g.mount == SecondaryMount::RearTurret {
+                assert!(rest > 3.1, "{stem} {} rests at {rest}", g.weapon_stem);
+                back += 1;
+            } else if !["hull_defense", "auto_crew_grenades"].iter().any(|k| g.weapon_stem.contains(k)) {
+                assert!(rest < 0.1, "{stem} {} rests at {rest}", g.weapon_stem);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 60 && back >= 5, "{checked} {back}");
+}
+
+/// The M15A1's gun turns 135 degrees either way and not over the rest: from one end of its arc
+/// it goes the long way round to a target past the other, and does not press against the stop.
+#[test]
+fn live_an_m15a1_swings_its_gun_the_long_way_round() {
+    let Some(l) = live() else { return };
+    let mut w = range_world(&l.db, Faction::UsForces, 4);
+    let id = spawn(&mut w, &l, 0, "m15a1_aa_halftrack_squad_mp", 0.0, 0.0, 0.0).unwrap();
+    let sq = w.squads.get_mut(&id).unwrap();
+    assert!((sq.retail_visuals.main_rest_yaw.unwrap().abs() - std::f32::consts::PI).abs() < 1e-3, "over the tail");
+    // The short way from one side to the other leads over the cab.
+    sq.turret_yaw = 50f32.to_radians();
+    let want = -80f32.to_radians();
+    let mut laid = false;
+    for _ in 0..5 * SIM_TICK_HZ {
+        sq.facing_yaw = 0.0;
+        laid |= crate::vehicles::vehicle_facing::aim_vehicle_gun(sq, want);
+    }
+    assert!(laid, "stuck at {}", sq.turret_yaw.to_degrees());
+    // Driving, the hull does not help: nothing dead ahead, everything behind.
+    sq.target_pos = Some((0.0, 50.0));
+    for (deg, bears) in [(0.0f32, false), (30.0, false), (60.0, true), (180.0, true), (-60.0, true)] {
+        let mut laid = false;
+        for _ in 0..8 * SIM_TICK_HZ {
+            sq.facing_yaw = 0.0;
+            laid = crate::vehicles::vehicle_facing::aim_vehicle_gun(sq, deg.to_radians());
+        }
+        assert_eq!(laid, bears, "{deg}");
+    }
+    // Standing still, it turns its tail until a target dead ahead is in the arc.
+    sq.target_pos = None;
+    (sq.facing_yaw, sq.turret_yaw) = (0.0, std::f32::consts::PI);
+    let laid = (0..10 * SIM_TICK_HZ).any(|_| crate::vehicles::vehicle_facing::aim_vehicle_gun(sq, 0.0));
+    assert!(laid && sq.facing_yaw.abs() > 40f32.to_radians(), "nose at {}", sq.facing_yaw.to_degrees());
+}
+
+/// The M15A1 is the only vehicle whose main gun looks back.
+#[test]
+fn live_no_other_main_gun_rests_off_the_nose() {
+    let Some(l) = live() else { return };
+    let rests = |s: &String| l.try_blueprint(s).is_some_and(|b| b.retail_visuals.main_rest_yaw.is_some());
+    assert_eq!(vehicles(&l).into_iter().filter(rests).collect::<Vec<_>>(), ["m15a1_aa_halftrack_squad_mp"]);
+}
+
+/// The Flammpanzerwagen's two projectors share the ground between them: one burns what is to
+/// its left, the other what is to its right.
+#[test]
+fn live_the_flammpanzerwagen_burns_each_side_with_one_projector() {
+    let Some(l) = live() else { return };
+    let mut w = range_world(&l.db, Faction::Okw, 4);
+    let id = spawn(&mut w, &l, 0, "sdkfz_251_halftrack_squad_mp_2", 0.0, 0.0, 0.0).unwrap();
+    let sq = w.squads.get_mut(&id).unwrap();
+    sq.target_pos = Some((0.0, 50.0));
+    let left = sq.secondary_weapons.iter().find(|s| s.weapon_stem == "halftrack_flammenwerfer_mp").unwrap().clone();
+    for (deg, by_left, by_right) in [(90.0f32, true, false), (-90.0, false, true), (0.0, true, true)] {
+        let yaw = deg.to_radians();
+        let mut laid = false;
+        for _ in 0..8 * SIM_TICK_HZ {
+            laid = crate::vehicles::vehicle_facing::aim_vehicle_gun(sq, yaw);
+        }
+        assert_eq!((sq.secondary_bears(&left, yaw), laid), (by_left, by_right), "{deg}");
+    }
+}
+
+/// A house stops the Crocodile's 75 mm shell, whatever its flamethrower does.
+#[test]
+fn live_a_house_stops_the_crocodiles_75mm() {
+    let Some(l) = live() else { return };
+    let fired = |house: bool| {
+        let mut w = range_world(&l.db, Faction::British, 4);
+        let tank = spawn(&mut w, &l, 0, "churchill_crocodile_mp", 0.0, 0.0, 0.0).unwrap();
+        let eyes = spawn(&mut w, &l, 0, "tommy_squad_mp", 12.0, 38.0, 0.0).unwrap();
+        let foe = spawn(&mut w, &l, 1, "panzer_grenadier_squad_mp", 0.0, 38.0, 0.0).unwrap();
+        for id in [eyes, foe] {
+            w.squads.get_mut(&id).unwrap().hold_fire = true;
+        }
+        if house {
+            w.world_buildings.push(WorldBuilding {
+                id: 5,
+                entity_id: 50,
+                z: 20.0,
+                radius: 6.0,
+                hp: 8000.0,
+                max_hp: 8000.0,
+                num_slots: 6,
+                num_squad_slots: 1,
+                ..Default::default()
+            });
+        }
+        (0..10 * SIM_TICK_HZ).any(|_| {
+            for (id, x, z) in [(tank, 0.0, 0.0), (eyes, 12.0, 38.0), (foe, 0.0, 38.0)] {
+                put(&mut w, id, x, z, 0.0);
+            }
+            w.step();
+            w.last_shots.iter().any(|s| s.weapon_stem.as_str().contains("75mm"))
+        })
+    };
+    assert!(fired(false), "it fires over open ground");
+    assert!(!fired(true), "not through the house");
+}
+
+/// The Crocodile's 75 mm turret needs its time to come round (40 degrees a second): nothing at
+/// an enemy behind it at first, and then it fires.
+#[test]
+fn live_the_crocodiles_75mm_takes_its_time_to_turn() {
+    let Some(l) = live() else { return };
+    let back = std::f32::consts::PI;
+    let gun = "churchill_mk7_75mm_croc";
+    let shots = |yaw, secs| side_shots(&l, "churchill_crocodile_mp", gun, 0, yaw, 20.0, secs);
+    assert!(shots(0.0, 3) > 0, "ahead at once");
+    assert_eq!(shots(back, 4), 0, "180 degrees take it 4.5 s");
+    assert!(shots(back, 9) > 0);
+}
+
+/// The Crocodile's bow flamethrower reaches 25 degrees to the right and 10 to the left.
+#[test]
+fn live_the_crocodiles_flamethrower_reaches_further_to_the_right() {
+    let Some(l) = live() else { return };
+    let mut w = range_world(&l.db, Faction::British, 4);
+    let id = spawn(&mut w, &l, 0, "churchill_crocodile_mp", 0.0, 0.0, 0.0).unwrap();
+    for (deg, reaches) in [(-22.0f32, true), (22.0, false), (8.0, true)] {
+        let sq = w.squads.get_mut(&id).unwrap();
+        // Driving: the hull does not help.
+        sq.target_pos = Some((0.0, 50.0));
+        (sq.facing_yaw, sq.turret_yaw) = (0.0, 0.0);
+        let mut laid = false;
+        for _ in 0..4 * SIM_TICK_HZ {
+            laid = crate::vehicles::vehicle_facing::aim_vehicle_gun(sq, deg.to_radians());
+        }
+        let off = (sq.turret_yaw.to_degrees() - deg).abs();
+        assert_eq!(off < 0.1, reaches, "{deg}: {}", sq.turret_yaw.to_degrees());
+        assert!(laid || !reaches);
+    }
 }

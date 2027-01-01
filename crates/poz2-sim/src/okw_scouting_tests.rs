@@ -1,5 +1,5 @@
 //! The Raketenwerfer's net and the Kubelwagen's minimap contacts ([`crate::okw_scouting`]).
-use crate::okw_scouting::{RAK_NET_STEM, UHU_SBPS};
+use crate::okw_scouting::RAK_NET_STEM;
 use crate::*;
 
 const RAK: &str = "raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp";
@@ -134,7 +134,10 @@ fn a_shot_gives_the_net_away() {
     w.squads.get_mut(&rak).unwrap().facing_yaw = 0.0;
     run(&mut w, 1.0);
     assert!(w.squads[&rak].stealthed);
-    assert!(w.rak_first_strike(&w.squads[&rak]));
+    w.note_first_strike(rak);
+    let strike = w.first_strike(rak, "");
+    assert_eq!((strike.damage, strike.pierces), (1.25, true));
+    w.m22.first_strikes.clear();
     let before = w.squads[&tank].current_model_hp;
     w.squads.get_mut(&rak).unwrap().hold_fire = false;
     let mut shown = false;
@@ -144,7 +147,7 @@ fn a_shot_gives_the_net_away() {
     }
     assert!(shown, "it shot and stayed hidden");
     assert!(w.squads.get(&tank).is_none_or(|t| t.current_model_hp < before));
-    assert!(!w.rak_first_strike(&w.squads[&rak]), "only the first shot");
+    assert_eq!(w.first_strike(rak, ""), Default::default(), "only the first shot");
 }
 
 #[test]
@@ -174,31 +177,6 @@ fn a_kubelwagen_in_detection_mode_shows_infantry_on_its_owners_minimap() {
     }
     assert!(w.minimap_contacts(2).is_empty(), "not on a team mate's");
     assert!(w.minimap_contacts(1).is_empty());
-}
-
-/// The infrared half-track looks all the time, farther, and finds vehicles too.
-#[test]
-fn an_infrared_half_track_shows_everything_within_90_m_on_its_owners_minimap() {
-    let mut w = field();
-    let uhu = unit(&mut w, 0, UHU_SBPS, (0.0, 0.0), 0);
-    let near = unit(&mut w, 1, MEN, (0.0, 85.0), 0);
-    let tank = unit(&mut w, 1, T34, (0.0, -85.0), 0);
-    unit(&mut w, 1, MEN, (95.0, 0.0), 0);
-    unit(&mut w, 2, MEN, (0.0, 20.0), 0);
-    run(&mut w, 1.0);
-    let seen = w.minimap_contacts(0);
-    assert_eq!(seen.len(), 2, "{seen:?}");
-    for id in [near, tank] {
-        assert!(seen.iter().any(|c| (c.x, c.z) == (w.squads[&id].x, w.squads[&id].z)));
-        assert!(!w.is_squad_visible_to_team(id, 0), "a dot is not a view");
-    }
-    assert!(w.minimap_contacts(2).is_empty(), "not on a team mate's");
-    assert_eq!(
-        crate::visibility::camouflage::squad_camo_detection_radius(&w.squads[&uhu]),
-        25.0
-    );
-    w.squads.remove(&uhu);
-    assert!(w.minimap_contacts(0).is_empty());
 }
 
 #[test]

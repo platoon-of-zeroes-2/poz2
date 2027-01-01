@@ -10,6 +10,7 @@
 //! The live tests return early when the install is not mounted. The `report_*` tests print
 //! the whole tables:
 //! `cargo test -p poz2-sim --lib report_m72 -- --ignored --nocapture`.
+use crate::vehicles::vehicle_secondary_weapons::GunUnlock;
 use crate::*;
 use crate::combat::veterancy_and_ballistics_tests::{live, Live};
 use std::collections::{BTreeMap, BTreeSet};
@@ -188,6 +189,14 @@ fn fight(
             Side::Left => std::f32::consts::FRAC_PI_2,
         };
         s.turret_yaw = s.facing_yaw;
+        // A crew with the rank its guns ask for.
+        let ranks = s.secondary_weapons.iter().filter_map(|g| match g.unlock {
+            GunUnlock::Rank(r) => Some(r),
+            _ => None,
+        });
+        if let Some(rank) = ranks.max() {
+            crate::sandbox::set_veterancy(s, rank);
+        }
         if let Some(gun) = only {
             s.secondary_weapons.retain(|g| g.weapon_stem == gun);
             s.slot_weapons.clear();
@@ -312,7 +321,7 @@ fn own_weapons(sq: &Squad) -> BTreeSet<String> {
     out.extend(
         sq.secondary_weapons
             .iter()
-            .filter(|s| s.is_stock())
+            .filter(|s| s.is_stock() && s.unlock != GunUnlock::Never)
             .map(|s| s.weapon_stem.clone()),
     );
     out
@@ -378,6 +387,8 @@ const UNARMED: &[&str] = &[
     "opel_blitz_squad_mp",
     "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
     "sexton_spg_squad_mp",
+    // Its close-defence grenades answer to an ability alone.
+    "sturmtiger_squad_mp",
     "sws_halftrack_squad_mp",
     "zis_6_supply_truck_mp",
 ];
@@ -538,6 +549,8 @@ pub(crate) fn grant(w: &mut SimWorld, sq_id: SquadId, gates: &[String]) {
     w.players[0].unlocked_molotov = true;
     w.players[0].unlocked_weapon_racks = true;
     w.players[0].unlocked_medics = true;
+    // A commander's package asks for its command points beside its unlock.
+    w.players[0].command_points = w.players[0].command_points.max(20);
     for g in gates
         .iter()
         .flat_map(|g| g.strip_prefix("any:").unwrap_or(g).split('|'))

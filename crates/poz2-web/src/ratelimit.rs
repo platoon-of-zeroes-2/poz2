@@ -48,6 +48,17 @@ impl Limits {
             global_window: Duration::from_secs(60),
         }
     }
+
+    /// For duels in the encyclopedia, each of which is twenty fights: 12 per minute per address,
+    /// 300 per 10 minutes in total.
+    pub fn dueling() -> Self {
+        Limits {
+            per_ip: 12,
+            per_ip_window: Duration::from_secs(60),
+            global: 300,
+            global_window: Duration::from_secs(10 * 60),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

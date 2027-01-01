@@ -8,12 +8,6 @@ use poz2_sim::{Faction, SquadRole};
 
 use super::ARMIES;
 
-/// One soldier for `unit` of `army`. `None` for a vehicle and for one that has nobody to lose
-/// and live on.
-pub(super) fn terms_of(stats: &ArmyStatsDb, army: Faction, unit: &UnitBlueprintStats) -> Option<ReinforceTerms> {
-    (!unit.role.is_vehicle() && unit.models > 1).then(|| price_of(stats, army, unit))
-}
-
 fn price_of(stats: &ArmyStatsDb, army: Faction, unit: &UnitBlueprintStats) -> ReinforceTerms {
     stats.reinforce_terms(army, &unit.retail_squad, unit.role)
 }

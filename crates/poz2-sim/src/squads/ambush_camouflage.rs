@@ -12,16 +12,8 @@ use crate::squads::jaeger_command_squad::is_jaeger_command_squad;
 pub const AMBUSH_CAMO_COST_MUN: f32 = 20.0;
 /// ...`time_seconds` 30.
 pub const AMBUSH_CAMO_INSTALL_SECS: f32 = 30.0;
-/// `camouflage_ext/first_strike_actions`: `accuracy_weapon_modifier` x1.25 (modifier id
-/// `first_strike_ambush`); no damage or suppression modifier.
-pub const AMBUSH_ACCURACY_MULT: f32 = 1.25;
-pub const AMBUSH_DAMAGE_MULT: f32 = 1.0;
-/// ...for `duration` 5 s.
-pub const AMBUSH_BONUS_SECS: f32 = 5.0;
-/// `camouflage_ext/revert_time` 1.5 s before a squad that fired can hide again.
-pub const AMBUSH_REVEAL_SECS: f32 = 1.5;
-/// `ambush_camouflage_upgrade`: camouflage needs `required_in_state/in_combat_since` 5 s.
-pub const AMBUSH_OUT_OF_COMBAT_SECS: f32 = 5.0;
+/// The ability the package switches on, `camouflage_enable` in light or heavy cover.
+pub(crate) const AMBUSH_ABILITY: &str = "ambush_camouflage_upgrade";
 
 impl SimWorld {
     // -----------------------------------------------------------------------------------
@@ -40,68 +32,37 @@ impl SimWorld {
             && ambush_camo_squad(sq)
     }
 
-    /// Per tick after the stealth pass: an Ambush-camouflaged squad hides while it stands
-    /// still in cover (a team weapon set up in place counts) and has not just fired.
+    /// Per tick after the stealth pass: an Ambush-camouflaged squad hides in cover, a team
+    /// weapon only while it stands, once it is out of combat and has not just fired.
     pub(crate) fn step_ambush_camo(&mut self) {
         let tick = self.tick;
-        let calm_ticks = (AMBUSH_OUT_OF_COMBAT_SECS * SIM_TICK_HZ as f32).round() as u64;
-        for sq in self.squads.values_mut() {
-            if !sq.has_upgrade(SquadUpgrade::AmbushCamo) {
-                continue;
+        let hidden: Vec<(SquadId, bool)> = (self.squads.values())
+            .filter(|sq| sq.has_upgrade(SquadUpgrade::AmbushCamo))
+            .filter_map(|sq| Some((sq, self.ambush_rule(sq)?)))
+            .map(|(sq, rule)| {
+                let calm_ticks = (rule.calm_secs * SIM_TICK_HZ as f32).round() as u64;
+                let active = sq.models > 0
+                    && !sq.retreating
+                    && sq.boarded_in.is_none()
+                    && sq.garrisoned_in.is_none();
+                let still = sq.cur_speed < 0.25 && sq.target_pos.is_none() && sq.waypoints.is_empty();
+                let placed = (!rule.covered || sq.cover != CoverLevel::Open) && (still || !sq.role.is_team_weapon());
+                let calm = sq.last_combat_tick.is_none_or(|t| tick.saturating_sub(t) >= calm_ticks);
+                (sq.id, active && placed && calm && sq.stealth_reveal_ticks == 0)
+            })
+            .collect();
+        for (id, now) in hidden {
+            if let Some(sq) = self.squads.get_mut(&id) {
+                sq.stealthed = now;
             }
-            // `ambush_camouflage_upgrade`: infantry in light or heavy cover, team weapons
-            // set up in place, not retreating and out of combat for 5 s.
-            let active = sq.models > 0
-                && !sq.retreating
-                && sq.boarded_in.is_none()
-                && sq.garrisoned_in.is_none();
-            let stationary =
-                sq.cur_speed < 0.25 && sq.target_pos.is_none() && sq.waypoints.is_empty();
-            let placed = if sq.role.is_team_weapon() {
-                stationary
-            } else {
-                sq.cover != CoverLevel::Open && sq.cur_speed < 0.25
-            };
-            let calm = sq
-                .last_combat_tick
-                .is_none_or(|t| tick.saturating_sub(t) >= calm_ticks);
-            sq.stealthed = active && placed && calm && sq.stealth_reveal_ticks == 0;
         }
-        self.m22.ambush_until.retain(|_, until| *until > tick);
+        self.m22.first_strikes.retain(|_, on| on.iter().any(|s| s.until > tick));
     }
 
-    /// A camouflaged ambusher opening fire: it breaks camouflage and fights with the ambush
-    /// bonus for [`AMBUSH_BONUS_SECS`].
-    pub(crate) fn note_ambush_shot(&mut self, squad_id: SquadId) {
-        let tick = self.tick;
-        let Some(sq) = self.squads.get_mut(&squad_id) else {
-            return;
-        };
-        if !sq.has_upgrade(SquadUpgrade::AmbushCamo) {
-            return;
-        }
-        if sq.stealthed {
-            let until = tick + (AMBUSH_BONUS_SECS * SIM_TICK_HZ as f32).round() as u64;
-            self.m22.ambush_until.insert(squad_id, until);
-        }
-        sq.stealthed = false;
-        sq.stealth_reveal_ticks = sq
-            .stealth_reveal_ticks
-            .max((AMBUSH_REVEAL_SECS * SIM_TICK_HZ as f32).round() as u32);
-    }
-
-    /// `(accuracy, damage)` multipliers of a squad's ambush first strike, `(1, 1)` otherwise.
-    pub fn ambush_strike_mults(&self, squad_id: SquadId) -> (f32, f32) {
-        if self
-            .m22
-            .ambush_until
-            .get(&squad_id)
-            .is_some_and(|&t| t > self.tick)
-        {
-            (AMBUSH_ACCURACY_MULT, AMBUSH_DAMAGE_MULT)
-        } else {
-            (1.0, 1.0)
-        }
+    /// Accuracy and length (s) of the first strike the Ambush package gives `sq`.
+    pub fn ambush_strike(&self, sq: &Squad) -> Option<(f32, f32)> {
+        let strikes = &self.squad_camouflage(sq)?.strikes;
+        strikes.iter().find(|s| s.accuracy > 1.0).map(|s| (s.accuracy, s.secs))
     }
 }
 

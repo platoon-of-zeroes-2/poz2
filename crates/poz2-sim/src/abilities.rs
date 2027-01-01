@@ -14,6 +14,9 @@ pub mod firefly_tulips;
 pub mod grenade_aim;
 pub mod grenade_volleys;
 pub mod hatch_grenades;
+pub(crate) mod heal_auras;
+#[cfg(test)]
+mod heal_auras_tests;
 pub mod hidden_explosives;
 pub mod kit_upgrade_visibility;
 pub mod laid_shots;

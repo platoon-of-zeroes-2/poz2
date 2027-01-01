@@ -194,6 +194,10 @@ pub struct RetailVisualProfile {
     /// the first: the Sd.Kfz. 251's and M15A1's first hardpoint holds a dummy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_hardpoint: Option<u8>,
+    /// Where that gun rests off the hull's nose (rad, to the left), when it is not ahead: the
+    /// M15A1's mount looks over the tail (`combat_ext/hardpoints` `heading`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_rest_yaw: Option<f32>,
 }
 
 impl RetailVisualProfile {
@@ -272,11 +276,14 @@ impl Squad {
             })
     }
 
-    /// Whether secondary weapon `sw` is fitted (factory, or its upgrade is held).
+    /// Whether secondary weapon `sw` is fitted (factory, or its upgrade is held) and the crew
+    /// has the rank for it.
     pub fn secondary_fitted(&self, sw: &VehicleSecondaryWeapon) -> bool {
-        sw.required_upgrade
-            .as_deref()
-            .is_none_or(|u| self.holds_upgrade(u))
+        sw.unlock.open_at(self.vet_level)
+            && sw
+                .required_upgrade
+                .as_deref()
+                .is_none_or(|u| self.holds_upgrade(u))
     }
 
     /// Visual state for Milestone 37: skirts, pintle, dozer blade, camo net, minesweeper

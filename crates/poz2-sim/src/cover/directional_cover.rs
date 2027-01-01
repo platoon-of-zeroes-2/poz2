@@ -3,7 +3,7 @@
 //! No cover but a house, a trench or a fighting position helps at point-blank range
 //! ([`MatchTuning::point_blank_range_m`](crate::match_tuning::MatchTuning)) against small arms; most cannons have no such rule
 //! (`WeaponStats::point_blank`). A set-up anti-tank gun's shield is heavy cover for its crew
-//! against fire from the front ([`behind_gun_shield`]).
+//! against fire from the front ([`SimWorld::behind_gun_shield`]).
 //!
 //! Flanking a sandbag or wall negates its cover; the HUD draws the per-model preview while the
 //! player right-click-drags.
@@ -14,6 +14,7 @@ use poz2_map::portable_math::PortableMath;
 use crate::construction::sandbag_lines::SANDBAG_COVER_REACH_M;
 use crate::formation::{LINE_END_SLACK_M, MERGE_GAP_M};
 use crate::vehicles::vehicle_wrecks::segment_hits_box;
+use crate::squad_kits::GunCover;
 use crate::{
     CoverLevel, SimWorld, Squad, SquadId, SquadRole, cover_from_u8, cover_max, dist_sq, wrap_angle,
 };
@@ -48,20 +49,33 @@ const NEAR_COVER_SLACK_M: f32 = 1.5;
 /// `is_cover_directional` and leaves the angle to the engine; +-50 degrees is a sim estimate.
 pub const GUN_SHIELD_HALF_ARC_RAD: f32 = 50.0 * std::f32::consts::PI / 180.0;
 
-/// Whether the crew of `gun` has the gun's shield between itself and `(ax, az)`. Retail
-/// `obj_cover_ext` of every wheeled AT gun (`m1_57mm_antitank_gun_mp`, `m1942_zis-3_76mm`,
-/// `6_pounder`, `pak40`, `pak43`, ...): `cover_type` `tp_zz_team_weapon_heavy`, whose rows
-/// are heavy cover's, `is_cover_directional` true. The Raketenwerfer has none. On the move
-/// or packing up, the crew is not behind it.
-pub fn behind_gun_shield(gun: &Squad, ax: f32, az: f32) -> bool {
-    gun.role == SquadRole::AtGun
-        && !gun.weapon.is_mortar
-        && gun.setup_progress >= 1.0
-        && gun.models > 0
-        && !gun.retreating
-        && !crate::combat::captured_weapons::is_raketenwerfer(gun)
-        && wrap_angle((ax - gun.x).patan2(az - gun.z) - gun.facing_yaw).abs()
-            <= GUN_SHIELD_HALF_ARC_RAD
+impl SimWorld {
+    /// The cover the gun of `sq` gives its crew: its own file's ([`GunCover`]), or a shield
+    /// to the front for an offline AT gun without one. The wheeled AT guns and the leIG 18
+    /// have a shield, the leFH 18, ML-20 and B-4 cover all round; the Raketenwerfer, the pack
+    /// howitzer, mortars and machine guns cover nobody.
+    fn gun_cover(&self, sq: &Squad) -> Option<GunCover> {
+        match self.squad_kit(sq) {
+            Some(kit) => kit.gun_cover,
+            None => (sq.role == SquadRole::AtGun
+                && !sq.weapon.is_mortar
+                && !crate::combat::captured_weapons::is_raketenwerfer(sq))
+            .then_some(GunCover { directional: true }),
+        }
+    }
+
+    /// Whether the crew of `gun` has the gun between itself and `(ax, az)`. On the move or
+    /// packing up, the crew is not behind it.
+    pub fn behind_gun_shield(&self, gun: &Squad, ax: f32, az: f32) -> bool {
+        gun.setup_progress >= 1.0
+            && gun.models > 0
+            && !gun.retreating
+            && self.gun_cover(gun).is_some_and(|cover| {
+                !cover.directional
+                    || wrap_angle((ax - gun.x).patan2(az - gun.z) - gun.facing_yaw).abs()
+                        <= GUN_SHIELD_HALF_ARC_RAD
+            })
+    }
 }
 
 /// A box of cover near a defender: a sandbag line, a tank trap or a map prop.
@@ -227,7 +241,7 @@ impl SimWorld {
     ///   (`dot > 0.2`); grid cover all round is area cover.
     /// - A shot through a bush or wire fence (`is_shoot_through`) meets its cover wherever the
     ///   squad stands.
-    /// - A set-up AT gun's shield is Heavy cover from the front ([`behind_gun_shield`]).
+    /// - A set-up gun's shield is Heavy cover from the front ([`Self::behind_gun_shield`]).
     /// - None of these helps within the game's point-blank range against a weapon with
     ///   `point_blank` (`WeaponStats::point_blank`). Negative ground hurts all the same.
     ///
@@ -261,7 +275,7 @@ impl SimWorld {
         {
             return (CoverLevel::Open, defender.negative_cover);
         }
-        if behind_gun_shield(defender, attacker_x, attacker_z) {
+        if self.behind_gun_shield(defender, attacker_x, attacker_z) {
             return (CoverLevel::Heavy, false);
         }
         if let Some(level) = self.staged_cover(defender) {

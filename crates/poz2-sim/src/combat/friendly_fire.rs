@@ -93,30 +93,10 @@ pub(crate) const ASSAULT_SATCHEL: (&str, &str) =
     ("urban_assault_panzer_grenadier_squad_mp", "urban_assault_satchel_charge_mp");
 
 /// Retail `damage_friendly` of the explosives the sim names, matched on the blast's source
-/// name (`(keys, weapon stem, bands)`; first match wins). `air_strikes_and_vaulting_tests` reads every
+/// name (`(keys, weapon stem, bands)`; first match wins). Mines read their own
+/// ([`crate::construction::mine_profile::RetailMine`]). `air_strikes_and_vaulting_tests` reads every
 /// weapon stem live.
 pub const RETAIL_FRIENDLY_FIRE: &[(&[&str], &str, FriendlyFireBands)] = &[
-    (&["teller"], "teller_mine_mp", FriendlyFireBands::flat(1.0)),
-    (
-        &["riegel"],
-        "axis_riegel_43_mine_mp",
-        FriendlyFireBands::flat(1.0),
-    ),
-    (
-        &["s-mine", "smine", "schu"],
-        "axis_mine_anti_personnel_mp",
-        FriendlyFireBands::flat(1.0),
-    ),
-    (
-        &["m6 ", "m6_", "m20"],
-        "m20_m6_mine_mp",
-        FriendlyFireBands::flat(1.0),
-    ),
-    (
-        &[" mine", "mine ", "_mine", "mine_"],
-        "axis_mine_mp",
-        FriendlyFireBands::flat(1.0),
-    ),
     (
         &["heavy gammon"],
         "tommy_gammon_bomb_heavy",
@@ -234,7 +214,7 @@ pub const RETAIL_FRIENDLY_FIRE: &[(&[&str], &str, FriendlyFireBands)] = &[
 
 /// The retail bands the blast pipeline applies by name, where the sim's role rule
 /// ([`crate::construction::construction_orders`]: indirect 0.025, cannon 0.5, other explosives 0.25) is wrong: the
-/// demolition charge (JD's full 1.0), mines (1.0), the heavy Gammon bomb (0.5 / 0.5 / 0.25)
+/// demolition charge (JD's full 1.0), the heavy Gammon bomb (0.5 / 0.5 / 0.25)
 /// and the Lee-Enfield rifle grenade (1.0 / 0.625 / 0.15).
 pub fn banded_friendly_fire_override(source_name: &str) -> Option<FriendlyFireBands> {
     let n = source_name.to_ascii_lowercase();
@@ -244,12 +224,6 @@ pub fn banded_friendly_fire_override(source_name: &str) -> Option<FriendlyFireBa
     if has_any(
         &n,
         &[
-            " mine",
-            "mine ",
-            "_mine",
-            "mine_",
-            "teller",
-            "riegel",
             "heavy gammon",
             "lee-enfield",
             "lee enfield",

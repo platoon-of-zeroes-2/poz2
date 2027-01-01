@@ -308,6 +308,32 @@ fn a_tall_wall_stops_every_flat_gun_but_the_pak43() {
     assert!(!w.hedgerow_blocks_direct_fire(&w.squads[&id], tx, tz), "PaK 43");
 }
 
+/// A mortar crew's rifles stop at the wall their shells fly over.
+#[test]
+fn the_rifles_of_a_mortar_crew_do_not_shoot_through_a_wall() {
+    let crew_fire = |stem: &str| {
+        let (map, _) = wall_map(stem, WALL_X, 13);
+        let mut w = world_on(map, Faction::Soviet, Faction::Wehrmacht);
+        let tube = field(&mut w, 0, "pm-82_41_mortar_squad_mp", WALL_X - 9.0, 0.0);
+        let men = field(&mut w, 1, "grenadier_squad_mp", WALL_X + 9.0, 0.0);
+        clear_field(&mut w, &[tube, men]);
+        lit(&mut w, WALL_X, 0.0);
+        let sq = w.squads.get_mut(&tube).unwrap();
+        sq.setup_progress = 1.0;
+        sq.facing_yaw = std::f32::consts::FRAC_PI_2;
+        // The tube itself is silent.
+        sq.shot_cooldown = 1.0e6;
+        w.squads.get_mut(&men).unwrap().hold_fire = true;
+        let before = health(&w, men);
+        for _ in 0..10 * SEC {
+            w.step();
+        }
+        before - health(&w, men)
+    };
+    assert!(crew_fire("sandbag_wall_01") > 0.0, "over a low wall");
+    assert_eq!(crew_fire("concrete_l_04"), 0.0, "through a tall one");
+}
+
 /// The coaxial and hull machine guns asked for hedgerows only and fired through walls.
 #[test]
 fn the_machine_guns_of_a_tank_do_not_shoot_through_a_wall() {

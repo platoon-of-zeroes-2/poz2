@@ -28,7 +28,7 @@ pub struct MineDisarm {
 impl SimWorld {
     /// Minesweepers ([`crate::Squad::has_minesweeper`]) disarm the nearest enemy mine within
     /// [`MINE_DISARM_RANGE_M`] (wire within [`crate::WIRE_CUT_RADIUS`]) over
-    /// [`crate::MINE_SWEEP_SECS`] while standing or walking slowly. The mine is removed
+    /// its `defuse_seconds` ([`crate::WIRE_CUT_SECS`]) while standing or walking slowly. The mine is removed
     /// without going off and the squad earns [`MINE_DISARM_XP`].
     pub(crate) fn m44_step_minesweepers(&mut self) {
         let sweepers: Vec<(SquadId, TeamId, f32, f32, f32)> = self
@@ -103,10 +103,11 @@ impl SimWorld {
                     }
                 }
             }
+            let takes = self.disarm_secs(sid);
             let done = {
                 let d = self.m44.mine_disarms.get_mut(&sid).expect("disarm");
                 d.progress_secs += SIM_DT;
-                d.progress_secs >= MINE_SWEEP_SECS - 1e-4
+                d.progress_secs >= takes - 1e-4
             };
             if !done {
                 continue;
@@ -130,7 +131,7 @@ impl SimWorld {
                 continue;
             };
             if let Some(s) = self.squads.get_mut(&sid) {
-                s.sweep_timer_secs = MINE_SWEEP_SECS;
+                s.sweep_timer_secs = takes;
             }
             let label = if kind == FieldDefenseKind::BarbedWire {
                 "WIRE CUT"
@@ -139,6 +140,17 @@ impl SimWorld {
                 "MINE CLEARED"
             };
             self.push_ticker(x, z, label, TickerKind::Xp);
+        }
+    }
+
+    /// How long the sweeper `sid` needs for what it is lifting: the mine's `defuse_seconds`,
+    /// [`crate::WIRE_CUT_SECS`] for wire.
+    fn disarm_secs(&self, sid: SquadId) -> f32 {
+        let lifting = self.m44.mine_disarms.get(&sid).and_then(|d| d.defense_id);
+        match lifting.and_then(|id| self.field_defenses.iter().find(|f| f.id == id)) {
+            Some(f) if f.kind == FieldDefenseKind::BarbedWire => WIRE_CUT_SECS,
+            Some(f) => self.mine_profile(f).defuse_secs,
+            None => self.stats.retail_mine(Faction::Wehrmacht, FieldDefenseKind::SMineField, None).defuse_secs,
         }
     }
 

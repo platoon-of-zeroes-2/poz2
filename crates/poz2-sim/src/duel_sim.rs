@@ -78,7 +78,7 @@ pub enum DuelCover {
 }
 
 impl DuelCover {
-    fn level(self) -> CoverLevel {
+    pub(crate) fn level(self) -> CoverLevel {
         match self {
             Self::Open => CoverLevel::Open,
             Self::Light => CoverLevel::Light,

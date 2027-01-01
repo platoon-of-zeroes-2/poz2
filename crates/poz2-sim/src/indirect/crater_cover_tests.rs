@@ -319,25 +319,6 @@ fn a_crater_beside_a_wall_takes_nothing_from_it() {
     }
 }
 
-/// A Kübelwagen hides behind standing cover. The hole of a shell that just missed it is none,
-/// or a gun would lose the car it fires at.
-#[test]
-fn a_shell_hole_does_not_hide_a_car() {
-    let mut w = field_world();
-    let car = field(&mut w, 1, "kubelwagen_squad_mp", AT.0, AT.1);
-    let parked = |w: &mut SimWorld| {
-        let sq = w.squads.get_mut(&car).unwrap();
-        (sq.vehicle_camo, sq.stealth_reveal_ticks) = (true, 0);
-        w.step_vehicle_camo();
-        w.squads[&car].stealthed
-    };
-    blast(&mut w, "ZiS-3 76mm Divisional Field Gun", 0.5, 160.0, (AT.0 + 0.8, AT.1));
-    assert_eq!(w.cover_at(AT.0, AT.1), CoverLevel::Light);
-    assert!(!parked(&mut w), "hidden by a shell hole");
-    w.stamp_heavy_cover_strip(AT.0, AT.1, 0.0, 2.46, 1.8);
-    assert!(parked(&mut w), "a wall hides it");
-}
-
 /// #136: a barrage on one spot digs a hole, never a pit with walls of dirt around it.
 #[test]
 fn ten_bombs_in_one_spot_dig_no_pit() {

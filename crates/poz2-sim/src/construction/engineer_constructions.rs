@@ -67,8 +67,6 @@ pub fn howitzer_emplacement_squad(ebp: &str) -> Option<&'static str> {
 pub const RALLY_POINT_EBP: &str = "soviet_rally_point_airbourne_mp";
 /// `soviet_rally_point_airbourne_mp` `spawner_ext/reinforce_radius`.
 pub const RALLY_POINT_REINFORCE_M: f32 = 20.0;
-/// `repair_station_ext` `repair_radius` of the rally point's medics.
-pub const RALLY_POINT_MEDIC_RADIUS_M: f32 = 30.0;
 /// `airbourne_retreat_point_mp` `initial_delay_time`: the retreat point opens this long after
 /// the rally point stands.
 pub const RALLY_POINT_RETREAT_DELAY_SECS: f32 = 10.0;

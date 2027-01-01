@@ -84,24 +84,20 @@ pub fn bunker_upgrade_choices(ebp: Option<&str>, faction: Faction) -> &'static [
     }
 }
 
-/// Sight (m) of a finished field defense, its bunker upgrade included.
-pub fn defense_vision_m(d: &FieldDefense) -> Option<f32> {
-    let base = visibility::static_vision::field_defense_vision_m(d.kind)?;
+/// Sight (m) a bunker upgrade adds to field defense `d`.
+pub(crate) fn upgrade_sight_m(d: &FieldDefense) -> f32 {
     if d.kind != FieldDefenseKind::Bunker {
-        return Some(base);
+        return 0.0;
     }
-    Some(
-        base + match (d.bunker_upgrade, d.faction) {
-            (BunkerUpgrade::None, _) => 0.0,
-            (BunkerUpgrade::Mg, Faction::UsForces)
-            // Both author the same bonus as `exclusive`: together they still give it once.
-            | (
-                BunkerUpgrade::Medic | BunkerUpgrade::Command | BunkerUpgrade::MedicCommand,
-                _,
-            ) => BUNKER_SUPPORT_SIGHT_BONUS_M,
-            (BunkerUpgrade::Mg, _) => BUNKER_MG_SIGHT_BONUS_M,
-        },
-    )
+    match (d.bunker_upgrade, d.faction) {
+        (BunkerUpgrade::None, _) => 0.0,
+        (BunkerUpgrade::Mg, Faction::UsForces)
+        // Both author the same bonus as `exclusive`: together they still give it once.
+        | (BunkerUpgrade::Medic | BunkerUpgrade::Command | BunkerUpgrade::MedicCommand, _) => {
+            BUNKER_SUPPORT_SIGHT_BONUS_M
+        }
+        (BunkerUpgrade::Mg, _) => BUNKER_MG_SIGHT_BONUS_M,
+    }
 }
 
 /// The machine gun inside a bunker of `faction`: `bunker_mg42_mp` (also the concrete

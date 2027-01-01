@@ -51,6 +51,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
+use poz2_sim::field_manual::UnitClass;
 use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats};
 use poz2_sim::{Faction, SquadRole};
 
@@ -174,46 +175,15 @@ impl RoleFilter {
 
     /// Mortar crews are both team weapons and artillery.
     fn holds(self, unit: &UnitBlueprintStats) -> bool {
-        let shells = unit.role == SquadRole::RocketArtillery || unit.weapon.is_mortar;
-        match self {
-            Self::All => true,
-            Self::Infantry => !unit.role.is_vehicle() && !unit.role.is_team_weapon(),
-            Self::TeamWeapons => unit.role.is_team_weapon(),
-            Self::LightArmor => !shells && ArmorClass::of(unit) == Some(ArmorClass::Light),
-            Self::Tanks => !shells && matches!(ArmorClass::of(unit), Some(ArmorClass::Medium | ArmorClass::Heavy)),
-            Self::Artillery => shells,
-        }
-    }
-}
-
-/// How thick a vehicle's front is. The limits only sort units into groups; what a group's
-/// armor is comes from the data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ArmorClass {
-    Light,
-    Medium,
-    Heavy,
-}
-
-impl ArmorClass {
-    const ALL: [Self; 3] = [Self::Light, Self::Medium, Self::Heavy];
-    const MEDIUM_FROM: f32 = 100.0;
-    const HEAVY_FROM: f32 = 250.0;
-
-    fn of(unit: &UnitBlueprintStats) -> Option<Self> {
-        unit.role.is_vehicle().then_some(match unit.armor_front {
-            a if a < Self::MEDIUM_FROM => Self::Light,
-            a if a < Self::HEAVY_FROM => Self::Medium,
-            _ => Self::Heavy,
-        })
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Light => "Light vehicles",
-            Self::Medium => "Medium tanks",
-            Self::Heavy => "Heavy tanks",
-        }
+        let class = match self {
+            Self::All => return true,
+            Self::Infantry => UnitClass::Infantry,
+            Self::TeamWeapons => UnitClass::TeamWeapons,
+            Self::LightArmor => UnitClass::LightArmor,
+            Self::Tanks => UnitClass::Tanks,
+            Self::Artillery => UnitClass::Artillery,
+        };
+        class.holds(unit)
     }
 }
 

@@ -777,10 +777,13 @@ pub const ADVANCED_ASSEMBLY: (f32, f32, f32) = (100.0, 45.0, 25.0);
 
 /// Reach of the Designated Command Vehicle (m): infantry, vehicles.
 const COMMAND_AURA_M: (f32, f32) = (40.0, 30.0);
-/// `extended_sight_radius` of Soviet infantry (m).
-const TANK_DETECTION_M: f32 = 90.0;
 /// A medical crate's aura: radius (m), seconds, health it mends once.
 const MEDICAL_AURA: (f32, f32, f32) = (25.0, 30.0, 27.0);
+
+/// The player upgrade that stands while a Smoke Raid Operation runs.
+pub(crate) const SMOKE_RAID: &str = "smoke_raid_activated_mp";
+/// `ambush_camo_hold_fire_mp` and the machine guns' `ambush_camo_hold_fire_mg_mp`.
+const HOLD_FIRE: &str = "ambush_camo_hold_fire";
 
 /// An order in force.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -834,6 +837,13 @@ pub struct CardState {
     pub heard: SquadId,
     /// Some squad holds an `army:` part.
     active: bool,
+}
+
+impl CardState {
+    /// Whether card `key` of `player` is at work.
+    pub(crate) fn runs(&self, player: PlayerId, key: &str) -> bool {
+        self.running.iter().any(|c| c.player == player && c.key == key)
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1542,6 +1552,12 @@ impl SimWorld {
             self.m72_fly(player, team, plan, name, x, z);
             return true;
         }
+        if row.upgrade == SMOKE_RAID {
+            // The smoke itself comes down like any other strike's.
+            let secs = self.stats.doctrine_ability(row.rgd_path).map_or(0.0, |spec| spec.duration_secs);
+            self.m72_start_card(player, key, secs * duration);
+            return false;
+        }
         match key {
             // `-0.0833` manpower a tick is -40 a minute.
             "manpower_blitz" | "munition_blitz" => {
@@ -1699,7 +1715,6 @@ impl SimWorld {
                 ebp: ebp.to_string(),
                 category: ConstructionCategory::ForwardHq,
                 runtime,
-                armed_at: None,
                 fire_cd: 0.0,
                 paid: (0.0, 0.0, 0.0),
             },
@@ -2159,10 +2174,15 @@ impl SimWorld {
             c.age += SIM_DT;
             self.m72_step_card(c);
         }
+        let raided: Vec<PlayerId> = (running.iter())
+            .filter(|c| c.left <= 0.0 && DoctrineAbility::by_key(&c.key).is_some_and(|row| row.upgrade == SMOKE_RAID))
+            .map(|c| c.player)
+            .collect();
         running.retain(|c| c.left > 0.0);
         // A squad called while the list was out may have added nothing: cards only start
         // from commands.
         self.m72.cards.running = running;
+        raided.into_iter().for_each(|player| self.m72_end_smoke_raid(player));
         self.m72_step_auras();
         self.m72_step_assemblies();
         self.m72_listen();
@@ -2179,60 +2199,30 @@ impl SimWorld {
         self.m72_sync_army_parts();
     }
 
+    /// A Smoke Raid is over: whoever held fire only by its leave may shoot again, as the button
+    /// that would say so has left the card.
+    fn m72_end_smoke_raid(&mut self, player: PlayerId) {
+        let held: Vec<SquadId> = (self.squads.values())
+            .filter(|s| s.owner == player && s.hold_fire)
+            .filter(|s| {
+                let hold = self.squad_kit(s).and_then(|kit| kit.abilities.iter().find(|a| a.stem.starts_with(HOLD_FIRE)));
+                hold.is_some_and(|a| !self.ability_displayed(s, a))
+            })
+            .map(|s| s.id)
+            .collect();
+        for id in held {
+            if let Some(s) = self.squads.get_mut(&id) {
+                s.hold_fire = false;
+            }
+        }
+    }
+
     /// The orders that do more than change numbers.
     fn m72_step_card(&mut self, c: &mut RunningCard) {
         let Some(team) = self.players.get(c.player as usize).map(|p| p.team) else {
             return;
         };
         match c.key.as_str() {
-            "spy_network" => {
-                let seen: Vec<(f32, f32)> = self
-                    .squads
-                    .values()
-                    .filter(|s| s.team != team && s.models > 0)
-                    .map(|s| (s.x, s.z))
-                    .collect();
-                self.recon_reveals
-                    .extend(seen.into_iter().map(|(x, z)| ReconReveal {
-                        team,
-                        x,
-                        z,
-                        radius: 2.0,
-                        remaining_secs: SIM_DT * 1.5,
-                    }));
-            }
-            "tank_detection" => {
-                let eyes: Vec<(f32, f32)> = self
-                    .squads
-                    .values()
-                    .filter(|s| {
-                        s.owner == c.player
-                            && s.models > 0
-                            && s.role.is_infantry()
-                            && !s.role.is_vehicle()
-                    })
-                    .map(|s| (s.x, s.z))
-                    .collect();
-                let seen: Vec<(f32, f32)> = self
-                    .squads
-                    .values()
-                    .filter(|t| t.team != team && t.models > 0 && t.role.is_vehicle())
-                    .filter(|t| {
-                        eyes.iter().any(|e| {
-                            dist_sq(e.0, e.1, t.x, t.z) <= TANK_DETECTION_M * TANK_DETECTION_M
-                        })
-                    })
-                    .map(|t| (t.x, t.z))
-                    .collect();
-                self.recon_reveals
-                    .extend(seen.into_iter().map(|(x, z)| ReconReveal {
-                        team,
-                        x,
-                        z,
-                        radius: 2.0,
-                        remaining_secs: SIM_DT * 1.5,
-                    }));
-            }
             // `self_replacement_squad_action`: enough losses bring one squad for free.
             "rapid_conscription" | "relief_infantry" if !c.relieved => {
                 let (losses, stem) = if c.key == "rapid_conscription" {

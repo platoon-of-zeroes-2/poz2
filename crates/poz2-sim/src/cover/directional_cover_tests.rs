@@ -1,7 +1,6 @@
 //! Cover from the front only, none at point-blank range, and the shield of an AT gun.
 use poz2_map::portable_math::PortableMath;
 use crate::combat::at_guns_and_beacons_tests::finished_defense;
-use crate::cover::directional_cover::behind_gun_shield;
 use crate::*;
 
 /// An empty field: a sandbag wall along x at the origin if `wall`, and riflemen 1.2 m south
@@ -162,7 +161,7 @@ fn a_gun_shield_covers_the_crew_from_the_front() {
     }
     w.squads.get_mut(&gun).unwrap().setup_progress = 0.9;
     assert_eq!(at(&w, 0.0), CoverLevel::Open, "not down yet");
-    assert!(!behind_gun_shield(&w.squads[&gun], 40.0, 30.0));
+    assert!(!w.behind_gun_shield(&w.squads[&gun], 40.0, 30.0));
 }
 
 /// Lays `pieces` of map prop `stem` end to end along x, centred on the origin, with the cover
@@ -457,4 +456,77 @@ fn a_man_at_the_very_end_of_a_short_prop_is_behind_it() {
     let sq = w.squads.get_mut(&men).unwrap();
     sq.slot_offsets.iter_mut().for_each(|o| *o = (1.2, 0.4));
     assert_eq!(against(&w, men, 1.2, 25.0), CoverLevel::Open, "beside it");
+}
+
+/// Retail `tp_defcover` has cover level 0: a lamp post in the line of fire, or a snow edge
+/// underfoot, is the open. Both were heavy cover.
+#[test]
+fn a_lamp_post_and_a_snow_edge_shelter_nobody() {
+    for stem in ["lamp_simple_01", "snow_clumpy_edge_01", "castle_pillar", "concrete_bunker_01"] {
+        let (mut w, men) = field(false);
+        lay_props(&mut w, stem, 1);
+        gameplay_tests::place(&mut w, men, 0.0, -20.0);
+        assert_eq!(against(&w, men, 0.0, 10.0), CoverLevel::Open, "{stem} between them");
+        gameplay_tests::place(&mut w, men, 0.0, -1.2);
+        assert_eq!(against(&w, men, 0.0, 25.0), CoverLevel::Open, "{stem} in front of them");
+    }
+}
+
+/// In play: an MG firing past a lamp post pins men as fast as over bare ground.
+#[test]
+fn a_lamp_post_slows_no_suppression() {
+    let pinned = |prop: Option<&str>| {
+        let (mut w, men) = field(false);
+        if let Some(stem) = prop {
+            lay_props(&mut w, stem, 1);
+        }
+        gameplay_tests::place(&mut w, men, 0.0, -20.0);
+        let mg = w.spawn_squad(1, SquadRole::MachineGun).unwrap();
+        gameplay_tests::place(&mut w, mg, 0.0, 10.0);
+        let gun = w.squads.get_mut(&mg).unwrap();
+        gun.facing_yaw = std::f32::consts::PI;
+        gun.setup_progress = 1.0;
+        let mut most = 0.0f32;
+        for _ in 0..(4 * SIM_TICK_HZ) {
+            w.step();
+            most = most.max(w.squads.get(&men).map_or(0.0, |s| s.suppression));
+        }
+        most
+    };
+    let open = pinned(None);
+    assert!(open > 0.0, "the gun fires at them");
+    assert_eq!(pinned(Some("lamp_simple_01")), open);
+    assert!(pinned(Some("bush_row_01")) < open, "a bush does help");
+}
+
+/// Each gun covers its crew as its own file says: a shield to the front, all round, or not at
+/// all.
+#[test]
+fn guns_cover_their_crews_by_their_own_files() {
+    let front = [CoverLevel::Heavy, CoverLevel::Open, CoverLevel::Open];
+    let round = [CoverLevel::Heavy; 3];
+    let none = [CoverLevel::Open; 3];
+    for (stem, want) in [
+        ("m1_57mm_at_gun_squad_mp", front),
+        ("brit_6_pounder_at_gun_squad_mp", front),
+        ("m1942_zis-3_76mm_at_gun_squad_mp", front),
+        ("le_ig_18_inf_support_gun_squad_mp", front),
+        ("howitzer_105mm_le_fh18_artillery_mp", round),
+        ("m1937_152mm_ml_20_artillery_mp", round),
+        ("raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp", none),
+        ("m1_75mm_pack_howitzer_squad_mp", none),
+        ("mg42_heavy_machine_gun_squad_mp", none),
+    ] {
+        let (mut w, _) = field(false);
+        let gun = w.spawn_squad(0, SquadRole::AtGun).unwrap();
+        gameplay_tests::place(&mut w, gun, 40.0, 0.0);
+        assert!(w.stats.squad_kits.contains_key(stem), "{stem}");
+        let sq = w.squads.get_mut(&gun).unwrap();
+        sq.retail_squad = stem.to_string();
+        sq.facing_yaw = 0.0;
+        sq.setup_progress = 1.0;
+        sq.cover = CoverLevel::Open;
+        let got = [(40.0, 25.0), (65.0, 0.0), (40.0, -25.0)].map(|(x, z)| against(&w, gun, x, z));
+        assert_eq!(got, want, "{stem} from front, flank and rear");
+    }
 }

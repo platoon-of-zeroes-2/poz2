@@ -664,15 +664,20 @@ fn british_brace_quarters_damage_holds_fire_and_recharges() {
 
 #[test]
 fn fighting_positions_take_one_squad_in_heavy_cover_and_mount_a_50_cal() {
+    for (builder, ebp) in [
+        ("rear_echelon_squad_mp", "fighting_position_mp"),
+        ("riflemen_squad_mp", "fighting_position_riflemen_mp"),
+    ] {
+        fighting_position_takes_a_squad_and_a_50_cal(builder, ebp);
+    }
+}
+
+fn fighting_position_takes_a_squad_and_a_50_cal(builder: &str, ebp: &str) {
     let mut w = world(Faction::UsForces, Faction::Wehrmacht);
-    let (fp, eng, paid) = place_retail(
-        &mut w,
-        0,
-        "rear_echelon_squad_mp",
-        "fighting_position_mp",
-        20.0,
-        0.0,
-    );
+    // Riflemen Field Defenses lets Riflemen dig their own.
+    let unlock = "attrib/commander_ability/aef/commander/passive/riflemen_defensive_buildings.rgd";
+    w.players[0].doctrine_unlocks.insert(unlock.into());
+    let (fp, eng, paid) = place_retail(&mut w, 0, builder, ebp, 20.0, 0.0);
     assert_eq!(paid, (125.0, 0.0, 0.0));
     finish(&mut w, fp, 200.0);
     put(&mut w, eng, -60.0, 0.0);
@@ -1076,7 +1081,7 @@ fn building_medics_show_up_as_walking_medics() {
         .collect();
     assert_eq!(
         medics.len(),
-        crate::attendants::BUNKER_MEDICS,
+        3,
         "the Medic Station's three medics"
     );
     assert!(

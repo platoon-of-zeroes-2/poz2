@@ -13,7 +13,7 @@ use crate::commanders::offmap_screens::{
     OffmapScreen, SMOKE_ROUND_RADIUS_M,
 };
 use crate::visibility::camouflage::{
-    squad_camo_detection_radius, BASE_CAMO_DETECTION_M, RETAIL_CAMO_BY_SBPS,
+    squad_camo_detection_radius, BASE_CAMO_DETECTION_M, 
 };
 
 fn ai_match(w: &mut SimWorld, ticks: u64) {
@@ -615,6 +615,25 @@ fn first_loadout_ebps(l: &crate::combat::veterancy_and_ballistics_tests::Live, s
     None
 }
 
+/// The gun of a team weapon, which its crew's file may come before (the 6-pounder), or the
+/// first entity of any other squad.
+fn lead_loadout_ebps(l: &crate::combat::veterancy_and_ballistics_tests::Live, stem: &str) -> Option<poz2_rgd::RgdFile> {
+    let sbps = l.rgd(l.sbps.get(stem)?);
+    let list = sbps.root.get_path(&["squad_loadout_ext", "unit_list"])?.as_table()?;
+    let gun = |f: &poz2_rgd::RgdFile| {
+        let types = f.root.get_path(&["type_ext", "unit_type_list"]).and_then(poz2_rgd::RgdValue::as_table);
+        types.is_some_and(|t| {
+            let named = |v: &poz2_rgd::RgdValue| v.as_str() == Some("team_weapon");
+            t.entries.iter().any(|e| named(&e.value) || e.value.as_table().is_some_and(|t| t.entries.iter().any(|e| named(&e.value))))
+        })
+    };
+    (list.entries.iter())
+        .filter_map(|e| e.value.as_table()?.get("type")?.as_str())
+        .filter_map(|ty| l.ebps.get(&ty.to_ascii_lowercase()).map(|p| l.rgd(p)))
+        .find(gun)
+        .or_else(|| first_loadout_ebps(l, stem))
+}
+
 fn rgd_f32(f: &poz2_rgd::RgdFile, path: &[&str]) -> Option<f32> {
     f.root.get_path(path).and_then(poz2_rgd::RgdValue::as_f32)
 }
@@ -810,7 +829,8 @@ fn camouflage_reverts_after_the_retail_time_and_escalates() {
     );
     let other = |w: &mut SimWorld, role: SquadRole, sbps: &str| {
         let id = squad_at(w, 0, role, sbps, 30.0, -40.0);
-        w.squads.get_mut(&id).unwrap().stealthed = true;
+        let sq = w.squads.get_mut(&id).unwrap();
+        (sq.stealthed, sq.vehicle_camo) = (true, role.is_vehicle());
         w.m50_camo_break_ticks(id)
     };
     assert_eq!(
@@ -819,7 +839,8 @@ fn camouflage_reverts_after_the_retail_time_and_escalates() {
     );
     assert_eq!(
         other(&mut w, SquadRole::ScoutVehicle, "kubelwagen_squad_mp"),
-        Some(5 * hz)
+        None,
+        "its `camouflage_ext` has times, and nothing switches it on"
     );
     assert_eq!(
         other(&mut w, SquadRole::LightTank, "panzer_ii_luchs_squad_mp"),
@@ -910,8 +931,10 @@ fn live_camouflage_values_match_every_retail_squad() {
         drifts.join("\n")
     );
     assert!(checked > 150, "only {checked} squads checked");
-    for (stem, p) in RETAIL_CAMO_BY_SBPS {
-        let e = first_loadout_ebps(&l, stem).unwrap_or_else(|| panic!("{stem}"));
+    let hiding: Vec<_> = l.db.squad_kits.values().filter_map(|k| Some((&k.sbps, k.camouflage.as_ref()?.profile))).collect();
+    assert!(hiding.len() > 30, "{} squads hide", hiding.len());
+    for (stem, p) in hiding {
+        let e = lead_loadout_ebps(&l, stem).unwrap_or_else(|| panic!("{stem}"));
         let c =
             |k: &str| rgd_f32(&e, &["camouflage_ext", k]).unwrap_or_else(|| panic!("{stem} {k}"));
         assert_eq!(

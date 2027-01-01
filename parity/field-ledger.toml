@@ -42,11 +42,11 @@
 "add_weapon/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "add_weapon/hardpoint" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "add_weapon/id" = { disposition = "ignored", reason = "engine or database identifier" }
-"add_weapon/weapon/heading/y" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"add_weapon/weapon/heading/z" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"add_weapon/weapon/origin/x" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"add_weapon/weapon/origin/y" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"add_weapon/weapon/origin/z" = { disposition = "unmodeled", cluster = "unhandled-actions" }
+"add_weapon/weapon/heading/y" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"add_weapon/weapon/heading/z" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"add_weapon/weapon/origin/x" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"add_weapon/weapon/origin/y" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"add_weapon/weapon/origin/z" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "add_weapon/weapon/type" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "add_weapon/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "additional_crew_action/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
@@ -183,7 +183,7 @@
 "convert_building/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "convert_building/id" = { disposition = "ignored", reason = "engine or database identifier" }
 "convert_building/upgrade_to_remove" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"counter_barrage/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
+"counter_barrage/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
 "counter_barrage/hardpoint" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "counter_barrage/id" = { disposition = "ignored", reason = "engine or database identifier" }
 "counter_barrage/num_shots" = { disposition = "unmodeled", cluster = "unhandled-actions" }
@@ -265,8 +265,8 @@
 "garrison_squad_action/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "garrison_squad_action/id" = { disposition = "ignored", reason = "engine or database identifier" }
 "garrison_squad_action/squad_blueprint" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"heal_action/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"heal_action/amount" = { disposition = "unmodeled", cluster = "unhandled-actions" }
+"heal_action/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"heal_action/amount" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "heal_action/id" = { disposition = "ignored", reason = "engine or database identifier" }
 "heal_action/target_info/$REF" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "heal_action/target_info/target_infos/has_unit_type/unit_type" = { disposition = "unmodeled", cluster = "unhandled-actions" }
@@ -559,8 +559,8 @@
 "target/unit_type" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "target_occupants_action/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "target_occupants_action/id" = { disposition = "ignored", reason = "engine or database identifier" }
-"timed_action/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"timed_action/duration" = { disposition = "unmodeled", cluster = "unhandled-actions", test = "crates/poz2-sim/src/visibility/camouflage_and_experience_tests.rs" }
+"timed_action/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"timed_action/duration" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "timed_action/fire_and_forget" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "timed_action/id" = { disposition = "ignored", reason = "engine or database identifier" }
 "trigger_critical_action/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
@@ -594,11 +594,11 @@
 "unequip_slotitem_weapon/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "unequip_slotitem_weapon/id" = { disposition = "ignored", reason = "engine or database identifier" }
 "unequip_slotitem_weapon/weapon_to_unequip" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"upgrade_add/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squads/squad_visual_states.rs" }
+"upgrade_add/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "upgrade_add/apply_to_entities_in_squad" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "upgrade_add/id" = { disposition = "ignored", reason = "engine or database identifier" }
 "upgrade_add/trigger_publish_event" = { disposition = "unmodeled", cluster = "unhandled-actions" }
-"upgrade_add/upgrade" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squads/squad_visual_states.rs" }
+"upgrade_add/upgrade" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "upgrade_remove/[used]" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "upgrade_remove/apply_to_entities_in_squad" = { disposition = "unmodeled", cluster = "unhandled-actions" }
 "upgrade_remove/id" = { disposition = "ignored", reason = "engine or database identifier" }
@@ -658,14 +658,14 @@
 "armor_modifier/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "armor_modifier/usage_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "armor_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
-"auto_target_enable_weapon_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"auto_target_enable_weapon_modifier/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "auto_target_enable_weapon_modifier/target_type_name" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"auto_target_enable_weapon_modifier/value" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"camouflage_enable/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"auto_target_enable_weapon_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"camouflage_enable/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "camouflage_enable/application_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "camouflage_enable/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "camouflage_enable/modifier_id" = { disposition = "ignored", reason = "engine or database identifier" }
-"camouflage_enable/value" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"camouflage_enable/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "capture_enable_squad_modifier/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/suppression_profile.rs" }
 "capture_enable_squad_modifier/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "capture_enable_squad_modifier/modifier_id" = { disposition = "ignored", reason = "engine or database identifier" }
@@ -714,22 +714,22 @@
 "enable_minesweeper_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "enable_player_issue_retreat/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "enable_visible_in_fow/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"enable_weapon_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"enable_weapon_modifier/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "enable_weapon_modifier/modifier_id" = { disposition = "ignored", reason = "engine or database identifier" }
-"enable_weapon_modifier/target_type_name" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"enable_weapon_modifier/target_type_name" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "enable_weapon_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/suppression_profile.rs" }
 "entity_veterency_experience_modifier/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "entity_veterency_experience_modifier/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "entity_veterency_experience_modifier/modifier_id" = { disposition = "ignored", reason = "engine or database identifier" }
 "entity_veterency_experience_modifier/usage_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "entity_veterency_experience_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
-"extended_sight_enable/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"extended_sight_enable/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "extended_sight_enable/application_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"extended_sight_enable/target_type_name" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"facing_only_enable/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"extended_sight_enable/target_type_name" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"facing_only_enable/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "facing_only_enable/application_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "facing_only_enable/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"facing_only_enable/value" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"facing_only_enable/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "fuel_resource_per_tick_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "fuel_resource_per_tick_modifier/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "fuel_resource_per_tick_modifier/usage_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
@@ -738,12 +738,12 @@
 "health_maximum_modifier/application_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "health_maximum_modifier/usage_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "health_maximum_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
-"health_regeneration_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"health_regeneration_modifier/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/heal_auras.rs" }
 "health_regeneration_modifier/application_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "health_regeneration_modifier/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "health_regeneration_modifier/modifier_id" = { disposition = "ignored", reason = "engine or database identifier" }
 "health_regeneration_modifier/usage_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
-"health_regeneration_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
+"health_regeneration_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/heal_auras.rs" }
 "hold_disable/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "hold_disable/application_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "hold_sight_radius/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
@@ -764,7 +764,7 @@
 "manpower_resource_per_tick_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "move_enable_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "move_enable_modifier/application_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"move_enable_modifier/value" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"move_enable_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "munition_resource_per_tick_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "munition_resource_per_tick_modifier/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
 "munition_resource_per_tick_modifier/usage_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
@@ -828,9 +828,9 @@
 "rotation_speed_modifier/usage_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "rotation_speed_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "shoot_enable_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"sight_cone_angle_modifier/[used]" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"sight_cone_angle_modifier/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_cone_angle_modifier/usage_type" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
-"sight_cone_angle_modifier/value" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
+"sight_cone_angle_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_radius_modifier/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "sight_radius_modifier/application_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "sight_radius_modifier/exclusive" = { disposition = "unmodeled", cluster = "unhandled-modifiers" }
@@ -906,11 +906,11 @@
 "weapon_suppression_modifier/value" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 
 ["@requirement"]
-"required_active_weapon/[used]" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
+"required_active_weapon/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "required_active_weapon/hardpoint_name" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
-"required_active_weapon/weapon" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
+"required_active_weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "required_all_in_list/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/commanders/commander_constructions.rs" }
-"required_all_in_list/reason" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"required_all_in_list/reason" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_all_in_list/ui_name" = { disposition = "presentation", cluster = "interface-text" }
 "required_any_in_list/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/commanders/commander_constructions.rs" }
 "required_any_in_list/reason" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
@@ -944,14 +944,14 @@
 "required_in_cover/cover_type_table/cover_type_05" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_in_cover/reason" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_in_state/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
-"required_in_state/camouflaged" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
+"required_in_state/camouflaged" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "required_in_state/garrisoned" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "required_in_state/in_combat_since" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "required_in_state/injured" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_in_state/not_moving" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "required_in_state/not_retreating" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_in_state/pinned" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
-"required_in_state/reason" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
+"required_in_state/reason" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "required_in_state/suppressed" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_in_state/ui_name" = { disposition = "presentation", cluster = "interface-text" }
 "required_in_territory/[used]" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
@@ -968,7 +968,7 @@
 "required_near_entity/entity_pbg" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_near_entity/radius_requirement" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_near_entity/reason" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
-"required_none/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"required_none/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
 "required_not/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/abilities/upgrade_effects.rs" }
 "required_not/reason" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "required_not/ui_name" = { disposition = "presentation", cluster = "interface-text" }
@@ -1008,17 +1008,17 @@
 "required_resource/ui_name" = { disposition = "presentation", cluster = "interface-text" }
 "required_sector_type/[used]" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_sector_type/sector_type" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
-"required_slot_item/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"required_slot_item/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
 "required_slot_item/check_item_on_entity" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_slot_item/display_requirement" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
-"required_slot_item/max_owned" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
-"required_slot_item/min_owned" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
+"required_slot_item/max_owned" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
+"required_slot_item/min_owned" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
 "required_slot_item/reason" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
-"required_slot_item/slot_item" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"required_slot_item/slot_item" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
 "required_slot_item/ui_name" = { disposition = "presentation", cluster = "interface-text" }
-"required_slot_item_size/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
-"required_slot_item_size/reason" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
-"required_slot_item_size/required_free_slot_size" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"required_slot_item_size/[used]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
+"required_slot_item_size/reason" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
+"required_slot_item_size/required_free_slot_size" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/requirements.rs" }
 "required_slot_item_size/ui_name" = { disposition = "presentation", cluster = "interface-text" }
 "required_squad/[used]" = { disposition = "unmodeled", cluster = "unhandled-requirements" }
 "required_squad/max_squad_cap" = { disposition = "unmodeled", cluster = "unhandled-requirements", test = "crates/poz2-sim/src/base/base_territory_and_bunker_tests.rs" }
@@ -1073,7 +1073,7 @@
 "ability_bag/cursor_ghost_ebp" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/disable_combat" = { disposition = "unmodeled", cluster = "ability-rules" }
 "ability_bag/disable_when_active" = { disposition = "unmodeled", cluster = "ability-rules" }
-"ability_bag/duration_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"ability_bag/duration_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "ability_bag/enable_in_building" = { disposition = "unmodeled", cluster = "ability-rules" }
 "ability_bag/enable_in_vehicle" = { disposition = "unmodeled", cluster = "ability-rules" }
 "ability_bag/engage_combat" = { disposition = "unmodeled", cluster = "ability-rules" }
@@ -1131,7 +1131,7 @@
 "ability_bag/ui_cursor/cursor_good" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/ui_cursor/cursor_nonmodal_good" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/ui_direction_requirement" = { disposition = "unmodeled", cluster = "directional-ability-targeting", test = "crates/poz2-sim/src/commanders/recon_flights_tests.rs" }
-"ability_bag/ui_group" = { disposition = "presentation", cluster = "interface-layout" }
+"ability_bag/ui_group" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "ability_bag/ui_group_cast_type" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/ui_info/*" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/ui_text.rs" }
 "ability_bag/ui_info/brief_text" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
@@ -1148,7 +1148,7 @@
 "ability_bag/ui_mini_map_capture" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/ui_modal_highlight/map_sector" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/ui_modal_highlight/world_sector" = { disposition = "presentation", cluster = "interface-layout" }
-"ability_bag/ui_position" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"ability_bag/ui_position" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "ability_bag/ui_range" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/ui_reticule" = { disposition = "presentation", cluster = "interface-layout" }
 "ability_bag/ui_reticule_radius_max" = { disposition = "presentation", cluster = "interface-layout", test = "crates/poz2-sim/src/base/usf_base_and_paradrop_tests.rs" }
@@ -1237,7 +1237,7 @@
 "construction_menu_bag/hotkey_name" = { disposition = "presentation", cluster = "interface-text" }
 "construction_menu_bag/icon_name" = { disposition = "presentation", cluster = "interface-layout" }
 "construction_menu_bag/screen_name" = { disposition = "presentation", cluster = "interface-text" }
-"construction_menu_bag/ui_position" = { disposition = "presentation", cluster = "interface-layout", test = "crates/poz2-render/src/gui/card_cells_tests.rs" }
+"construction_menu_bag/ui_position" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "pbgid" = { disposition = "ignored", reason = "engine or database identifier" }
 
 [critical]
@@ -1269,11 +1269,11 @@
 "burn_ext/[present]" = { disposition = "unmodeled", cluster = "entity-health" }
 "burn_ext/dmg_per_sec" = { disposition = "unmodeled", cluster = "entity-health" }
 "burn_ext/min_tolerance" = { disposition = "unmodeled", cluster = "entity-health" }
-"camouflage_ext/[present]" = { disposition = "unmodeled", cluster = "camouflage" }
+"camouflage_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "camouflage_ext/camouflage_type" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/detection_radius" = { disposition = "unmodeled", cluster = "camouflage", test = "crates/poz2-sim/src/match_play/command_card_and_camera_tests.rs" }
-"combat_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"camouflage_ext/detection_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"combat_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
 "combat_ext/reject_attack_command" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
 "construction_ext/[present]" = { disposition = "unmodeled", cluster = "construction-rules" }
 "construction_ext/automatic_fit_on_placement" = { disposition = "unmodeled", cluster = "construction-rules" }
@@ -1356,7 +1356,7 @@
 "health_ext/target_size" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "health_ext/ui_can_scuttle" = { disposition = "unmodeled", cluster = "entity-health" }
 "health_ext/weapon_priority" = { disposition = "unmodeled", cluster = "target-priority" }
-"health_ext/wreck_entity" = { disposition = "unmodeled", cluster = "entity-health", test = "crates/poz2-sim/src/vehicles/queued_orders_and_wrecks_tests.rs" }
+"health_ext/wreck_entity" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "hit_object_ext/[present]" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "hit_object_ext/hit_material" = { disposition = "presentation", cluster = "entity-presentation" }
 "hit_object_ext/hit_non_neutral" = { disposition = "unmodeled", cluster = "sight-and-detection" }
@@ -1396,9 +1396,9 @@
 "marker_ext/Markers/*/transform_m32" = { disposition = "presentation", cluster = "entity-presentation" }
 "marker_ext/Markers/*/type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/construction_markers.rs" }
 "marker_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/construction_markers.rs" }
-"mine_ext/[present]" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
-"mine_ext/defuse_seconds" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
-"mine_ext/initial_delay_seconds" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
+"mine_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
+"mine_ext/defuse_seconds" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
+"mine_ext/initial_delay_seconds" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
 "modifier_apply_ext/[present]" = { disposition = "undecided" }
 "modifier_ext/[present]" = { disposition = "undecided" }
 "obj_cover_ext/[present]" = { disposition = "candidate_consumed", reader = "RETAIL_PROP_COVER" }
@@ -1443,13 +1443,13 @@
 "projectile_ext/rotation_speed" = { disposition = "unmodeled", cluster = "weapon-area-and-scatter" }
 "projectile_ext/spawn_collision_fx" = { disposition = "unmodeled", cluster = "weapon-area-and-scatter" }
 "projectile_ext/speed" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/indirect/shell_flight.rs" }
-"repair_station_ext/[present]" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/ext_key" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/engineer_to_spawn" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/number_of_engineers" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/repair_radius" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/target_infos/has_unit_type/unit_type" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/target_infos/not/target_info/$REF" = { disposition = "unmodeled", cluster = "repair-and-healing" }
+"repair_station_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/ext_key" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/engineer_to_spawn" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/number_of_engineers" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/repair_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/target_infos/has_unit_type/unit_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/target_infos/not/target_info/$REF" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
 "requirement_ext/[present]" = { disposition = "undecided" }
 "resource_ext/[present]" = { disposition = "unmodeled", cluster = "economy-and-supply" }
 "resource_ext/default_choice" = { disposition = "unmodeled", cluster = "economy-and-supply" }
@@ -1463,13 +1463,13 @@
 "resource_ext/total_amount_of_resources/fuel" = { disposition = "unmodeled", cluster = "economy-and-supply" }
 "resource_ext/total_amount_of_resources/manpower" = { disposition = "unmodeled", cluster = "economy-and-supply" }
 "resource_ext/total_amount_of_resources/munition" = { disposition = "unmodeled", cluster = "economy-and-supply" }
-"sight_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
+"sight_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_ext/detect_camouflage/*" = { disposition = "unmodeled", cluster = "camouflage" }
 "sight_ext/detect_camouflage/tp_global" = { disposition = "unmodeled", cluster = "camouflage", test = "crates/poz2-sim/src/visibility/camouflage_and_experience_tests.rs" }
-"sight_ext/extended_sight" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/extended_sight_radius" = { disposition = "unmodeled", cluster = "sight-and-detection" }
+"sight_ext/extended_sight" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/extended_sight_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_ext/extended_sight_target_info/$REF" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/reveal_area_on_death_time" = { disposition = "unmodeled", cluster = "sight-and-detection" }
+"sight_ext/reveal_area_on_death_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_ext/sight_package/inner_height" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "sight_ext/sight_package/inner_radius" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "sight_ext/sight_package/outer_height" = { disposition = "unmodeled", cluster = "sight-and-detection" }
@@ -1486,11 +1486,11 @@
 "slotitem_ext/pickup_radius" = { disposition = "unmodeled", cluster = "item-slots" }
 "slotitem_ext/pickup_type" = { disposition = "unmodeled", cluster = "item-slots" }
 "slotitem_ext/unlimited_option/$REF" = { disposition = "unmodeled", cluster = "item-slots" }
-"spawner_ext/[present]" = { disposition = "unmodeled", cluster = "reinforcement" }
+"spawner_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "spawner_ext/must_be_in_supply" = { disposition = "unmodeled", cluster = "reinforcement" }
 "spawner_ext/reinforce_radius" = { disposition = "unmodeled", cluster = "reinforcement", test = "crates/poz2-sim/src/construction/engineer_constructions_tests.rs" }
-"spawner_ext/spawn_items/*/squad" = { disposition = "unmodeled", cluster = "reinforcement" }
-"spawner_ext/spawn_items/*/ui_position" = { disposition = "presentation", cluster = "interface-layout" }
+"spawner_ext/spawn_items/*/squad" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
+"spawner_ext/spawn_items/*/ui_position" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "starting_marker_ext/[present]" = { disposition = "undecided" }
 "starting_marker_ext/key" = { disposition = "undecided" }
 "starting_marker_ext/player_starting_position" = { disposition = "undecided" }
@@ -1598,17 +1598,17 @@
 "burn_ext/dmg_per_sec" = { disposition = "unmodeled", cluster = "map-prop-behaviour" }
 "burn_ext/flame_change_per_sec" = { disposition = "unmodeled", cluster = "map-prop-behaviour" }
 "burn_ext/min_tolerance" = { disposition = "unmodeled", cluster = "map-prop-behaviour" }
-"camouflage_ext/[present]" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/combat_reset_time" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/detection_radius" = { disposition = "unmodeled", cluster = "camouflage", test = "crates/poz2-sim/src/match_play/command_card_and_camera_tests.rs" }
+"camouflage_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"camouflage_ext/combat_reset_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"camouflage_ext/detection_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "camouflage_ext/permanently_activated" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/revert_max" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/revert_time" = { disposition = "unmodeled", cluster = "camouflage" }
+"camouflage_ext/revert_max" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"camouflage_ext/revert_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "camouflage_ext/revert_time_on_detection" = { disposition = "unmodeled", cluster = "camouflage" }
 "combat_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/y" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/z" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/y" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/z" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
 "combat_ext/reject_attack_command" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
 "construction_ext/[present]" = { disposition = "unmodeled", cluster = "construction-rules" }
 "construction_ext/automatic_fit_on_placement" = { disposition = "unmodeled", cluster = "construction-rules" }
@@ -1702,7 +1702,7 @@
 "health_ext/target_size" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "health_ext/ui_can_scuttle" = { disposition = "unmodeled", cluster = "map-prop-behaviour" }
 "health_ext/weapon_priority" = { disposition = "unmodeled", cluster = "target-priority" }
-"health_ext/wreck_entity" = { disposition = "unmodeled", cluster = "map-prop-behaviour", test = "crates/poz2-sim/src/vehicles/queued_orders_and_wrecks_tests.rs" }
+"health_ext/wreck_entity" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "hit_object_ext/[present]" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "hit_object_ext/hit_material" = { disposition = "presentation", cluster = "entity-presentation" }
 "hit_object_ext/hit_non_neutral" = { disposition = "unmodeled", cluster = "sight-and-detection" }
@@ -1775,18 +1775,18 @@
 "paradrop_ext/[present]" = { disposition = "unmodeled", cluster = "aircraft-flight" }
 "pbgid" = { disposition = "ignored", reason = "engine or database identifier" }
 "population_ext/[present]" = { disposition = "unmodeled", cluster = "map-prop-behaviour" }
-"repair_station_ext/[present]" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/ext_key" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/engineer_to_spawn" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/number_of_engineers" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/repair_radius" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/target_infos/has_unit_type/unit_type" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/target_infos/not/target_info/$REF" = { disposition = "unmodeled", cluster = "repair-and-healing" }
+"repair_station_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/ext_key" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/engineer_to_spawn" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/number_of_engineers" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/repair_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/target_infos/has_unit_type/unit_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/target_infos/not/target_info/$REF" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
 "requirement_ext/[present]" = { disposition = "unmodeled", cluster = "map-prop-behaviour" }
-"sight_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
+"sight_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_ext/detect_camouflage/*" = { disposition = "unmodeled", cluster = "camouflage" }
 "sight_ext/detect_camouflage/tp_global" = { disposition = "unmodeled", cluster = "camouflage", test = "crates/poz2-sim/src/visibility/camouflage_and_experience_tests.rs" }
-"sight_ext/reveal_area_on_death_time" = { disposition = "unmodeled", cluster = "sight-and-detection" }
+"sight_ext/reveal_area_on_death_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_ext/sight_package/inner_height" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "sight_ext/sight_package/inner_radius" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "sight_ext/sight_package/outer_height" = { disposition = "unmodeled", cluster = "sight-and-detection" }
@@ -1891,18 +1891,18 @@
 "burn_ext/[present]" = { disposition = "unmodeled", cluster = "entity-health" }
 "burn_ext/dmg_per_sec" = { disposition = "unmodeled", cluster = "entity-health" }
 "burn_ext/min_tolerance" = { disposition = "unmodeled", cluster = "entity-health" }
-"camouflage_ext/[present]" = { disposition = "candidate_consumed", reader = "RETAIL_CAMO_BY_SBPS" }
+"camouflage_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "camouflage_ext/attack_priority" = { disposition = "unmodeled", cluster = "camouflage" }
 "camouflage_ext/camouflage_type" = { disposition = "unmodeled", cluster = "camouflage" }
 "camouflage_ext/chain_revealer" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/combat_reset_time" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/detection_radius" = { disposition = "candidate_consumed", table = "RETAIL_CAMO_BY_SBPS" }
+"camouflage_ext/combat_reset_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"camouflage_ext/detection_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "camouflage_ext/first_strike_shots" = { disposition = "unmodeled", cluster = "camouflage" }
 "camouflage_ext/must_be_fully_constructed" = { disposition = "unmodeled", cluster = "camouflage" }
 "camouflage_ext/permanently_activated" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/revert_max" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/revert_multiplier" = { disposition = "unmodeled", cluster = "camouflage" }
-"camouflage_ext/revert_time" = { disposition = "unmodeled", cluster = "camouflage" }
+"camouflage_ext/revert_max" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"camouflage_ext/revert_multiplier" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
+"camouflage_ext/revert_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/squad_camouflage.rs" }
 "camouflage_ext/revert_time_on_detection" = { disposition = "unmodeled", cluster = "camouflage" }
 "casualty_ext/[present]" = { disposition = "presentation", cluster = "entity-presentation" }
 "casualty_ext/splat_seconds_after_death_or_rescue" = { disposition = "presentation", cluster = "entity-presentation" }
@@ -1910,15 +1910,15 @@
 "combat_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "combat_ext/hardpoints/hardpoint/parent_hardpoint" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "combat_ext/hardpoints/hardpoint/receives_attack_commands" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/heading/x" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/heading/y" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/heading/z" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/heading/x" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/heading/y" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/heading/z" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "combat_ext/hardpoints/hardpoint/weapon_table/weapon/length" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/x" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/y" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/z" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/x" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/y" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/origin/z" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "combat_ext/hardpoints/hardpoint/weapon_table/weapon/type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/indirect/indirect_fire.rs" }
-"combat_ext/hardpoints/hardpoint/weapon_table/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"combat_ext/hardpoints/hardpoint/weapon_table/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
 "combat_ext/reject_attack_command" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
 "combat_ext/sight_hardpoint" = { disposition = "unmodeled", cluster = "vehicle-hardpoints" }
 "construction_ext/[present]" = { disposition = "unmodeled", cluster = "construction-rules" }
@@ -1964,7 +1964,6 @@
 "cover_ext/0x40fb7666/override_path_weight" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "cover_ext/0x40fb7666/safety_value" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "cover_ext/0x40fb7666/speed_multiplier" = { disposition = "unmodeled", cluster = "entity-cover-table" }
-"cover_ext/0x518c5f9b/safety_value" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "cover_ext/0x795bcc5f/posture/prevent_prone" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "cover_ext/0x795bcc5f/safety_value" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "cover_ext/0x795bcc5f/speed_multiplier" = { disposition = "unmodeled", cluster = "entity-cover-table" }
@@ -1993,6 +1992,7 @@
 "cover_ext/tp_water/safety_value" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "cover_ext/tp_water/speed_multiplier" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "cover_ext/tp_z_ice/safety_value" = { disposition = "unmodeled", cluster = "entity-cover-table" }
+"cover_ext/tp_zz_team_weapon_heavy/safety_value" = { disposition = "unmodeled", cluster = "entity-cover-table" }
 "crew_ext/[present]" = { disposition = "unmodeled", cluster = "vehicle-crews" }
 "crew_ext/race_list/*/ext_key" = { disposition = "unmodeled", cluster = "vehicle-crews" }
 "crew_ext/race_list/*/info/additional_crew_option/$REF" = { disposition = "unmodeled", cluster = "vehicle-crews" }
@@ -2152,11 +2152,11 @@
 "impass_ext/land" = { disposition = "unmodeled", cluster = "vehicle-movement", test = "crates/poz2-sim/src/combat/shot_blockers_tests.rs" }
 "impass_ext/light_crush" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/movement/prop_durability.rs" }
 "impass_ext/medium_crush" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/movement/prop_durability.rs" }
-"line_of_sight_ext/[present]" = { disposition = "unmodeled", cluster = "sight-and-detection" }
+"line_of_sight_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "line_of_sight_ext/blocking_box/x" = { disposition = "unmodeled", cluster = "sight-and-detection", test = "crates/poz2-sim/src/visibility/true_sight_tests.rs" }
 "line_of_sight_ext/blocking_box/y" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "line_of_sight_ext/blocking_box/z" = { disposition = "unmodeled", cluster = "sight-and-detection", test = "crates/poz2-sim/src/visibility/true_sight_tests.rs" }
-"line_of_sight_ext/is_shot_blocking" = { disposition = "unmodeled", cluster = "sight-and-detection", test = "crates/poz2-sim/src/combat/shot_blockers_tests.rs" }
+"line_of_sight_ext/is_shot_blocking" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "marker_ext/Markers/*/*" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/construction_markers.rs" }
 "marker_ext/Markers/*/filename" = { disposition = "presentation", cluster = "entity-presentation" }
 "marker_ext/Markers/*/name" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/construction_markers.rs" }
@@ -2175,9 +2175,9 @@
 "marker_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/construction_markers.rs" }
 "mine_clearer_ext/[present]" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
 "mine_defuser_ext/[present]" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
-"mine_ext/[present]" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
+"mine_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
 "mine_ext/detonate_radius" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
-"mine_ext/trigger_type" = { disposition = "unmodeled", cluster = "mines-and-demolitions" }
+"mine_ext/trigger_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/mine_profile.rs" }
 "modifier_apply_ext/[present]" = { disposition = "undecided" }
 "modifier_ext/[present]" = { disposition = "undecided" }
 "moving_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
@@ -2195,9 +2195,9 @@
 "moving_ext/rotation_rate_stand" = { disposition = "unmodeled", cluster = "vehicle-movement" }
 "moving_ext/speed_max" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "moving_ext/turn_plan" = { disposition = "unmodeled", cluster = "vehicle-movement" }
-"obj_cover_ext/[present]" = { disposition = "unmodeled", cluster = "map-prop-cover-flags" }
-"obj_cover_ext/cover_type" = { disposition = "unmodeled", cluster = "map-prop-cover-flags", test = "crates/poz2-sim/src/vehicles/queued_orders_and_wrecks_tests.rs" }
-"obj_cover_ext/is_cover_directional" = { disposition = "unmodeled", cluster = "map-prop-cover-flags", test = "crates/poz2-sim/src/vehicles/queued_orders_and_wrecks_tests.rs" }
+"obj_cover_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"obj_cover_ext/cover_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
+"obj_cover_ext/is_cover_directional" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "obj_cover_ext/is_shoot_through" = { disposition = "unmodeled", cluster = "map-prop-cover-flags" }
 "obj_cover_ext/lengthwise_spots" = { disposition = "unmodeled", cluster = "map-prop-cover-flags" }
 "obj_cover_ext/offset_z" = { disposition = "unmodeled", cluster = "map-prop-cover-flags" }
@@ -2225,17 +2225,17 @@
 "recrewable_ext/race_list/*/info/max_capture_crew_size" = { disposition = "unmodeled", cluster = "vehicle-crews" }
 "recrewable_ext/race_list/*/info/min_capture_crew_size" = { disposition = "unmodeled", cluster = "vehicle-crews" }
 "recrewable_ext/race_list/*/info/recrew_max_squad_size" = { disposition = "unmodeled", cluster = "vehicle-crews" }
-"repair_engineer_ext/[present]" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_engineer_ext/repair_rate" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/[present]" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/ext_key" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/engineer_to_spawn" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/number_of_engineers" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/repair_radius" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/$REF" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/target_infos/has_any_in_list/target_infos/has_unit_type/unit_type" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/target_infos/has_unit_type/unit_type" = { disposition = "unmodeled", cluster = "repair-and-healing" }
-"repair_station_ext/race_list/*/info/target_info/target_infos/not/target_info/$REF" = { disposition = "unmodeled", cluster = "repair-and-healing" }
+"repair_engineer_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_engineer_ext/repair_rate" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/ext_key" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/engineer_to_spawn" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/number_of_engineers" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/repair_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/$REF" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/target_infos/has_any_in_list/target_infos/has_unit_type/unit_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/target_infos/has_unit_type/unit_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
+"repair_station_ext/race_list/*/info/target_info/target_infos/not/target_info/$REF" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/construction/repair_stations.rs" }
 "requirement_ext/[present]" = { disposition = "undecided" }
 "resource_ext/[present]" = { disposition = "unmodeled", cluster = "economy-and-supply" }
 "resource_ext/default_choice" = { disposition = "unmodeled", cluster = "economy-and-supply" }
@@ -2247,14 +2247,14 @@
 "sight_ext/[present]" = { disposition = "candidate_consumed", reader = "RETAIL_CAMO_DETECTION_BY_SBPS" }
 "sight_ext/detect_camouflage/*" = { disposition = "candidate_consumed", table = "RETAIL_CAMO_DETECTION_BY_SBPS" }
 "sight_ext/detect_camouflage/tp_global" = { disposition = "candidate_consumed", table = "RETAIL_CAMO_DETECTION_BY_SBPS" }
-"sight_ext/extended_sight" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/extended_sight_radius" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/extended_sight_target_info/$REF" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/extended_sight_target_info/target_infos/has_unit_type/unit_type" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/extended_sight_target_info/unit_type" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/reveal_area_on_death_time" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/sight_package/cone_angle" = { disposition = "unmodeled", cluster = "sight-and-detection" }
-"sight_ext/sight_package/cone_start_radius" = { disposition = "unmodeled", cluster = "sight-and-detection" }
+"sight_ext/extended_sight" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/extended_sight_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/extended_sight_target_info/$REF" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/extended_sight_target_info/target_infos/has_unit_type/unit_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/extended_sight_target_info/unit_type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/reveal_area_on_death_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/sight_package/cone_angle" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
+"sight_ext/sight_package/cone_start_radius" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/visibility/sight_files.rs" }
 "sight_ext/sight_package/inner_height" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "sight_ext/sight_package/inner_radius" = { disposition = "unmodeled", cluster = "sight-and-detection" }
 "sight_ext/sight_package/outer_height" = { disposition = "unmodeled", cluster = "sight-and-detection" }
@@ -2278,8 +2278,8 @@
 "spawner_ext/reinforce_radius" = { disposition = "candidate_consumed", table = "RETAIL_TRANSPORT_REINFORCE_BY_SBPS" }
 "spawner_ext/spawn_items/*/entity" = { disposition = "unmodeled", cluster = "reinforcement" }
 "spawner_ext/spawn_items/*/spawn_at_map_entry_point" = { disposition = "unmodeled", cluster = "reinforcement" }
-"spawner_ext/spawn_items/*/squad" = { disposition = "unmodeled", cluster = "reinforcement" }
-"spawner_ext/spawn_items/*/ui_position" = { disposition = "presentation", cluster = "interface-layout" }
+"spawner_ext/spawn_items/*/squad" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
+"spawner_ext/spawn_items/*/ui_position" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "starting_marker_ext/[present]" = { disposition = "undecided" }
 "starting_marker_ext/starting_buildings/*/building" = { disposition = "undecided" }
 "supply_ext/[present]" = { disposition = "unmodeled", cluster = "economy-and-supply" }
@@ -2448,12 +2448,11 @@
 "squad_combat_stance_ext/[present]" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_engineer_ext/[present]" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/commanders/commander_constructions.rs" }
 "squad_engineer_ext/construction_groups/*/construction_items/*/ebp" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/commanders/commander_constructions.rs" }
-"squad_engineer_ext/construction_groups/*/construction_items/*/ui_position" = { disposition = "presentation", cluster = "interface-layout" }
+"squad_engineer_ext/construction_groups/*/construction_items/*/ui_position" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "squad_engineer_ext/construction_groups/*/construction_menu" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/commanders/commander_constructions.rs" }
 "squad_engineer_ext/construction_groups/*/construction_type" = { disposition = "unmodeled", cluster = "construction-rules" }
 "squad_formation_ext/combat_follower_cover_search_radius" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/cover_formation_table/0x40fb7666" = { disposition = "unmodeled", cluster = "squad-behaviour" }
-"squad_formation_ext/cover_formation_table/0x518c5f9b" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/cover_formation_table/0x795bcc5f" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/cover_formation_table/0x9ec69648" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/cover_formation_table/0xb310377f" = { disposition = "unmodeled", cluster = "squad-behaviour" }
@@ -2470,6 +2469,7 @@
 "squad_formation_ext/cover_formation_table/tp_trench" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/cover_formation_table/tp_water" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/cover_formation_table/tp_z_ice" = { disposition = "unmodeled", cluster = "squad-behaviour" }
+"squad_formation_ext/cover_formation_table/tp_zz_team_weapon_heavy" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/move_dest_cover_search_radius" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/squad_distribution_table/*/units_in_core" = { disposition = "unmodeled", cluster = "squad-behaviour" }
 "squad_formation_ext/squad_distribution_table/*/units_in_left_flank" = { disposition = "unmodeled", cluster = "squad-behaviour" }
@@ -2585,12 +2585,12 @@
 "slot_item_bag/ui_info/icon_name" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "slot_item_bag/ui_info/reveal_for_decryption" = { disposition = "presentation", cluster = "interface-layout" }
 "slot_item_bag/ui_info/screen_name" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
-"slot_item_bag/weapon/heading/y" = { disposition = "unmodeled", cluster = "item-slots" }
-"slot_item_bag/weapon/heading/z" = { disposition = "unmodeled", cluster = "item-slots" }
+"slot_item_bag/weapon/heading/y" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"slot_item_bag/weapon/heading/z" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "slot_item_bag/weapon/length" = { disposition = "unmodeled", cluster = "item-slots" }
-"slot_item_bag/weapon/origin/x" = { disposition = "unmodeled", cluster = "item-slots" }
-"slot_item_bag/weapon/origin/y" = { disposition = "unmodeled", cluster = "item-slots" }
-"slot_item_bag/weapon/origin/z" = { disposition = "unmodeled", cluster = "item-slots" }
+"slot_item_bag/weapon/origin/x" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"slot_item_bag/weapon/origin/y" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
+"slot_item_bag/weapon/origin/z" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "slot_item_bag/weapon/type" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/indirect/indirect_fire.rs" }
 "slot_item_bag/weapon/weapon" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/live_slot_weapons.rs" }
 
@@ -2779,19 +2779,6 @@
 "cover_table/0x40fb7666/ui_info/hotkey_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "cover_table/0x40fb7666/ui_info/icon_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "cover_table/0x40fb7666/ui_info/reveal_for_decryption" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/cover_level" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/cursor" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/obj_cover_preview_icon" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/obj_cover_ui_info/*" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/obj_cover_ui_info/hotkey_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/obj_cover_ui_info/icon_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/obj_cover_ui_info/reveal_for_decryption" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/preview_icon" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/show_preview" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/ui_info/*" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/ui_info/hotkey_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/ui_info/icon_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
-"cover_table/0x518c5f9b/ui_info/reveal_for_decryption" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "cover_table/0x795bcc5f/cover_level" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "cover_table/0x795bcc5f/cursor" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "cover_table/0x795bcc5f/obj_cover_preview_icon" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
@@ -3004,6 +2991,19 @@
 "cover_table/tp_z_ice/ui_info/hotkey_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "cover_table/tp_z_ice/ui_info/icon_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "cover_table/tp_z_ice/ui_info/reveal_for_decryption" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/cover_level" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/cursor" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/obj_cover_preview_icon" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/obj_cover_ui_info/*" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/obj_cover_ui_info/hotkey_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/obj_cover_ui_info/icon_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/obj_cover_ui_info/reveal_for_decryption" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/preview_icon" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/show_preview" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/ui_info/*" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/ui_info/hotkey_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/ui_info/icon_name" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
+"cover_table/tp_zz_team_weapon_heavy/ui_info/reveal_for_decryption" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "death/death_fadeout_curve" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "death/death_intensity_gib" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
 "death/death_intensity_heavy" = { disposition = "unmodeled", cluster = "tuning-rgd-unread" }
@@ -4194,7 +4194,7 @@
 [upgrade]
 "pbgid" = { disposition = "ignored", reason = "engine or database identifier" }
 "upgrade_bag/enable_in_hold" = { disposition = "unmodeled", cluster = "upgrade-limits" }
-"upgrade_bag/global_max_limit" = { disposition = "unmodeled", cluster = "upgrade-limits" }
+"upgrade_bag/global_max_limit" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "upgrade_bag/has_speech_code" = { disposition = "presentation", cluster = "speech-codes" }
 "upgrade_bag/local_max_limit" = { disposition = "unmodeled", cluster = "upgrade-limits" }
 "upgrade_bag/owner_type" = { disposition = "unmodeled", cluster = "upgrade-limits" }
@@ -4207,7 +4207,7 @@
 "upgrade_bag/time_cost/cost/munition" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "upgrade_bag/time_cost/time_seconds" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/squad_kits.rs" }
 "upgrade_bag/ui_event_cue" = { disposition = "presentation", cluster = "speech-codes" }
-"upgrade_bag/ui_group" = { disposition = "presentation", cluster = "interface-layout" }
+"upgrade_bag/ui_group" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/gui/card_table.rs" }
 "upgrade_bag/ui_info/brief_text" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "upgrade_bag/ui_info/extra_text" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "upgrade_bag/ui_info/help_text" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
@@ -4238,7 +4238,7 @@
 "weapon_bag/aim/aim_time_multiplier/near" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
 "weapon_bag/aim/fire_aim_time/max" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
 "weapon_bag/aim/fire_aim_time/min" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
-"weapon_bag/aim/post_firing_aim_time" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
+"weapon_bag/aim/post_firing_aim_time" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_handling.rs" }
 "weapon_bag/aim/post_firing_cooldown_interval" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
 "weapon_bag/aim/ready_aim_time/max" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
 "weapon_bag/aim/ready_aim_time/min" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
@@ -4250,7 +4250,7 @@
 "weapon_bag/anim_table/track_vertical" = { disposition = "presentation", cluster = "weapon-presentation" }
 "weapon_bag/anim_table/track_vertical_speed" = { disposition = "presentation", cluster = "weapon-presentation" }
 "weapon_bag/anim_table/variety_name" = { disposition = "presentation", cluster = "weapon-presentation" }
-"weapon_bag/anim_table/visibility_name" = { disposition = "presentation", cluster = "weapon-presentation" }
+"weapon_bag/anim_table/visibility_name" = { disposition = "candidate_consumed", reader = "crates/poz2-render/src/art_table.rs" }
 "weapon_bag/area_effect/accuracy/far" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "weapon_bag/area_effect/accuracy/mid" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "weapon_bag/area_effect/accuracy/near" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
@@ -4295,10 +4295,10 @@
 "weapon_bag/behaviour/enable_auto_target_search" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/vehicles/vehicle_secondary_weapons.rs" }
 "weapon_bag/behaviour/fire_at_building_combat_slot" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
 "weapon_bag/behaviour/ground_hit_rate" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
-"weapon_bag/behaviour/ignore_shot_blocking" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
+"weapon_bag/behaviour/ignore_shot_blocking" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_handling.rs" }
 "weapon_bag/behaviour/non_moving_setup" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
 "weapon_bag/behaviour/non_moving_setup_requires_facing" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
-"weapon_bag/behaviour/piercing" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
+"weapon_bag/behaviour/piercing" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_handling.rs" }
 "weapon_bag/behaviour/point_blank" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/stats.rs" }
 "weapon_bag/behaviour/prevents_prone" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
 "weapon_bag/behaviour/reaction_radius" = { disposition = "unmodeled", cluster = "weapon-behaviour" }
@@ -4332,9 +4332,6 @@
 "weapon_bag/cooldown/duration_multiplier/mid" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
 "weapon_bag/cooldown/duration_multiplier/near" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
 "weapon_bag/cover_table/0x40fb7666/damage_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
-"weapon_bag/cover_table/0x518c5f9b/accuracy_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
-"weapon_bag/cover_table/0x518c5f9b/damage_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
-"weapon_bag/cover_table/0x518c5f9b/suppression_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
 "weapon_bag/cover_table/0xb310377f/accuracy_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
 "weapon_bag/cover_table/0xb310377f/damage_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
 "weapon_bag/cover_table/0xb310377f/penetration_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
@@ -4370,6 +4367,9 @@
 "weapon_bag/cover_table/tp_water/damage_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
 "weapon_bag/cover_table/tp_water/penetration_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
 "weapon_bag/cover_table/tp_water/suppression_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
+"weapon_bag/cover_table/tp_zz_team_weapon_heavy/accuracy_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
+"weapon_bag/cover_table/tp_zz_team_weapon_heavy/damage_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
+"weapon_bag/cover_table/tp_zz_team_weapon_heavy/suppression_multiplier" = { disposition = "unmodeled", cluster = "weapon-cover-tables" }
 "weapon_bag/damage/max" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
 "weapon_bag/damage/min" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/combat/weapon_cycle.rs" }
 "weapon_bag/damage_over_time/$REF" = { disposition = "candidate_consumed", reader = "crates/poz2-sim/src/indirect/retail_barrages.rs" }

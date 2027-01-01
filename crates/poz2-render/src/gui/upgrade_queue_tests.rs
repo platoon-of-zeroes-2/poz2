@@ -14,6 +14,7 @@ fn rich_world(faction: Faction) -> poz2_sim::SimWorld {
         p.resources.munitions = 10_000.0;
         p.resources.fuel = 10_000.0;
         p.popcap_max = 2_000;
+        p.command_points = 20;
     }
     w
 }

@@ -18,6 +18,10 @@ checks.
 | `GET /api/ladder` | one leaderboard, as JSON |
 | `GET /api/ladder/player?name=...` | one player's ratings and last matches, as JSON |
 | `GET /api/matches` | recent matches, as JSON |
+| `GET /encyclopedia[?unit=...]`, `[?a=...&b=...]` | every unit, or two of them compared (`encyclopedia.html`, `encyclopedia.js`; see [Encyclopedia](#encyclopedia)) |
+| `GET /api/encyclopedia/units` | all units as they are fielded, with their curves, as JSON |
+| `GET /api/encyclopedia/units/{id}` | one unit in every stance, as JSON |
+| `GET /api/encyclopedia/duel?a=...&b=...` | twenty simulated fights, as JSON |
 | `GET /link[?pubkey=...&name=...&ts=...&sig=...]` | where a player links a key to a Steam account (`link.html`) |
 | `GET /auth/steam?pubkey=...[&name=...&ts=...&sig=...]`, also as `/link/start` | 303 to Steam's sign-in page |
 | `GET /auth/steam/callback` | where Steam sends the player back to; links the key and confirms it |
@@ -125,6 +129,47 @@ is missing or damaged, the boards show without it.
 An unknown mode or army, or a missing `name`, answers 400. Too many requests from one address
 answer 429.
 
+## Encyclopedia
+
+`/encyclopedia` shows every unit of the five armies: what it costs, what it can take and what its
+guns do over range, at any veterancy, behind any cover and with soldiers missing. Two units can be
+compared and sent into a duel.
+
+The site has no game files and may not publish any, so its figures come from one of two places:
+
+* **Retail's numbers**, out of a stats file: `poz2 export-encyclopedia-stats --out <file>` reads
+  them from an installed game, `serve --stats-json <file>` (or `POZ2_WEB_STATS_JSON`) shows them. The
+  file holds numbers and the names of blueprints, none of the game's texts, names or icons
+  (`poz2_sim::stats_export`); units go by the names POZ2 has for them, so their addresses are the same
+  in both modes. It is made from somebody's own copy of the game: **never commit it.** It is read
+  once, when the server starts.
+* **Estimates** without one: `ArmyStatsDb::defaults()`, the tables POZ2 falls back on without an
+  installation. Many units in there borrow the figures of a relative, and nearly none has veterancy
+  bonuses. The page says so at the top, and names for each unit whose figures it shares.
+
+`source` in `/api/encyclopedia/units` is `retail` or `offline_estimates`. A stats file that is
+missing, broken or of another format is logged, the page shows estimates and says so, and the rest
+of the site runs on. Export the file again after an update of POZ2 that changes
+`OFFICIAL_VANILLA_STATS_HASH`; until then the site goes on with the old one and logs a reminder.
+
+The math is `poz2_sim::field_manual`, which the game's own Encyclopedia uses as well, and
+`poz2_sim::duel_sim`. The page computes nothing: it picks a stance out of
+`/api/encyclopedia/units/{id}`. Armies' emblems and the roles' signs are plain shapes drawn by
+`encyclopedia.js`. All units are worked out once, when the server starts.
+
+| Address | Query |
+| --- | --- |
+| `/encyclopedia` | `unit`, `vet` (0 to 3, OKW 5), `cover` (`open`, `light`, `heavy`), `models` |
+| `/encyclopedia`, `/api/encyclopedia/duel` | `a`, `b`, and for either side `vet_a`, `cover_a`, `models_a`; `range` in whole metres from 1 to 80 (default 15) or `closing` |
+
+An id is the army (`soviet`, `ostheer`, `usf`, `okw`, `british`) and the unit, as in
+`soviet_conscripts`; the stem of a unit's blueprint works too. Ids come from the units' names, so
+renaming one breaks its links.
+
+A duel costs processor time, so it is fenced in: always 20 fights, two duels at a time, 8 seconds
+at most (then 503, and the fights stop), 12 a minute for an address and 300 in ten minutes for the
+site (then 429). A duel that has been fought before is answered from memory and costs nothing.
+
 ## Linking a Steam account
 
 A player is an Ed25519 key made by the game. The game opens
@@ -209,7 +254,7 @@ never see half a report. `update` rewrites `report.json` the same way. Report fi
 ## CLI
 
 ```sh
-poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs [--ladder-dir /var/lib/poz2] [--public-url https://poz2.org] [--github-token-file <file>]
+poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs [--ladder-dir /var/lib/poz2] [--public-url https://poz2.org] [--github-token-file <file>] [--stats-json <file>]
 poz2-web list   [--status new] [--json]
 poz2-web show   RPT-0001
 poz2-web update RPT-0001 [--status fixed] [--bug-id BUG-179] [--fixed-in <sha>] [--note "..."]

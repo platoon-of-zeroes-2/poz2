@@ -209,10 +209,11 @@ const CARD_BUILDINGS: [BuildingKind; 5] = [
 
 /// The structures outside the base that sell upgrades: bunkers, fighting positions, the forward
 /// assembly and the emplacements.
-pub(super) const STRUCTURES_WITH_UPGRADES: [&str; 7] = [
+pub(super) const STRUCTURES_WITH_UPGRADES: [&str; 8] = [
     "bunker_mp",
     "bunker_westgerman_mp",
     "fighting_position_mp",
+    "fighting_position_riflemen_mp",
     "dshk_38_commander_machine_gun_nest_mp",
     "brit_forward_hq_mp",
     "brit_3_inch_mortar_emplacement_commander_mp",

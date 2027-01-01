@@ -2435,10 +2435,11 @@ fn quad_fifty_fired(sq: &poz2_sim::Squad, shot: &poz2_sim::ShotEvent) -> bool {
         }
 }
 
-/// Mount of the vehicle MG that fired `shot`: the secondary weapon on the hardpoint the shot
-/// names (issue #98), else the one of its stem, or the stock pintle MG when that is the
-/// vehicle's own weapon (half-tracks, scout cars).
-fn shot_vehicle_mount(sq: &poz2_sim::Squad, shot: &poz2_sim::ShotEvent) -> Option<poz2_sim::SecondaryMount> {
+/// The secondary weapon of `sq` that fired `shot`.
+fn shot_secondary<'a>(
+    sq: &'a poz2_sim::Squad,
+    shot: &poz2_sim::ShotEvent,
+) -> Option<&'a poz2_sim::VehicleSecondaryWeapon> {
     let stem = shot.weapon_stem.as_str();
     let named = |w: &&poz2_sim::VehicleSecondaryWeapon| shot_stem_names(&w.weapon_stem, stem);
     if let Some(hp) = shot.hardpoint.filter(|_| shot.shooter_id.is_some()) {
@@ -2446,14 +2447,33 @@ fn shot_vehicle_mount(sq: &poz2_sim::Squad, shot: &poz2_sim::ShotEvent) -> Optio
         let mut on_it = sq.secondary_weapons.iter().filter(|w| w.hardpoint == hp);
         let first = on_it.clone().next();
         if let Some(w) = on_it.find(named).or(first) {
-            return Some(w.mount);
+            return Some(w);
         }
     }
     if stem.is_empty() || quad_fifty_fired(sq, shot) {
         return None;
     }
-    if let Some(w) = sq.secondary_weapons.iter().find(named) {
+    sq.secondary_weapons.iter().find(named)
+}
+
+/// Where a bow, side or rear gun sits in the world: its retail mount, turned with the hull or
+/// with the turret it hangs on. `None` for one whose mount is not known.
+fn secondary_mount_pos(sq: &poz2_sim::Squad, w: &poz2_sim::VehicleSecondaryWeapon, ground_y: f32) -> Option<Vec3> {
+    let [left, up, ahead] = w.origin?;
+    let yaw = if w.parent == Some(sq.main_hardpoint()) { rendered_turret_yaw(sq) } else { sq.facing_yaw };
+    Some(Vec3::new(sq.x, ground_y, sq.z) + Quat::from_rotation_y(yaw) * Vec3::new(left, up, ahead))
+}
+
+/// Mount of the vehicle MG that fired `shot`: the secondary weapon on the hardpoint the shot
+/// names (issue #98), else the one of its stem, or the stock pintle MG when that is the
+/// vehicle's own weapon (half-tracks, scout cars).
+fn shot_vehicle_mount(sq: &poz2_sim::Squad, shot: &poz2_sim::ShotEvent) -> Option<poz2_sim::SecondaryMount> {
+    let stem = shot.weapon_stem.as_str();
+    if let Some(w) = shot_secondary(sq, shot) {
         return Some(w.mount);
+    }
+    if stem.is_empty() || quad_fifty_fired(sq, shot) {
+        return None;
     }
     let primary_is_pintle = sq.retail_visuals.stock_pintle.is_some()
         && !sq.secondary_weapons.iter().any(|w| w.mount == poz2_sim::SecondaryMount::Pintle && sq.secondary_fitted(w))
@@ -2470,7 +2490,7 @@ fn vehicle_pintle_muzzle(
     ground_y: f32,
     lib: Option<&UnitRenderLibrary>,
 ) -> Vec3 {
-    let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq));
+    let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::drawn_gun_half_arc_rad(sq));
     let want = poz2_sim::PintleVisualKind::from_weapon_stem(stem);
     let muzzles = lib.and_then(|l| l.pintle_muzzles.get(&squad_art_kind(world, sq)));
     if let Some(m) = muzzles.and_then(|ms| ms.iter().find(|m| Some(m.kind) == want).or_else(|| ms.first())) {
@@ -2484,7 +2504,7 @@ fn vehicle_pintle_muzzle(
 /// Tip of a vehicle's main gun: of its baked barrel, else 4.3 m ahead of the turret ring.
 fn vehicle_cannon_muzzle(world: &SimWorld, sq: &poz2_sim::Squad, lib: Option<&UnitRenderLibrary>) -> Vec3 {
     if let Some(tip) = lib.and_then(|l| l.cannon_muzzles.get(&squad_art_kind(world, sq))) {
-        let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq));
+        let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::drawn_gun_half_arc_rad(sq));
         return Vec3::new(sq.x, world.surface_at(sq.x, sq.z), sq.z) + Quat::from_rotation_y(sq.facing_yaw) * tip.local(rel);
     }
     let yaw = rendered_turret_yaw(sq);
@@ -8640,7 +8660,7 @@ fn sync_squad_visuals(
             let rel = if holds_fire_idle(&sim.world, sq) {
                 0.0
             } else {
-                casemate_relative_yaw(iyaw, iturret, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq))
+                casemate_relative_yaw(iyaw, iturret, poz2_sim::vehicles::vehicle_facing::drawn_gun_half_arc_rad(sq))
             };
             tf.rotation = Quat::from_rotation_y(rel);
         }
@@ -20774,7 +20794,13 @@ fn vehicle_mg_muzzle(
     }
     // Milestone 37: a secondary MG fires from its own mount (pintle gun, coax, bow MG,
     // rear turret DT); the stem on the shot says which weapon it was.
-    match shot_vehicle_mount(sq, shot) {
+    let mount = shot_vehicle_mount(sq, shot);
+    if matches!(mount, Some(poz2_sim::SecondaryMount::Hull | poz2_sim::SecondaryMount::RearTurret))
+        && let Some(at) = shot_secondary(sq, shot).and_then(|w| secondary_mount_pos(sq, w, gy))
+    {
+        return Some(at);
+    }
+    match mount {
         Some(poz2_sim::SecondaryMount::Pintle) => {
             return Some(vehicle_pintle_muzzle(world, sq, shot.weapon_stem.as_str(), gy, lib));
         }
@@ -20884,7 +20910,7 @@ fn quad_fifty_muzzles(world: &SimWorld, shot: &poz2_sim::ShotEvent, lib: Option<
     let Some(tips) = lib.and_then(|l| l.quad_muzzles.get(&squad_art_kind(world, sq))) else {
         return Vec::new();
     };
-    let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq));
+    let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::drawn_gun_half_arc_rad(sq));
     let hull = Vec3::new(sq.x, world.surface_at(sq.x, sq.z), sq.z);
     tips.iter().map(|tip| hull + Quat::from_rotation_y(sq.facing_yaw) * tip.local(rel)).collect()
 }
@@ -20917,7 +20943,7 @@ fn wrap_pi(a: f32) -> f32 {
 /// Turret yaw as drawn: a casemate vehicle's gun stays inside its narrow traverse
 /// around the hull (`vehicle_casemate_half_arc_rad`), never spinning 360°.
 pub(crate) fn rendered_turret_yaw(sq: &poz2_sim::Squad) -> f32 {
-    casemate_clamped_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq))
+    casemate_clamped_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::drawn_gun_half_arc_rad(sq))
 }
 
 /// Turret yaw relative to the hull, shortest arc, clamped to a casemate's half arc.
@@ -35651,6 +35677,12 @@ mod launch_loadout_tests {
             target_squad: None,
             working: false,
             cur_speed: 0.0,
+            radius_m: 20.0,
+            rate: 0.0,
+            spares_combat: false,
+            mends_emplacements: false,
+            one_man: false,
+            aura_m: 0.0,
             slot: 0,
         };
         assert!(
@@ -36248,6 +36280,12 @@ mod tests {
             target_squad: None,
             working: false,
             cur_speed: 0.0,
+            radius_m: 20.0,
+            rate: 0.0,
+            spares_combat: false,
+            mends_emplacements: false,
+            one_man: false,
+            aura_m: 0.0,
             slot: 0,
         };
         assert_eq!(attendant_pose(&att), AttendantPose::Idle);
@@ -36970,6 +37008,12 @@ mod m21_render_clarity_tests {
             target_squad: None,
             working: id.is_multiple_of(2),
             cur_speed: if id.is_multiple_of(3) { 2.5 } else { 0.0 },
+            radius_m: 20.0,
+            rate: 0.0,
+            spares_combat: false,
+            mends_emplacements: false,
+            one_man: false,
+            aura_m: 0.0,
             slot: 0,
         }
     }
@@ -37899,6 +37943,7 @@ mod m21_render_clarity_tests {
             x: 10.0,
             z: -6.0,
             burning_secs,
+            arming_secs: 0.0,
         };
         let unswept = |_: u8| false;
         assert!(tripwire_shown(&flare(0, None), Some(0), unswept));
@@ -40570,8 +40615,7 @@ mod m37_vehicle_visual_tests {
             required_upgrade: None,
             cooldown_secs: 0.0,
             mag_remaining: 0,
-            parent: None,
-            laid_yaw: None,
+            ..Default::default()
         };
         let weapon = sq.weapon.clone();
         sq.secondary_weapons = vec![

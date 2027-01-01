@@ -5,6 +5,9 @@
 use poz2_map::portable_math::PortableMath;
 use crate::*;
 
+/// `mine_ext/initial_delay_seconds` of every mine.
+const MINE_ARM_SECS: f32 = 2.5;
+
 fn duel(f0: Faction, f1: Faction) -> SimWorld {
     let mut w = SimWorld::from_map_with_setup(
         gameplay_tests::test_map(false),
@@ -359,7 +362,6 @@ fn mines_carry_the_retail_numbers_and_builders() {
     assert_eq!(FieldDefenseKind::TellerMine.cost(), (0.0, 50.0, 0.0));
     assert_eq!(FieldDefenseKind::TellerMine.build_secs(), 30.0);
     assert_eq!(FieldDefenseKind::TellerMine.max_hp(), 20.0);
-    assert_eq!(TELLER_MINE_DAMAGE, 400.0);
     assert_eq!(
         FieldDefenseKind::SMineField.cost(),
         (0.0, 15.0, 0.0),
@@ -371,8 +373,8 @@ fn mines_carry_the_retail_numbers_and_builders() {
         "10 s for the patch"
     );
     assert_eq!(
-        (SMINE_MINES_PER_SQUARE, SMINE_DAMAGE, SMINE_SQUARE_SPACING_M),
-        (4, 40.0, 7.0)
+        (SMINE_MINES_PER_SQUARE, SMINE_SQUARE_SPACING_M),
+        (4, 7.0)
     );
     use FieldDefenseKind as K;
     let lg = Some(CommanderId::LuftwaffeGround);
@@ -415,71 +417,25 @@ fn mines_carry_the_retail_numbers_and_builders() {
 }
 
 #[test]
-fn live_land_mine_constants_match_their_weapon_files() {
-    let Some(vfs) = poz2_vfs::discover_coh2_install(None)
-        .ok()
-        .and_then(|dir| poz2_vfs::Vfs::mount(&dir, "english").ok())
-    else {
-        eprintln!("CoH2 not installed; skipping");
-        return;
-    };
-    let read = |stem: &str| {
-        let file = format!("/{stem}.rgd");
-        let path = vfs
-            .iter()
-            .map(|e| e.vfs_path.clone())
-            .find(|p| p.starts_with("attrib/ebps/") && p.ends_with(&file) || p.starts_with("attrib/weapon/") && p.ends_with(&file))
-            .unwrap_or_else(|| panic!("{stem}"));
-        poz2_rgd::RgdFile::parse(&vfs.read(&path).unwrap()).unwrap()
-    };
-    let hardpoint = ["combat_ext", "hardpoints", "hardpoint", "weapon_table", "weapon", "weapon"];
-    for (mine, weapon) in [
-        ("soviet_mine_mp", "tm-35_mine_mp"),
-        ("brit_mine_mp", "tm-35_mine_mp"),
-        ("aef_mine_mp", "usf_mine_mp"),
-        ("aef_mine_riflemen_mp", "usf_mine_mp"),
-        ("tommy_aef_mine_mp", "usf_mine_mp"),
-    ] {
-        assert_eq!(construction_runtime(mine), ConstructionRuntime::Field(FieldDefenseKind::LandMine));
-        let laid = format!("{:?}", read(mine).root.get_path(&hardpoint));
-        assert!(laid.contains(weapon), "{mine} fires {laid}");
-        let file = read(weapon);
-        let num = |keys: &[&str]| {
-            let path: Vec<&str> = std::iter::once("weapon_bag").chain(keys.iter().copied()).collect();
-            file.root.get_path(&path).and_then(|v| v.as_f32().or(v.as_i32().map(|i| i as f32))).unwrap_or_else(|| panic!("{weapon} {keys:?}"))
-        };
-        assert_eq!((num(&["damage", "min"]), num(&["damage", "max"])), (LAND_MINE_DAMAGE, LAND_MINE_DAMAGE));
-        assert_eq!(num(&["area_effect", "area_info", "radius"]), LAND_MINE_BLAST_RADIUS_M);
-        let blast = crate::construction::minefields::LAND_MINE_BLAST;
-        assert_eq!(num(&["area_effect", "damage_max_members_per_squad"]), blast.max_members as f32);
-        for (band, frac, mult) in [
-            ("near", blast.near_frac, blast.near_mult),
-            ("mid", blast.mid_frac, blast.mid_mult),
-            ("far", blast.far_frac, blast.far_mult),
-        ] {
-            assert!((num(&["area_effect", "distance", band]) - frac * LAND_MINE_BLAST_RADIUS_M).abs() < 1e-4, "{band}");
-            assert_eq!(num(&["area_effect", "damage", band]), mult, "{band}");
-        }
-    }
-}
-
-#[test]
 fn a_land_mine_takes_its_retail_damage_off_a_vehicle_and_two_soldiers() {
     let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
     let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
     put(&mut w, tank, 0.0, -60.0);
     let hp0 = w.squads[&tank].total_hp();
-    assert!(hp0 > LAND_MINE_DAMAGE, "it survives the mine");
+    assert!(hp0 > 200.0, "it survives the mine");
     lay(&mut w, 0, FieldDefenseKind::LandMine, 0.0, -60.0, 0.0);
-    w.step();
-    assert!((hp0 - w.squads[&tank].total_hp() - LAND_MINE_DAMAGE).abs() < 0.5);
+    steps(&mut w, MINE_ARM_SECS + 0.5);
+    assert!((hp0 - w.squads[&tank].total_hp() - 200.0).abs() < 0.5);
 
     let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
     let inf = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
     put(&mut w, inf, 0.0, -60.0);
     let men = w.squads[&inf].models;
-    lay(&mut w, 0, FieldDefenseKind::LandMine, 0.0, -60.0, 0.0);
-    w.step();
+    let mine = lay(&mut w, 0, FieldDefenseKind::LandMine, 0.0, -60.0, 0.0);
+    steps(&mut w, 2.0);
+    assert!(!defense(&w, mine).destroyed, "it is not armed yet");
+    steps(&mut w, 1.0);
+    assert!(defense(&w, mine).destroyed);
     assert_eq!(w.squads[&inf].models, men - 2);
 }
 
@@ -502,7 +458,7 @@ fn a_teller_mine_arms_then_wrecks_a_vehicle_engine_and_ignores_infantry() {
     w.step();
     assert!(defense(&w, mine).destroyed);
     let lost = hp0 - w.squads.get(&tank).map_or(0.0, |s| s.total_hp());
-    assert!((lost - TELLER_MINE_DAMAGE.min(hp0)).abs() < 0.5, "{lost}");
+    assert!((lost - hp0.min(400.0)).abs() < 0.5, "{lost}");
     if let Some(t) = w.squads.get(&tank).filter(|s| s.models > 0) {
         assert!(t.engine_damaged, "retail: 100% vehicle_damage_engine");
     }
@@ -717,16 +673,14 @@ fn ambush_camo_hides_in_cover_and_the_first_strike_aims_true_for_five_seconds() 
     w.squads.get_mut(&gren).unwrap().last_combat_tick = None;
     w.step_ambush_camo();
 
-    assert_eq!(w.ambush_strike_mults(gren), (1.0, 1.0));
-    w.note_ambush_shot(gren);
+    let strike = |w: &SimWorld| (w.first_strike(gren, "").accuracy, w.first_strike(gren, "").damage);
+    assert_eq!(strike(&w), (1.0, 1.0));
+    w.note_first_strike(gren);
+    w.camo_broken_by_fire(gren);
     assert!(!w.squads[&gren].stealthed, "firing breaks camouflage");
-    assert_eq!(
-        w.ambush_strike_mults(gren),
-        (1.25, 1.0),
-        "retail x1.25 accuracy, no damage bonus"
-    );
-    w.tick += (AMBUSH_BONUS_SECS * SIM_TICK_HZ as f32) as u64;
-    assert_eq!(w.ambush_strike_mults(gren), (1.0, 1.0));
+    assert_eq!(strike(&w), (1.25, 1.0), "retail x1.25 accuracy, no damage bonus");
+    w.tick += 5 * SIM_TICK_HZ as u64;
+    assert_eq!(strike(&w), (1.0, 1.0));
 }
 
 // ---------------------------------------------------------------------------------------

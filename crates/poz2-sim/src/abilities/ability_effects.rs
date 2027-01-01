@@ -1302,13 +1302,17 @@ impl SimWorld {
         for _ in 0..s.line {
             let spread = (self.next_rand_f32() * 2.0 - 1.0) * w.scatter_angle_deg.to_radians();
             let (dx, dz) = ((yaw + spread).psin(), (yaw + spread).pcos());
-            // The Pershing's HVAP goes through houses (retail `ignore_shot_blocking`); the
-            // Firefly's rockets burst on the first.
+            // The Pershing's HVAP goes through everything (`piercing` and
+            // `ignore_shot_blocking`); the Firefly's rockets, `piercing` alone, go through the
+            // map's houses and burst on a player's building, as their retail text says.
             let far = (x + dx * w.range_far, z + dz * w.range_far);
-            let wall = if w.weapon_stem.contains("piercing") {
+            let (through_all, through_houses) =
+                w.handling.map_or((false, false), |h| (h.piercing && h.ignore_shot_blocking, h.piercing));
+            let open = crate::behavioral_parity::AimedAt::Open;
+            let wall = if through_all {
                 None
             } else {
-                self.wall_between((x, z), None, far, crate::behavioral_parity::AimedAt::Open)
+                self.wall_on_line((x, z), None, far, open, !through_houses)
             };
             let reach = wall.map_or(w.range_far, |p| dist_sq(p.0, p.1, x, z).sqrt());
             // Distance down the line of every enemy whose hull or ranks it crosses.

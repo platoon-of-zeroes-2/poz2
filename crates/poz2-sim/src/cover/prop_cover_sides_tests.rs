@@ -1,6 +1,7 @@
-//! [`RETAIL_PROP_COVER_SIDES`] against the installed game, and the test that prints it.
+//! [`RETAIL_PROP_COVER`] and [`RETAIL_PROP_COVER_SIDES`] against the installed game, and the
+//! tests that print them.
 use crate::cover::tank_trap_cover::TANK_TRAP_HALF_EXTENT_M;
-use poz2_map::{RETAIL_PROP_COVER_SIDES, retail_cover_level};
+use poz2_map::{RETAIL_PROP_COVER, RETAIL_PROP_COVER_SIDES, retail_cover_level};
 use poz2_rgd::{RgdFile, RgdValue};
 use std::collections::BTreeMap;
 
@@ -74,6 +75,57 @@ fn live_prop_cover_sides_match_the_archive() {
         .map(|&(stem, directional, through)| (stem.to_string(), (directional, through)))
         .collect();
     assert_eq!(table, unusual(sides));
+}
+
+/// The level of every prop of [`archive_sides`]: `cover_level` of its `cover_type` in
+/// `tuning.rgd`, whose -1 (`tp_open`, `tp_negative`) the table leaves out.
+fn archive_levels() -> Option<BTreeMap<String, u8>> {
+    let live = crate::combat::veterancy_and_ballistics_tests::live()?;
+    let tuning = live.rgd("attrib/tuning/tuning.rgd");
+    let mut levels = BTreeMap::new();
+    for entry in live.vfs.iter() {
+        let path = entry.vfs_path.as_str();
+        if !path.starts_with("attrib/ebps/environment/")
+            || !path.ends_with(".rgd")
+            || path.contains("/buildings/")
+        {
+            continue;
+        }
+        let rgd = live.rgd(path);
+        let kind = rgd.root.get_path(&["obj_cover_ext", "cover_type"]).and_then(RgdValue::as_str);
+        let Some(kind @ ("tp_light" | "tp_heavy" | "tp_defcover")) = kind else { continue };
+        let level = tuning
+            .root
+            .get_path(&["cover_table", kind, "cover_level"])
+            .and_then(RgdValue::as_i32)
+            .unwrap_or_else(|| panic!("{kind} has no level"));
+        levels.insert(poz2_map::walls::prop_stem(path), level as u8);
+    }
+    Some(levels)
+}
+
+/// Prints the rows of [`RETAIL_PROP_COVER`].
+#[test]
+#[ignore = "generator: prints RETAIL_PROP_COVER from the installed game"]
+fn print_retail_prop_cover_levels() {
+    for (stem, level) in archive_levels().expect("the game") {
+        println!("    (\"{stem}\", {level}),");
+    }
+}
+
+/// Both ways again: the levels are the archive's own, `tp_defcover`'s 0 included.
+#[test]
+fn live_prop_cover_levels_match_the_archive() {
+    let Some(levels) = archive_levels() else { return };
+    let table: BTreeMap<String, u8> =
+        RETAIL_PROP_COVER.iter().map(|&(stem, level)| (stem.to_string(), level)).collect();
+    let wrong: Vec<_> = (levels.iter())
+        .filter(|(stem, level)| table.get(*stem) != Some(*level))
+        .map(|(stem, level)| (stem, level, table.get(stem)))
+        .chain(table.iter().filter(|(stem, _)| !levels.contains_key(*stem)).map(|(s, l)| (s, l, None)))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(table.values().filter(|l| **l == 0).count(), 17, "props that shelter nobody");
 }
 
 /// What the sim knows of built cover by its kind: tank traps and sandbags have a side and stop

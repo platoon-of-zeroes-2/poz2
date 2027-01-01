@@ -78,7 +78,10 @@ fn cards(army: Faction, w: &mut SimWorld) -> Vec<(&'static str, PlayerControlSta
     match army {
         Faction::Wehrmacht => structure("bunker_mp", FieldDefenseKind::Bunker),
         Faction::Okw => structure("bunker_westgerman_mp", FieldDefenseKind::Bunker),
-        Faction::UsForces => structure("fighting_position_mp", FieldDefenseKind::Bunker),
+        Faction::UsForces => {
+            structure("fighting_position_mp", FieldDefenseKind::Bunker);
+            out.push(("fighting_position_riflemen_mp", riflemens_position(w)));
+        }
         Faction::British => {
             structure("brit_3_inch_mortar_emplacement_commander_mp", FieldDefenseKind::MortarPit);
             structure("brit_bofors_40mm_autocannon_mp", FieldDefenseKind::Bofors);
@@ -87,6 +90,20 @@ fn cards(army: Faction, w: &mut SimWorld) -> Vec<(&'static str, PlayerControlSta
         Faction::Soviet => {}
     }
     out
+}
+
+/// The fighting position Riflemen dig when their commander lets them.
+fn riflemens_position(w: &mut SimWorld) -> PlayerControlState {
+    let unlock = "attrib/commander_ability/aef/commander/passive/riflemen_defensive_buildings.rgd";
+    w.players[0].doctrine_unlocks.insert(unlock.into());
+    w.players[0].command_points = 20;
+    w.players[0].resources.manpower = 5000.0;
+    let men = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+    let ebp = "fighting_position_riflemen_mp".into();
+    w.apply_commands(0, &[SimCommand::BuildRetailConstruction { squad_id: men, ebp, x: -60.0, z: 10.0, yaw: 0.0 }]);
+    let d = w.field_defenses.last_mut().unwrap();
+    (d.build_progress, d.hp) = (1.0, d.max_hp);
+    PlayerControlState { selected_defense: Some(d.id), ..Default::default() }
 }
 
 fn forward_assembly(w: &mut SimWorld) -> PlayerControlState {

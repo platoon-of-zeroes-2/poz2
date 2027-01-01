@@ -1520,9 +1520,7 @@ fn issue96_medic_station_and_command_post_share_a_bunker() {
     for (first, second) in [(Medic, Command), (Command, Medic)] {
         let (mut w, id) = upgraded_bunker(first);
         let sight = |w: &SimWorld| {
-            base::bunker_upgrades::defense_vision_m(
-                w.field_defenses.iter().find(|d| d.id == id).unwrap(),
-            )
+            w.defense_vision_m(w.field_defenses.iter().find(|d| d.id == id).unwrap())
         };
         let one = sight(&w);
         let mun = w.players[0].resources.munitions;

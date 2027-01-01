@@ -364,7 +364,7 @@ pub(crate) fn fall_in(sq: &mut Squad, at: (f32, f32), facing: f32) -> Vec<(f32, 
     let turn = wrap_angle(facing - sq.facing_yaw);
     (sq.x, sq.z) = at;
     sq.facing_yaw = facing;
-    sq.turret_yaw = facing;
+    sq.turret_yaw = wrap_angle(facing + crate::vehicle_arcs::main_gun_rest_yaw(sq));
     for o in &mut sq.slot_offsets {
         *o = rotate_local(*o, turn);
     }

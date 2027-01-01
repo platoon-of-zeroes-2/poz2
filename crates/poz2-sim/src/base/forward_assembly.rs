@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use crate::requirements::Requirement;
 use crate::SimWorld;
 
 /// A Forward Assembly upgrade under way.
@@ -28,6 +29,23 @@ pub enum ForwardAssemblyUpgrade {
 }
 
 impl ForwardAssemblyUpgrade {
+    /// The retail upgrade it is.
+    pub fn retail_stem(self) -> &'static str {
+        match self {
+            Self::RetreatPoint => "fwd_hq_retreat_mp",
+            Self::MedicStation => "advanced_assembly_research_medics_mp",
+        }
+    }
+
+    /// What its file asks the player for: the retreat point a finished Company Command Post.
+    /// (`live_the_forward_assembly_upgrades_ask_for_what_their_files_say` compares.)
+    pub fn requires(self) -> Requirement {
+        match self {
+            Self::RetreatPoint => Requirement::Structure("british_building_2_mp".to_string()),
+            Self::MedicStation => Requirement::default(),
+        }
+    }
+
     /// Retail `(manpower, munitions, seconds)`.
     pub fn terms(self) -> (f32, f32, f32) {
         match self {
@@ -96,6 +114,11 @@ impl SimWorld {
         }
     }
 
+    /// Whether `player` has what `upgrade` asks for besides its price.
+    pub fn forward_assembly_upgrade_open(&self, player: crate::PlayerId, upgrade: ForwardAssemblyUpgrade) -> bool {
+        self.player_meets(player, &upgrade.requires())
+    }
+
     /// Start a Forward Assembly upgrade: paid now, ready after its retail research time.
     /// Refused while another is under way or done (they are exclusive). Returns whether it
     /// started.
@@ -123,6 +146,7 @@ impl SimWorld {
             || self.m66.fa_done.contains_key(&defense_id)
             || self.m66.fa_research.contains_key(&defense_id)
             || self.m72.cards.assemblies.contains_key(&defense_id)
+            || !self.forward_assembly_upgrade_open(player_id, upgrade)
         {
             return false;
         }

@@ -33,6 +33,10 @@ pub struct TripwireFlare {
     pub z: f32,
     /// Seconds the flare still burns once tripped; `None` while the wire is set.
     pub burning_secs: Option<f32>,
+    /// Seconds until the wire just set can be tripped (`flare_mine_mp`
+    /// `mine_ext/initial_delay_seconds`).
+    #[serde(default)]
+    pub arming_secs: f32,
 }
 
 impl SimWorld {
@@ -95,6 +99,7 @@ impl SimWorld {
         z: f32,
     ) {
         self.m21.next_flare_id += 1;
+        let arming_secs = self.stats.retail_mines.get("flare_mine_mp").map_or(0.0, |m| m.arm_secs);
         self.tripwire_flares.push(TripwireFlare {
             id: self.m21.next_flare_id,
             owner: player_id,
@@ -102,6 +107,7 @@ impl SimWorld {
             x,
             z,
             burning_secs: None,
+            arming_secs,
         });
         self.push_ticker(x, z, "TRIPWIRE FLARE SET", TickerKind::Xp);
     }
@@ -142,6 +148,10 @@ impl SimWorld {
         for (i, f) in self.tripwire_flares.iter_mut().enumerate() {
             if let Some(left) = f.burning_secs.as_mut() {
                 *left -= SIM_DT;
+                continue;
+            }
+            f.arming_secs -= SIM_DT;
+            if f.arming_secs > 0.0 {
                 continue;
             }
             let victim = self

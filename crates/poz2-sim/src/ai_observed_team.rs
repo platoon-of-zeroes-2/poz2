@@ -163,7 +163,7 @@ pub fn mine_target(ebp: &str) -> Option<MineTarget> {
         ConstructionRuntime::Mine(p) => Some(match p.trigger {
             MineTrigger::Infantry => MineTarget::Infantry,
             MineTrigger::Vehicles => MineTarget::Vehicles,
-            MineTrigger::InfantryAndLightVehicles => MineTarget::Both,
+            MineTrigger::Any => MineTarget::Both,
         }),
         ConstructionRuntime::Field(FieldDefenseKind::LandMine) => Some(MineTarget::Both),
         ConstructionRuntime::Field(FieldDefenseKind::TellerMine) => Some(MineTarget::Vehicles),

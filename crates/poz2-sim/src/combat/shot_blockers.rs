@@ -1,28 +1,51 @@
 //! Props and wall pieces that stop direct fire.
 //!
-//! - BUG-267: shot-blocking props and wall pieces stop direct fire; the PaK 43
-//!   (`ignore_shot_blocking`) fires straight through them ([`ignores_shot_blocking`]).
+//! - BUG-267: shot-blocking props and wall pieces stop direct fire; a weapon whose file says
+//!   `ignore_shot_blocking` fires all the same ([`ignores_shot_blocking`]), and one that says
+//!   `piercing` sends its shell through them ([`shell_pierces`]).
 //! - Issue #162: so do the tall walls, wagons and thick bushes that are cover
 //!   ([`poz2_map::retail_shot_blocker`]), and a squad that leans on a wall has it between
 //!   itself and whoever is on the other side ([`ShotBlocker::closed`]).
+//! - So do the base buildings, their ruins, bunkers and fighting positions
+//!   ([`crate::visibility::sight_files::StructureCard::shot_box`]), though everybody sees past
+//!   them (`does_block_line_of_sight` Never).
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
 use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{SimWorld, Squad};
+use crate::match_play::queued_orders::mix_u64;
+use crate::visibility::sight_files::StructureCard;
 use crate::combat::at_gun_handling::squad_at_gun_retail;
 
 // ---------------------------------------------------------------------------------------
 // BUG-267: shot blockers
 // ---------------------------------------------------------------------------------------
 
-/// Whether `sq`'s gun fires through shot-blocking props, walls and hedgerows: retail
-/// `weapon_bag/behaviour/ignore_shot_blocking`, true only for the PaK 43
-/// (`pak43_88mm_atg_mp`) among direct-fire guns. Kept on purpose (JD): the PaK 43 shoots
-/// through hedgerows and buildings in range. The ISU-152's concrete-piercing round, an
-/// ability's shell, has it too.
+/// Whether `sq`'s gun may fire with shot-blocking props, walls and hedgerows in between: its
+/// weapon's own `weapon_bag/behaviour/ignore_shot_blocking`. True of the PaK 43 (kept on
+/// purpose, JD: it shoots through hedgerows and buildings in range), of the concrete-piercing
+/// rounds of the ISU-152, the Jagdtiger, the Pershing and the 17-pounder, and of what is
+/// lobbed.
 pub fn ignores_shot_blocking(sq: &Squad) -> bool {
+    match &sq.weapon.handling {
+        Some(h) => h.ignore_shot_blocking,
+        None => offline_gun_shoots_through(sq),
+    }
+}
+
+/// Whether the shell of `sq`'s gun flies on through houses, walls and hedgerows: its weapon's
+/// own `behaviour/piercing`.
+pub fn shell_pierces(sq: &Squad) -> bool {
+    match &sq.weapon.handling {
+        Some(h) => h.piercing,
+        None => offline_gun_shoots_through(sq),
+    }
+}
+
+/// Both of the above for a gun no weapon file was read for.
+fn offline_gun_shoots_through(sq: &Squad) -> bool {
     let w = sq.weapon.weapon_stem.to_ascii_lowercase();
     w.starts_with("pak43")
         || w == "isu152_ml-20s_152mm_howitzer_gun_piercing_shot_mp"
@@ -134,6 +157,9 @@ impl ShotBlocker {
         }
     }
 }
+
+/// Marks the id of a field defense in [`ShotBlocker::entity_id`]: buildings count from 1 too.
+const DEFENSE_ID_BIT: u32 = 1 << 31;
 
 /// Side (m) of a cell of the lookup grid.
 const CELL_M: f32 = 16.0;
@@ -248,6 +274,9 @@ pub const PAK43_RANGE_MIN_M: f32 = 5.0;
 pub(crate) struct ShotBlockCache {
     grid: BlockerGrid,
     fingerprint: Option<(usize, usize, usize, usize)>,
+    /// The structures players built, and what stood when it was made.
+    structures: BlockerGrid,
+    standing: Option<u64>,
 }
 
 impl SimWorld {
@@ -294,14 +323,73 @@ impl SimWorld {
     /// Rebuild the shot-blocker cache when the map or its destroyed props changed (once a
     /// tick, beside the hedgerow sight cache).
     pub(crate) fn refresh_shot_block_cache(&mut self) {
+        self.refresh_structure_blockers();
         let fp = self.shot_block_fingerprint();
         if self.m68_shot_blocks.fingerprint == Some(fp) {
             return;
         }
-        self.m68_shot_blocks = ShotBlockCache {
-            grid: BlockerGrid::new(self.build_shot_blockers()),
-            fingerprint: Some(fp),
+        self.m68_shot_blocks.grid = BlockerGrid::new(self.build_shot_blockers());
+        self.m68_shot_blocks.fingerprint = Some(fp);
+    }
+
+    /// The structures that stop shots: field defense ids carry [`DEFENSE_ID_BIT`].
+    fn structure_blockers(&self) -> Vec<ShotBlocker> {
+        let blocker = |entity_id: u32, (x, z, yaw): (f32, f32, f32), card: &StructureCard| {
+            let [half_len, half_depth, side, ahead] = card.shot_box?;
+            let (sin, cos) = yaw.psin_cos();
+            Some(ShotBlocker {
+                entity_id,
+                x: x + side * cos + ahead * sin,
+                z: z - side * sin + ahead * cos,
+                tangent_x: cos,
+                tangent_z: -sin,
+                half_len,
+                half_depth,
+                // Its own gun and garrison fire out of it, and it can be hit itself.
+                closed: false,
+            })
         };
+        let buildings = (self.buildings.iter())
+            .filter_map(|b| blocker(b.id, (b.x, b.z, b.yaw), self.building_card(b)?));
+        let defenses = (self.field_defenses.iter())
+            .filter(|d| !d.destroyed && d.build_progress >= 0.999)
+            .filter_map(|d| blocker(d.id | DEFENSE_ID_BIT, (d.x, d.z, d.yaw), self.defense_card(d)?));
+        buildings.chain(defenses).collect()
+    }
+
+    /// What [`Self::structure_blockers`] depends on.
+    fn standing_structures(&self) -> u64 {
+        let mut h = crate::fnv1a(b"structures");
+        for b in &self.buildings {
+            mix_u64(&mut h, u64::from(b.id) << 1 | u64::from(b.hp > 0.0));
+        }
+        for d in self.field_defenses.iter().filter(|d| !d.destroyed && d.build_progress >= 0.999) {
+            mix_u64(&mut h, u64::from(d.id | DEFENSE_ID_BIT) << 1);
+        }
+        h
+    }
+
+    fn refresh_structure_blockers(&mut self) {
+        let standing = self.standing_structures();
+        if self.m68_shot_blocks.standing != Some(standing) {
+            self.m68_shot_blocks.structures = BlockerGrid::new(self.structure_blockers());
+            self.m68_shot_blocks.standing = Some(standing);
+        }
+    }
+
+    /// Whether a structure stands between `(x0, z0)` and `(x1, z1)` that stops shots.
+    fn structure_between(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
+        if self.m68_shot_blocks.standing.is_none() {
+            return self.structure_blockers().iter().any(|b| b.crosses(x0, z0, x1, z1));
+        }
+        self.m68_shot_blocks.structures.blocks(x0, z0, x1, z1, |b| {
+            let id = b.entity_id & !DEFENSE_ID_BIT;
+            if b.entity_id == id {
+                self.buildings.iter().any(|x| x.id == id)
+            } else {
+                self.field_defenses.iter().any(|d| d.id == id && !d.destroyed)
+            }
+        })
     }
 
     /// The intact shot-blocking props and wall pieces of the map.
@@ -316,7 +404,13 @@ impl SimWorld {
     /// (`movement_blocker_shot_block_only`, `movement_blocker_sight_shot_block`,
     /// `1x3_sight_shot_blocking_*`, `concrete_l_04`, `fence_tall_01`, ...) stands between
     /// `(x0, z0)` and `(x1, z1)`.
+    ///
+    /// A bunker or a base building there stops the shot too.
     pub fn shot_blocker_between(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
+        self.structure_between(x0, z0, x1, z1) || self.prop_between(x0, z0, x1, z1)
+    }
+
+    fn prop_between(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
         match self.shot_block_grid() {
             Some(grid) => grid.blocks(x0, z0, x1, z1, |b| {
                 !self.destroyed_props.contains(&b.entity_id)

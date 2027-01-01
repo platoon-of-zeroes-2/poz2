@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use crate::{PlayerId, SIM_DT, SIM_TICK_HZ, SimWorld, SmokeCloud, SquadId, TeamId};
 use crate::base::reinforcement_points::OfficerRetreatPoint;
+use crate::visibility::squad_camouflage::StrikeOn;
 use crate::indirect::retail_barrages::{LIVE_BARRAGE_SMOKE_DAMAGE, RetailSalvoGroup};
 
 // ---- off-map smoke and white-phosphorus waves (BUG-061) -----------------------------------
@@ -133,9 +134,12 @@ pub struct M50State {
     #[serde(default)]
     pub camo_breaks: BTreeMap<SquadId, (u64, f32)>,
     /// The last tick a squad whose camouflage outlasts its cover stood in some
-    /// ([`crate::visibility::cover_camouflage`]).
+    /// ([`crate::visibility::squad_camouflage`]).
     #[serde(default)]
     pub last_in_cover: BTreeMap<SquadId, u64>,
+    /// When a vehicle whose crew needs a while to camouflage it was told to.
+    #[serde(default)]
+    pub camo_ordered: BTreeMap<SquadId, u64>,
     /// USF Major retreat points (`officer_retreat_point_mp`): Major squad -> point.
     #[serde(default)]
     pub retreat_points: BTreeMap<SquadId, OfficerRetreatPoint>,
@@ -149,6 +153,7 @@ impl M50State {
             && self.wp_guns_off.is_empty()
             && self.camo_breaks.is_empty()
             && self.last_in_cover.is_empty()
+            && self.camo_ordered.is_empty()
             && self.retreat_points.is_empty()
     }
 }
@@ -309,13 +314,23 @@ impl SimWorld {
             out.push(u64::from(*id) << 32 | u64::from(secs.to_bits()));
             out.push(*tick);
         }
-        for (id, tick) in &self.m50.last_in_cover {
+        for (id, tick) in self.m50.last_in_cover.iter().chain(&self.m50.camo_ordered) {
             out.push(u64::from(*id) << 32 | *tick);
         }
         for (id, p) in &self.m50.retreat_points {
             out.push(u64::from(*id) << 32 | u64::from(p.owner));
             out.push(u64::from(p.x.to_bits()) | u64::from(p.z.to_bits()) << 32);
             out.push(p.active_tick);
+        }
+        for (id, on) in &self.m22.first_strikes {
+            for StrikeOn { until, strike } in on {
+                let pair = |a: f32, b: f32| u64::from(a.to_bits()) | u64::from(b.to_bits()) << 32;
+                out.push(u64::from(*id) << 1 | u64::from(strike.pierces));
+                out.push(*until);
+                out.push(pair(strike.accuracy, strike.damage));
+                out.push(pair(strike.penetration, strike.reload));
+                out.push(crate::fnv1a(strike.weapon.as_bytes()));
+            }
         }
         out
     }

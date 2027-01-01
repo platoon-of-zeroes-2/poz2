@@ -40,11 +40,10 @@ use crate::squad_kits::{
 // Tuning (retail where the archive states it, this build's own where it does not)
 // ---------------------------------------------------------------------------------------
 
-/// Vehicle self-repair: health restored per second while the crew repairs (retail
-/// `vehicle_self_repair` heals 10-14 HP/s).
+/// Vehicle self-repair: health restored per second by an ability whose heal runs behind a
+/// `delay` (the German emergency repairs: 20 behind 3 s, and the file does not say whether that
+/// is once or every second). The others heal what their own [`crate::squad_kits::HealStep`]s say.
 pub const KIT_SELF_REPAIR_HP_PER_SEC: f32 = 12.0;
-/// Seconds a self-repair lasts when the ability states no duration.
-pub const KIT_SELF_REPAIR_SECS: f32 = 30.0;
 /// Sprint / Blitzkrieg / Emergency War Speed / Overdrive speed multiplier.
 pub const KIT_SPEED_BURST_MULT: f32 = 1.35;
 /// Seconds a timed ability lasts when its `duration_time` is unset.
@@ -170,6 +169,9 @@ pub struct SquadKitState {
     pub used_once: BTreeSet<String>,
     /// Seconds of vehicle self-repair left (`0` = not repairing).
     pub self_repair_secs: f32,
+    /// What it heals a second and when, read off its ability.
+    #[serde(default)]
+    pub self_repair_heals: Vec<crate::squad_kits::HealStep>,
     /// Health at the end of the last tick (self-repair stops when it drops).
     pub last_total_hp: f32,
     /// Conditions its upgrades' modifiers run under now (Milestone 72, [`crate::abilities::upgrade_effects`]).
@@ -1058,14 +1060,19 @@ impl SimWorld {
                 self.m84_start_crew_repair(squad_id, &spec.stem);
             }
             A::VehicleSelfRepair => {
+                let heals: Vec<crate::squad_kits::HealStep> =
+                    spec.heals.iter().filter(|h| h.after_secs <= 0.0).cloned().collect();
+                let (hp, missing) = self.squads.get(&squad_id).map_or((0.0, 0.0), |s| (s.total_hp(), s.max_hp() - s.total_hp()));
                 let secs = if spec.duration_secs > 0.0 {
                     spec.duration_secs
                 } else {
-                    KIT_SELF_REPAIR_SECS
+                    // A toggle with no duration runs until the hull is whole.
+                    let rate: f32 = heals.iter().filter(|h| h.calm_secs <= 0.0).map(|h| h.hp).sum();
+                    missing / if rate > 0.0 { rate } else { KIT_SELF_REPAIR_HP_PER_SEC } + 1.0
                 };
-                let hp = self.squads.get(&squad_id).map_or(0.0, |s| s.total_hp());
                 let state = self.m23.squads.entry(squad_id).or_default();
                 state.self_repair_secs = secs;
+                state.self_repair_heals = heals;
                 state.last_total_hp = hp;
                 mark_toggle(self);
                 let profile = KitBuffProfile {
@@ -1238,20 +1245,9 @@ impl SimWorld {
                 }
             }
             A::Camouflage => {
-                // The Raketenwerfer has a net of its own ([`crate::okw_scouting`]).
-                if let Some(sq) = self
-                    .squads
-                    .get_mut(&squad_id)
-                    .filter(|s| !crate::combat::captured_weapons::is_raketenwerfer(s))
-                {
-                    if sq.role.is_vehicle() {
-                        sq.vehicle_camo = true;
-                    } else if !sq.squad_upgrades.contains(&SquadUpgrade::AmbushCamo) {
-                        sq.squad_upgrades.push(SquadUpgrade::AmbushCamo);
-                    }
-                    if sq.cur_speed < 0.25 {
-                        sq.stealthed = true;
-                    }
+                // [`crate::visibility::squad_camouflage`] hides it by the ability's own rule.
+                if let Some(sq) = self.squads.get_mut(&squad_id).filter(|s| s.role.is_vehicle()) {
+                    sq.vehicle_camo = true;
                 }
                 mark_toggle(self);
             }
@@ -1924,8 +1920,10 @@ impl SimWorld {
                 }
             }
             if state.self_repair_secs > 0.0 {
+                // A repair that heals more once out of combat goes on under fire.
+                let goes_on = state.self_repair_heals.iter().any(|h| h.calm_secs > 0.0);
                 let hurt = hp + 0.01 < state.last_total_hp;
-                if hurt || moving || retreating || models == 0 {
+                if hurt && !goes_on || moving || retreating || models == 0 {
                     state.self_repair_secs = 0.0;
                 } else {
                     state.self_repair_secs = (state.self_repair_secs - SIM_DT).max(0.0);
@@ -1990,9 +1988,17 @@ impl SimWorld {
             .collect();
         for (id, on) in repairing {
             if on {
+                let tick = self.tick;
+                let heals = self.m23.squads.get(&id).map(|s| s.self_repair_heals.clone()).unwrap_or_default();
                 if let Some(sq) = self.squads.get_mut(&id) {
+                    let calm = sq.last_combat_tick.map_or(f32::MAX, |t| tick.saturating_sub(t) as f32 * SIM_DT);
+                    let rate = if heals.is_empty() {
+                        KIT_SELF_REPAIR_HP_PER_SEC
+                    } else {
+                        heals.iter().filter(|h| sq.vet_level >= h.vet && calm >= h.calm_secs).map(|h| h.hp).sum()
+                    };
                     let full = sq.hp_per_model;
-                    let mut left = KIT_SELF_REPAIR_HP_PER_SEC * SIM_DT;
+                    let mut left = rate * SIM_DT;
                     for hp in &mut sq.model_hps {
                         let add = (full - *hp).clamp(0.0, left);
                         *hp += add;

@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_sim::SquadRole;
 use poz2_sim::duel_sim::goes_indoors;
+use poz2_sim::field_manual::takes_cover;
 
 use crate::accessibility::Health;
 use crate::gui::VET_STAR_ICON;
@@ -16,7 +17,7 @@ use crate::ui_theme::{DarkGround, Face, Ink, Skin, ThemedButton, sheet};
 use super::catalog::{EntryId, UnitEntry};
 use super::compare::{StatRow, stat_rows};
 use super::loadout::{
-    AbilityState, Buff, Cover, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, moves, takes_cover, takes_over, takes_pickups, vet_steps,
+    AbilityState, Buff, Cover, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, moves, takes_over, takes_pickups, vet_steps,
 };
 use super::page::Page;
 use super::pieces::{

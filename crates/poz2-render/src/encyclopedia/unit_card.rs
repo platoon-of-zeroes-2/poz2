@@ -1,88 +1,18 @@
 //! What a unit card says about a unit, as numbers and words, before anything is drawn.
 
-use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_dps_against, fielded_dps_on_foot, fielded_dps_on_the_move};
+use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_dps_on_foot};
+use poz2_sim::field_manual::{SOLDIER, Targets, arms_dps, dps_curve, reach_of};
 use poz2_sim::penetration_ratio;
-use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats, WeaponStats};
+use poz2_sim::stats::{UnitBlueprintStats, WeaponStats};
 
-use super::catalog::army_units;
-use super::loadout::{Cover, Fielded, executes_below, health_line, weapon_name};
-use super::{ARMIES, ArmorClass, number, one_line};
+use super::loadout::{Fielded, executes_below, health_line, weapon_name};
+use super::{number, one_line};
 
 pub(super) const BANDS: [&str; 3] = ["Near", "Mid", "Far"];
 
-pub(super) fn median(mut values: Vec<f32>) -> Option<f32> {
-    values.retain(|v| v.is_finite());
-    values.sort_by(f32::total_cmp);
-    values.get(values.len() / 2).copied()
-}
-
-/// What the weapons are measured against: the medians of the loaded data.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct Targets {
-    /// `(class, front armor)`.
-    pub(super) armor: Vec<(ArmorClass, f32)>,
-    /// `(size, front armor)` of a medium tank.
-    pub(super) tank: Option<(f32, f32)>,
-    /// What light cover, heavy cover and a building leave of the hits and of their damage: the
-    /// `cover_table` of the weapons that squads on foot carry.
-    cover: Option<[(f32, f32); 3]>,
-}
-
-impl Targets {
-    pub(crate) fn of(stats: &ArmyStatsDb) -> Self {
-        let units: Vec<_> = ARMIES.iter().flat_map(|(army, _)| army_units(stats, *army)).collect();
-        let of = |class: ArmorClass, value: fn(&UnitBlueprintStats) -> f32| {
-            median(units.iter().filter(|u| ArmorClass::of(u) == Some(class)).map(value).collect())
-        };
-        let armor = ArmorClass::ALL.into_iter().filter_map(|c| Some((c, of(c, |u| u.armor_front)?))).collect();
-        let tank = of(ArmorClass::Medium, |u| u.target_size).zip(of(ArmorClass::Medium, |u| u.armor_front));
-        let rifles = || units.iter().filter(|u| !u.role.is_vehicle() && !u.role.is_team_weapon()).map(|u| &u.weapon);
-        let behind = |cover: Cover| {
-            let mods = || rifles().map(|w| w.received_cover_mods(cover == Cover::Building, cover.level()));
-            Some((median(mods().map(|m| m.0).collect())?, median(mods().map(|m| m.1).collect())?))
-        };
-        let all = [Cover::Light, Cover::Heavy, Cover::Building].map(behind);
-        let cover = all.iter().all(Option::is_some).then(|| all.map(Option::unwrap_or_default));
-        Self { armor, tank, cover }
-    }
-
-    /// The share of the hits, and of their damage, that reaches a man behind `cover`.
-    pub(super) fn shelter(&self, cover: Cover) -> (f32, f32) {
-        match (cover, self.cover) {
-            (Cover::Light, Some([light, ..])) => light,
-            (Cover::Heavy, Some([_, heavy, _])) => heavy,
-            (Cover::Building, Some([.., house])) => house,
-            _ => (1.0, 1.0),
-        }
-    }
-}
-
-/// Infantry in the open: target size 1, armor 1.
-pub(super) const SOLDIER: (f32, f32) = (1.0, 1.0);
-
-/// What a unit does to `(size, armor)` at `dist` m, everything firing. [`SOLDIER`] is the one
-/// target on foot: a weapon's own row against infantry counts there, as it does in a match.
-fn dps_at(unit: &Fielded, target: (f32, f32), dist: f32) -> f32 {
-    let one = |w: &WeaponStats| match (unit.moving, target == SOLDIER) {
-        (false, true) => fielded_dps_on_foot(w, dist, target.0, target.1),
-        (false, false) => fielded_dps_against(w, dist, target.0, target.1),
-        (true, true) => fielded_dps_on_the_move(w, dist, target.0 * w.infantry_acc_mult, target.1) * w.infantry_dmg_mult,
-        (true, false) => fielded_dps_on_the_move(w, dist, target.0, target.1),
-    };
-    unit.arms.iter().map(|(count, w)| *count as f32 * one(w)).sum()
-}
-
-/// [`dps_at`] each band of its main weapon.
+/// What a unit does to `(size, armor)` at each band of its main weapon, everything firing.
 pub(super) fn dps_bands(unit: &Fielded, target: (f32, f32)) -> [f32; 3] {
-    std::array::from_fn(|band| dps_at(unit, target, fielded_band_distance(&unit.main, band)))
-}
-
-/// Points of a [`DpsGroup::curve`].
-pub(super) const CURVE_STEPS: usize = 64;
-
-/// How far the longest weapon of the squad that hurts anybody fires, in metres.
-fn reach_of(unit: &Fielded) -> f32 {
-    unit.arms.iter().map(|(_, w)| w).filter(|w| w.damage > 0.0).map(|w| w.range_far).fold(unit.main.range_far, f32::max)
+    std::array::from_fn(|band| arms_dps(&unit.arms, unit.moving, target, fielded_band_distance(&unit.main, band)))
 }
 
 /// One weapon against infantry at its own three bands.
@@ -239,12 +169,8 @@ pub(super) fn measure(label: &str, unit: &Fielded) -> Option<f32> {
 pub(crate) fn unit_card(bp: &UnitBlueprintStats, unit: &Fielded, targets: &Targets) -> UnitCard {
     let w = &unit.main;
     let distances: [f32; 3] = std::array::from_fn(|band| fielded_band_distance(w, band));
-    let reach = reach_of(unit);
-    let group = |title, target| {
-        // The last step stands a hair inside the range, where the weapon still fires.
-        let step = |i: usize| dps_at(unit, target, reach * 0.999 * i as f32 / (CURVE_STEPS - 1) as f32);
-        DpsGroup { title, dps: dps_bands(unit, target), curve: (0..CURVE_STEPS).map(step).collect() }
-    };
+    let reach = reach_of(&unit.main, &unit.arms);
+    let group = |title, target| DpsGroup { title, dps: dps_bands(unit, target), curve: dps_curve(&unit.arms, unit.moving, target, reach) };
     let mut dps = vec![group("AGAINST INFANTRY", SOLDIER)];
     dps.extend(targets.tank.map(|tank| group("AGAINST A MEDIUM TANK", tank)));
     let aimed = dps.iter().any(|group| group.dps.iter().any(|d| *d >= 0.05));

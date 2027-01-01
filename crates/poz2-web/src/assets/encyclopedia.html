@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title><!--title--> | POZ2 Encyclopedia</title>
+<meta name="description" content="<!--about-->">
+<meta property="og:site_name" content="Platoon of Zeroes 2">
+<meta property="og:type" content="website">
+<meta property="og:title" content="<!--title--> | POZ2 Encyclopedia">
+<meta property="og:description" content="<!--about-->">
+<link rel="icon" href="data:,">
+<link rel="preload" href="/fonts/BarlowCondensed-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/Barlow-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+<script src="/encyclopedia.js" defer></script>
+</head>
+<body>
+<!--nav-->
+
+<main class="codex-page" data-unit="<!--unit-->" data-a="<!--a-->" data-b="<!--b-->">
+  <div class="page-head">
+    <h1>Unit Encyclopedia</h1>
+  </div>
+  <p class="codex-note"><!--note--></p>
+  <noscript><p class="form-error">The encyclopedia needs JavaScript. It loads nothing from any other site.</p></noscript>
+
+  <div class="codex">
+    <section class="plate roster" aria-labelledby="roster-title">
+      <div class="roster-head">
+        <h2 class="plate-title" id="roster-title">Units</h2>
+        <button type="button" class="btn btn-steel" id="browse" aria-expanded="false" aria-controls="finder">Browse units</button>
+      </div>
+      <div class="finder" id="finder">
+        <input type="search" id="unit-search" maxlength="60" placeholder="Search units" aria-label="Search units" autocomplete="off" spellcheck="false">
+        <div class="pills" id="armies" role="group" aria-label="Army"></div>
+        <div class="pills" id="roles" role="group" aria-label="Role"></div>
+        <p class="board-status" id="count" role="status">Loading&hellip;</p>
+        <div class="roster-list" id="list"></div>
+      </div>
+    </section>
+
+    <div class="codex-main" id="codex-main">
+      <p class="form-error" id="problem" role="alert" hidden></p>
+
+      <section class="plate" id="dossier" aria-labelledby="dossier-name" hidden>
+        <div class="unit-head" id="dossier-head"></div>
+        <div id="dossier-controls"></div>
+        <p class="stand-in" id="dossier-shared" hidden></p>
+        <div class="dossier-columns">
+          <div>
+            <h3 class="sub-title">Survival</h3>
+            <dl class="figures" id="survival"></dl>
+          </div>
+          <div>
+            <h3 class="sub-title">Firepower</h3>
+            <div id="guns"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="plate" id="compare" aria-label="Comparison" hidden>
+        <div class="versus" id="versus"></div>
+        <div class="compare-rows" id="compare-rows"></div>
+      </section>
+
+      <section class="plate" id="curves" aria-labelledby="curves-title" hidden>
+        <h2 class="plate-title" id="curves-title">Damage over range</h2>
+        <p class="quiet" id="blast-note" hidden>Aimed hits only. What the blast of a shell does on top, above all to infantry, is not in these curves.</p>
+        <p class="legend" id="legend"></p>
+        <div class="charts">
+          <figure class="chart" id="chart-infantry"></figure>
+          <figure class="chart" id="chart-armor"></figure>
+        </div>
+        <details class="checksums">
+          <summary>Show as a table</summary>
+          <div class="table-scroll" id="curve-table"></div>
+        </details>
+      </section>
+
+      <section class="plate" id="duel" aria-labelledby="duel-title" hidden>
+        <h2 class="plate-title" id="duel-title">Simulated duel</h2>
+        <p class="lede">Twenty fights in POZ2&rsquo;s real combat simulation, on open ground, with the veterancy, cover and soldiers set above.</p>
+        <div class="duel-tools">
+          <div class="pills" id="duel-range" role="group" aria-label="Distance"></div>
+          <button type="button" class="btn btn-brass" id="fight">Simulate duel (20&times;)</button>
+        </div>
+        <div id="duel-result" aria-live="polite"></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<!--footer-->
+</body>
+</html>

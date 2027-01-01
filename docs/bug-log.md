@@ -844,7 +844,7 @@ needs `platoon_bofors_research_mp`.
 - Satchels and grenades 0.25.
 - Heavy Gammon 0.5 / 0.5 / 0.25.
 - Lee-Enfield rifle grenade 1.0 / 0.625 / 0.15.
-- Mines 1.0, except `usf_mine_mp` at 0.25, which the sim does not distinguish.
+- Mines 1.0, except `usf_mine_mp`, `tm-35_mine_mp` and the light anti-vehicle mine at 0.25 (each mine by its own file since Stage 9).
 - Mortars, rocket artillery and barrage howitzers 0.025.
 - Direct-fire ISU-152 and B-4 0.5 / 0.075 / 0.025.
 - Molotov 0.25.
@@ -2267,3 +2267,65 @@ Every value below is read from the installed game; none is copied here. The offl
 - Only a link the game itself opened can add a computer to an account there is already. Public keys are known to everybody who was ever in a match with their owner, so a pasted one proves nothing.
 - A device code copies the key. Both computers then have one key, and neither can be removed without the other. Players with Steam are told that linking is the better way.
 - Loadouts and vetoes travel with a code only. Two linked computers keep their own.
+
+### Unattended Stage 9: retail parity sweep, round 2 (#99)
+
+Every value below is read from the installed game or a mod that is on, and from a generated table without a game. No value is copied here. Hull guns, mines, requirements, repair, camouflage, cover and sight each have a `live_` test that holds the table against the archive.
+
+| Found | Cause | Fix and its test |
+| --- | --- | --- |
+| A vehicle's other guns had arcs by the kind of mount their name suggested; guns locked behind a rank or a switch fired from the start. | The hardpoint of a gun was not read: its parent, where it points, its seat, and what disables it. | `vehicle_arcs.rs` and `vehicles/vehicle_secondary_weapons.rs` read each hardpoint. `live_every_secondary_rests_where_its_heading_points`, `live_guns_switched_off_at_the_factory_wait_for_their_rank`. |
+| Which shells pass houses, and how long a turret looks at where it shot, were typed. | `weapon_bag/behaviour`, `aim` and `tracking` were not read. | `combat/weapon_handling.rs`; `live_every_weapon_handles_as_its_file_says`. |
+| All mines armed, tripped and burst alike, and hurt their own side in full. | One set of numbers served every mine. | `construction/mine_profile.rs` has a profile for each mine and the time its layer takes. `live_every_mine_ability_lays_the_mine_its_file_spawns`, `a_land_mine_deals_its_own_side_a_quarter`. |
+| Hold Fire stayed dark with the ambush package; the support package gave Panzergrenadiers no smoke; the WC51 called its 155 mm without the Major; sweepers wanted a weapon slot. | A requirement tree was flattened to a list of needed and a list of forbidden names, and one owned name was enough. | `requirements.rs` keeps the tree of all, any and not. `live_every_requirement_tree_answers_as_its_file`, `the_ambush_package_brings_hold_fire`. |
+| The retreat point of the Forward Assembly did not ask for the Company Command Post. | The same. | `live_the_forward_assembly_upgrades_ask_for_what_their_files_say`. |
+| Nothing read how many squads may have an upgrade. | `global_max_limit` was not read. Retail sets none on a squad's card; a balance pack may. | `RetailSquadUpgradeSpec::player_limit`; `a_global_limit_counts_a_players_squads`. |
+| Repair stations, engineers, tank crews and ambulances mended at rates by kind of unit. | Typed rates and radii. | `construction/repair_stations.rs`, `engineer_repair.rs` and `abilities/heal_auras.rs`; `live_repair_stations_match_the_embedded_table`, `live_heal_auras_match_the_embedded_table`. |
+| 18 squads could hide, by a typed table; the many that hide by rank, upgrade or ability could not, and first strikes were typed. | `camouflage_ext` was read for the table only. | `visibility/squad_camouflage.rs`; `live_camouflage_rules_are_those_of_the_files`, `ambushers_strike_first_by_their_own_files`. |
+| 17 lamp posts and snow edges were heavy cover; gun crews had the cover of any man in the open. | `tp_defcover` was taken for heavy cover, and the cover a gun gives its own crew was not read. | `cover_table.rs`, `RetailSquadKit::gun_cover`; `live_prop_cover_levels_match_the_archive`, `guns_cover_their_crews_by_their_own_files`. |
+| Tank destroyers without a turret saw behind themselves. The Uhu and the Kübelwagen showed dots by a typed radius. Beacons, Spy Network and interrogations lifted the fog where retail shows dots. Ruined headquarters, fighting positions and mortar pits saw as far as any building. | Sight was one circle with typed exceptions. | `visibility/sight_files.rs` reads the cone, the extended sight and what it looks for, and a card for each structure. `a_jagdpanzer_iv_does_not_see_behind_itself`, `detection_abilities_find_by_the_squads_own_file`, `a_ruined_headquarters_sees_by_its_wreck`. |
+| Shots went through bunkers and base buildings. | `line_of_sight_ext/is_shot_blocking` was read for map props only. | `combat/shot_blockers.rs`; `structures_stop_shots_but_not_sight`. |
+| The M15A1 fired ahead and was blind behind; the Flammpanzerwagen burned one squad with the projectors of both sides; the Crocodile's 75 mm shot through houses. | A gun taken over as the main gun lost the way its mount points and its parent; the house check asked the flamethrower in the bow. | `main_gun_rest_yaw`, `fire_live_secondaries`; `live_an_m15a1_swings_its_gun_the_long_way_round`, `live_the_flammpanzerwagen_burns_each_side_with_one_projector`, `live_a_house_stops_the_crocodiles_75mm`. |
+| S-mines spared cars, and of two tanks in a blast only the one that set it off lost its engine. | A fixed bar for penetration; the critical went to one vehicle. | `blow_mine` asks the plate; `an_anti_personnel_mine_hurts_a_car_beside_it_and_no_tiger`, `every_vehicle_in_a_mines_blast_takes_its_critical`. |
+| The Smoke Raid Operation gave the British no Hold Fire. | Its upgrade was never granted. | It stands for the ability's `duration_time`; `a_smoke_raid_lets_the_tommies_hold_fire_while_it_runs`. |
+| An MG 42 in ambush hid in the open, and a tank left by its crew stayed hidden. | A team weapon that stood still counted as covered; the order outlived the crew. | `a_machine_gun_in_ambush_needs_cover_too`, `an_abandoned_tank_lies_in_no_ambush`. |
+| The AI put nets on guns and never took them off, so they crept at a fifth of their speed. AI armies other than the OKW read no dots. | Only the Raketenwerfer's net, and only the OKW's minimap, were known to it. | `OkwView::nets`, `OkwView::dots`; `the_ai_knows_which_guns_their_nets_slow`, `the_net_comes_off_before_the_gun_goes_anywhere`. |
+| Armored Vehicle Detection woke every Soviet squad; the sappers of the Advanced Assembly left gun pits alone; the area of an ambulance mended men who rode past it. | The ability, the station and the aura name whom they are for, and the names were not read. | `armored_vehicle_detection_wakes_only_who_its_file_names`, `the_advanced_assembly_mends_gun_pits_too`, `an_opel_mends_nobody_in_a_vehicle`. |
+| The view after a death lasted the same for all. | `reveal_area_on_death_time` was not read. | `the_fallen_show_their_killers_as_long_as_their_file_says`, `fallen_structures_show_what_they_saw_as_long_as_their_file_says`. |
+
+| A German medic bunker healed more than three times as fast as its files say. | Each of its medics mended the whole squad he knelt by, at a typed rate. | `attendants.rs`: as many medics as `number_of_engineers`, each mending one man at the `repair_rate` of `german_medic_mp`, nobody with two medics, and the weak `healing_aura_medics_mp` he carries for the men around him. `live_a_medic_bunker_heals_at_the_rate_of_its_files`, `a_bunker_medic_tends_one_man`. |
+| The Kübelwagen hid in cover, and had a switch for it. | `kubelwagen_in_cover_auto_camouflage_mp` is in the archive, but no squad, entity, upgrade or rank has it. | The rule, its numbers and its button are gone. Detection Mode stays. `live_no_file_hides_the_kubelwagen`, `a_kubelwagen_does_not_hide`. |
+
+**Decided by the maintainer on 2027-01-01**
+
+- The medic bunker and the Kübelwagen go by their files (the last two lines above).
+- The next three stay as they are built here.
+- The crews of howitzers and other guns that say they shelter their crews are harder to kill.
+- Structures stop shots. Fights around bunkers and bases change with it.
+- Spy Network, interrogations and radio beacons show dots to their owner and lift no fog, for AI players as well. The AI acts on dots of men from level 10 on, never on those of vehicles, so it no longer buys Armored Vehicle Detection. Whether allies see the dots in retail is not known.
+
+**Still open for the maintainer**
+
+- The other medics heal by the old rule: the Soviet headquarters, the OKW Battlegroup Headquarters, the British forward headquarters and the glider keep two medics who each mend a whole squad at a typed rate. Their files say what the bunker's say: three medics (six in a house), one man each. `BuildingAttendant::one_man` is ready for them.
+
+**Left alone, as they belong to systems the maintainer reviews**
+
+- Target choice: `attack_priority` of camouflaged units, `focus_fire`, `aa_weapon`, `incremental_target_table`.
+- The cover tables of weapons and entities: trenches, garrisons and bunkers as cover (18 props name such a type), live tanks and smoke as cover.
+- Squad behaviour: `reaction_radius`, `prevent_prone`, `require_standing`, the spots and ranges around a cover prop.
+
+**Needs a look at the running game**
+
+- Mines: the damage of the demolition charge, whether vehicles trip the PMD-6 and the S-mine (here only soldiers do), the sweeper's radius (two fields disagree), `detonate_radius`, mines set off by shells, the paratroopers' fuse.
+- Guns: whether `fire_cone_angle` is the whole or the half, `max_up` and `max_down`, pivot times, moving times, direct fire of the B-4 through houses, small arms through houses.
+- Upgrades: what a limit of zero means (here: once), `local_max_limit` above one (only markers have it), `enable_in_hold`, `owner_type`, `validate_actions`, whether Smoke Raid takes its upgrade back (here: when its minute is over).
+- Camouflage: `revert_time_on_detection`, `chain_revealer`, `first_strike_shots`, the slower turning of assault guns in ambush, the PIAT Commandos' strike, which has no length.
+- Sight: the heights of a `sight_package` (BUG-067), `hit_object_ext`, `signal_flags`, the sight of slit trenches.
+
+**Not built**
+
+- M83 cluster mines, defusing charges, the card lead of Booby Trap Territory.
+- Medics of rally points, glider medics, German emergency repairs, the Soviet crew repair's wait after a fight.
+- `forward_assembly_fhq`, `brit_radar_sweep`, the Forward Receivers of the sWS, the setup cone of the Uhu.
+- The typed numbers of the 17-pounder and the PaK 43 emplacement, and those of the Universal Carrier's crew repair.
+- The gun shield covers 50 degrees to each side; no field says how far it goes.

@@ -1,13 +1,16 @@
 //! Retail cover level of every environment prop, from `obj_cover_ext.cover_type`.
 //!
-//! Generated from CoH2 4.0.24336.0 `AttribArchive.sga` (`attrib/ebps/environment/**`):
-//! `tp_light` → 1 (Light, yellow), `tp_heavy` and `tp_defcover` → 2 (Heavy, green).
+//! Generated from CoH2 4.0.24336.0 `AttribArchive.sga` (`attrib/ebps/environment/**`) by
+//! `cargo test -p poz2-sim --lib print_retail_prop_cover_levels -- --ignored --nocapture`:
+//! the `cover_level` that `tuning.rgd` gives the prop's `cover_type`. `tp_light` is 1 (Light,
+//! yellow), `tp_heavy` 2 (Heavy, green) and `tp_defcover` 0, the same as standing in the
+//! open. `live_prop_cover_levels_match_the_archive` compares every row.
 //! Props under `.../buildings/` are left out; buildings are solid and garrisonable.
 //! Props with no `obj_cover_ext` (hedgerows, tall fences, some decals) are absent
 //! and keep the name heuristic in [`crate::classify_cover_prop`].
 //! Sorted by blueprint stem for [`retail_cover_level`]'s binary search.
 
-/// `(blueprint stem, level)`; level `1` Light, `2` Heavy.
+/// `(blueprint stem, level)`; level `0` none, `1` Light, `2` Heavy.
 pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("allied_supplies_01", 1),
     ("allied_supplies_02", 1),
@@ -83,7 +86,7 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("brick_s_02", 2),
     ("brick_stack_l_01", 2),
     ("brick_stack_l_02", 2),
-    ("bridge_blend_stavelot", 2),
+    ("bridge_blend_stavelot", 0),
     ("bridge_moltke_dwarfs_statue", 2),
     ("bridge_moltke_griffin_statue_column", 2),
     ("bridge_moltke_railings", 2),
@@ -142,14 +145,14 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("cargo_03", 2),
     ("cargo_03_walkable", 2),
     ("cart_01", 1),
-    ("castle_pillar", 2),
+    ("castle_pillar", 0),
     ("castle_wall", 2),
     ("castle_wall_02", 2),
     ("catwalk_walkable", 1),
     ("catwalk_walkable_corner", 1),
     ("catwalk_walkable_platform", 1),
     ("cement_block", 2),
-    ("cement_industrial_pillar", 2),
+    ("cement_industrial_pillar", 0),
     ("cemetary_m_01", 2),
     ("chair_01", 1),
     ("chair_02", 1),
@@ -158,14 +161,14 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("civilian_coupe", 2),
     ("column_01", 2),
     ("column_urn", 1),
-    ("concrete_bunker_01", 2),
-    ("concrete_bunker_02", 2),
-    ("concrete_door_01", 2),
-    ("concrete_door_02", 2),
+    ("concrete_bunker_01", 0),
+    ("concrete_bunker_02", 0),
+    ("concrete_door_01", 0),
+    ("concrete_door_02", 0),
     ("concrete_m_02", 1),
     ("concrete_m_03", 1),
     ("concrete_m_04", 2),
-    ("concrete_pillar", 2),
+    ("concrete_pillar", 0),
     ("conscript_corpse_01", 1),
     ("conscript_corpse_02", 1),
     ("conscript_corpse_03", 1),
@@ -362,7 +365,7 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("industrial_debris_02", 2),
     ("industrial_debris_s_02", 2),
     ("industrial_debris_s_03", 2),
-    ("invisible_trench_2slot_00", 2),
+    ("invisible_trench_2slot_00", 0),
     ("iron_cement_fence", 1),
     ("iron_fence_m_01", 1),
     ("iron_fence_s_01", 1),
@@ -376,8 +379,8 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("iron_pipes_s_01", 1),
     ("iron_pipes_t_01", 1),
     ("ironpost_m_01", 2),
-    ("lamp_simple_01", 2),
-    ("lamp_simple_02", 2),
+    ("lamp_simple_01", 0),
+    ("lamp_simple_02", 0),
     ("large_iron_gate_01", 1),
     ("large_pipe_walkable", 1),
     ("large_pipe_walkable_corner", 1),
@@ -631,14 +634,14 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("scrub_bush_red_m_01", 1),
     ("scrub_bush_red_s_01", 1),
     ("searchlight_l_01", 1),
-    ("sematary_l_gate", 2),
+    ("sematary_l_gate", 0),
     ("service_truck_01", 2),
     ("shingles_l_gate", 2),
     ("shingles_r_gate", 2),
     ("shipping_crane", 2),
     ("simple_l_gate_01", 2),
     ("simple_l_right_gate_01", 2),
-    ("snow_clumpy_edge_01", 2),
+    ("snow_clumpy_edge_01", 0),
     ("softtop_conv_01", 2),
     ("soviet_tank_trap_01", 2),
     ("soviet_tractor", 2),
@@ -658,7 +661,7 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("stone_debris_s_02", 2),
     ("stone_low_rough", 2),
     ("stone_m_arch", 2),
-    ("stone_m_pillar", 2),
+    ("stone_m_pillar", 0),
     ("stone_stairs_debris_01", 1),
     ("stretcher", 1),
     ("stuka_aircraft_parked", 2),
@@ -677,8 +680,8 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("tail_section_01", 2),
     ("tallgate_left_01", 2),
     ("tallgate_right_01", 2),
-    ("tank_assembly_floor", 2),
-    ("tank_factory_turret_building", 2),
+    ("tank_assembly_floor", 0),
+    ("tank_factory_turret_building", 0),
     ("thick_bramble_01", 1),
     ("toilet_01", 1),
     ("tommy_corpse_01", 1),
@@ -702,7 +705,7 @@ pub const RETAIL_PROP_COVER: &[(&str, u8)] = &[
     ("trunk_02", 1),
     ("turbine_large_01", 2),
     ("turn_switch_01", 1),
-    ("uboat_bunker_entrance", 2),
+    ("uboat_bunker_entrance", 0),
     ("v2_gate", 1),
     ("v2_gate_capturable", 1),
     ("vineyards_01", 1),

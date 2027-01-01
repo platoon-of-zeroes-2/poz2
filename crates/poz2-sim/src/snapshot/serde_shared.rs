@@ -41,24 +41,3 @@ pub(crate) mod serde_arc_opt {
         Option::<T>::deserialize(d).map(|v| v.map(Arc::new))
     }
 }
-
-/// `&'static str` fields (retail blueprint stems) read back from a snapshot go through a
-/// process-wide intern table, so each distinct stem is leaked at most once.
-pub(crate) mod serde_static_str {
-    use std::collections::BTreeSet;
-    use std::sync::{Mutex, OnceLock};
-
-    pub(crate) fn intern(text: &str) -> &'static str {
-        static TABLE: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
-        let table = TABLE.get_or_init(|| Mutex::new(BTreeSet::new()));
-        let mut table = table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(&known) = table.get(text) {
-            return known;
-        }
-        let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
-        table.insert(leaked);
-        leaked
-    }
-}

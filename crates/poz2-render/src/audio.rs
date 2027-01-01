@@ -18610,6 +18610,7 @@ mod tests {
             x: 8.0,
             z: 8.0,
             burning_secs: None,
+            arming_secs: 0.0,
         });
         w.tick += 1;
         clock += 0.125;

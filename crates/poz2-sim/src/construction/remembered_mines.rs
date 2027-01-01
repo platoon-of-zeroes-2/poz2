@@ -138,9 +138,7 @@ impl SimWorld {
             .filter(|d| d.kind.is_mine() && !d.destroyed)
         {
             let being_laid = d.build_progress < 0.999
-                || self.retail_placed.get(&d.id).is_some_and(|p| {
-                    p.armed_at.is_none_or(|t| tick < t) && self.is_retail_mine(d.id)
-                });
+                || (self.is_retail_mine(d.id) && !self.mine_armed(d.id, 0));
             for &team in teams.iter().filter(|&&t| t != d.team) {
                 if self.is_mine_remembered_by_team(team, d.id) {
                     continue;

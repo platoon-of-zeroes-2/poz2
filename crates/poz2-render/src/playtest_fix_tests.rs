@@ -708,8 +708,7 @@ fn three_guns() -> (SimWorld, SquadId) {
             required_upgrade: None,
             cooldown_secs: 0.0,
             mag_remaining: 0,
-            parent: None,
-            laid_yaw: None,
+            ..Default::default()
         })
         .into();
     (w, id)

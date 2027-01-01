@@ -743,9 +743,9 @@ fn live_british_medics_heal_the_men_around_them_until_they_move() {
     assert_eq!(w.squads[&near].total_hp(), packed, "nobody tends them on the move");
 }
 
-/// The searchlight sweep shows what is near on the ground, and finds camouflage farther out.
+/// The searchlight sweep puts what is near on the minimap, and finds camouflage farther out.
 #[test]
-fn live_the_infrared_sweep_lights_what_is_near() {
+fn live_the_infrared_sweep_finds_what_is_near() {
     let Some(l) = live() else { return };
     let uhu = crate::okw_scouting::UHU_SBPS;
     let mut w = field(&l.db, Faction::Okw, 5);
@@ -761,6 +761,7 @@ fn live_the_infrared_sweep_lights_what_is_near() {
     secs(&mut w, 1.0);
     let reach = |w: &SimWorld| crate::visibility::camouflage::squad_camo_detection_radius(&w.squads[&car]);
     assert!(foes.iter().all(|id| !w.is_squad_visible_to_team(*id, 0)));
+    assert!(w.minimap_contacts(0).is_empty(), "it does not look by itself");
     assert_eq!(reach(&w), 25.0);
     w.apply_commands(
         0,
@@ -775,7 +776,8 @@ fn live_the_infrared_sweep_lights_what_is_near() {
         }],
     );
     secs(&mut w, 1.0);
-    assert!(foes.iter().all(|id| w.is_squad_visible_to_team(*id, 0)));
+    assert_eq!(w.minimap_contacts(0).len(), 2);
+    assert!(foes.iter().all(|id| !w.is_squad_visible_to_team(*id, 0)), "dots are no view");
     assert_eq!(reach(&w), 37.5);
 }
 

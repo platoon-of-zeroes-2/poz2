@@ -1363,7 +1363,7 @@ fn live_painted_rivers_are_ice_to_the_simulation() {
 // ---- 5. Kübelwagen -----------------------------------------------------------------
 
 #[test]
-fn kubelwagen_caps_faster_and_camouflages_by_default() {
+fn kubelwagen_caps_faster() {
     /// Its rate in the game's files is read live (`squads::capture_rates`).
     const FASTER: f32 = 1.2;
     let progress_after = |sbps: Option<&str>| {
@@ -1401,15 +1401,6 @@ fn kubelwagen_caps_faster_and_camouflages_by_default() {
         (ratio - FASTER).abs() < 0.03,
         "Kübel/infantry cap ratio {ratio:.3}"
     );
-
-    let mut w = offline(Faction::Okw, Faction::Okw);
-    let kubel = spawn_roster(&mut w, 0, "kubelwagen_squad_mp");
-    let other = spawn_roster(&mut w, 0, "panther_squad_mp");
-    assert!(
-        w.squads[&kubel].vehicle_camo,
-        "Kübelwagen camo on from spawn"
-    );
-    assert!(!w.squads[&other].vehicle_camo);
 }
 
 // ---- 6. City 17, Langres and Red Ball pathing audit --------------------------------

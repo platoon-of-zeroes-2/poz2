@@ -2,11 +2,15 @@
 //! `max_left` / `max_right`, read from every weapon file a playable vehicle mounts
 //! (`AttribArchive.sga`, patch 4.0.24336.0). A gun with 180° has a turret or a ring mount and
 //! is not listed. `live_every_vehicle_gun_keeps_its_retail_arc` checks the tables.
+//!
+//! A weapon read from its file carries its own arc
+//! ([`crate::combat::weapon_handling::WeaponHandling`]); the tables serve only those that were
+//! not (the offline blueprints, saved games).
 use crate::Squad;
 use std::f32::consts::PI;
 
 use crate::vehicles::vehicle_secondary_weapons::{SecondaryMount, VehicleSecondaryWeapon};
-use crate::wrap_angle;
+use crate::{wrap_angle, WeaponStats};
 
 /// Weapons that do not turn all the way round: `(weapon blueprint, max_left, max_right,
 /// tracking/fire_cone_angle)`, degrees.
@@ -201,29 +205,51 @@ pub fn retail_gun_arc_deg(stem: &str) -> Option<(f32, f32, f32)> {
         .map(|&(_, left, right, cone)| (left, right, cone))
 }
 
+/// The same for a weapon: what its own file says, else the table.
+pub fn weapon_arc_deg(w: &WeaponStats) -> Option<(f32, f32, f32)> {
+    match &w.handling {
+        Some(h) if h.all_round() => None,
+        Some(h) => Some((h.left_deg, h.right_deg, h.fire_cone_deg)),
+        None => retail_gun_arc_deg(&w.weapon_stem),
+    }
+}
+
 /// `m15a1_aa_half_track_dummy_mp`: how far the M15A1's gun mount turns (degrees).
 const M15A1_MOUNT_ARC_DEG: f32 = 135.0;
 
 /// Half arc (degrees) about the hull's nose a vehicle's main gun lays in; `None` for a turret
 /// or ring mount.
 pub fn main_gun_half_arc_deg(sq: &Squad) -> Option<f32> {
+    main_gun_arc_deg(sq).map(|(left, right)| left.max(right))
+}
+
+/// Where a vehicle's main gun rests off the hull's nose (rad): the M15A1's looks over the tail
+/// and is blind over the cab.
+pub fn main_gun_rest_yaw(sq: &Squad) -> f32 {
+    // Without the game's files: the one vehicle whose gun rests anywhere else.
+    let m15a1 = sq.retail_squad == "m15a1_aa_halftrack_squad_mp" || sq.weapon.weapon_stem == "m15a1_halftrack_37mm_mp";
+    sq.retail_visuals.main_rest_yaw.unwrap_or(if m15a1 { PI } else { 0.0 })
+}
+
+/// How far to its left and to its right (degrees) of its rest ([`main_gun_rest_yaw`], the
+/// hull's nose for nearly all) a vehicle's main gun lays; `None` for a turret or ring mount. The Crocodile's bow flamethrower reaches 10° to
+/// the left and 25° to the right.
+pub fn main_gun_arc_deg(sq: &Squad) -> Option<(f32, f32)> {
     let stem = sq.weapon.weapon_stem.as_str();
     // The M15A1's 37 mm lays 10° in a mount (`m15a1_aa_half_track_dummy_mp`) that itself
-    // turns 135°; the Flammpanzerwagen has a flame projector on either side (-175..5 and
-    // -5..175).
+    // turns 135°.
     if stem.starts_with("m15a1") || sq.retail_squad.starts_with("m15a1") {
-        return Some(M15A1_MOUNT_ARC_DEG);
+        return Some((M15A1_MOUNT_ARC_DEG, M15A1_MOUNT_ARC_DEG));
     }
     // The Quad .50 mount turns all the way round (`tracking/normal` 180° either side); the
     // M5 it sits on keeps the 35° of the pintle M2HB it replaced.
-    if stem.contains("flammenwerfer")
-        || sq.has_quad_fifty
-        || stem == crate::combat::situational_modifiers::QUAD_FIFTY
-    {
+    if sq.has_quad_fifty || stem == crate::combat::situational_modifiers::QUAD_FIFTY {
         return None;
     }
-    if let Some((left, right, _)) = retail_gun_arc_deg(stem) {
-        return Some(left.max(right));
+    let arc = weapon_arc_deg(&sq.weapon).map(|(left, right, _)| (left, right));
+    // What the gun's own file says holds, all the way round too.
+    if arc.is_some() || sq.weapon.handling.is_some() {
+        return arc;
     }
     let key = format!("{} {}", sq.retail_squad, sq.display_name)
         .to_ascii_lowercase()
@@ -231,7 +257,7 @@ pub fn main_gun_half_arc_deg(sq: &Squad) -> Option<f32> {
     ARCS_BY_VEHICLE
         .iter()
         .find(|(needle, _)| key.contains(needle))
-        .map(|&(_, deg)| deg)
+        .map(|&(_, deg)| (deg, deg))
 }
 
 /// A gun that lays no further than this is fixed to its mount (a coaxial machine gun): it
@@ -242,7 +268,11 @@ impl VehicleSecondaryWeapon {
     /// How far to the left and right (rad) of [`SecondaryMount::arc_center`] this gun fires:
     /// its retail traverse, or the weapon's fire cone when it is fixed to its mount.
     pub fn arc_rad(&self) -> (f32, f32) {
-        match retail_gun_arc_deg(&self.weapon_stem) {
+        let arc = match self.weapon.handling {
+            Some(_) => weapon_arc_deg(&self.weapon),
+            None => retail_gun_arc_deg(&self.weapon_stem),
+        };
+        match arc {
             Some((left, right, cone)) => {
                 let reach = |deg: f32| {
                     if deg <= FIXED_GUN_MAX_DEG {
@@ -260,15 +290,25 @@ impl VehicleSecondaryWeapon {
         }
     }
 
-    /// The yaw the arc is centred on. A gun on a car's or half-track's body (the M3A1's and
-    /// Sd.Kfz. 251's rear machine gun, the 251's flame projectors, the Panzerwerfer's MG)
-    /// goes by the hull, not by where the main gun points.
+    /// Where the gun rests (rad), off what it hangs on: its retail `heading`. A gun whose
+    /// hardpoint was not read goes by its mount.
+    pub fn rest_yaw(&self) -> f32 {
+        self.heading.unwrap_or(match self.mount {
+            SecondaryMount::RearTurret => PI,
+            _ => 0.0,
+        })
+    }
+
+    /// The yaw the arc of a gun that hangs on no other is centred on: its rest off the hull.
+    /// Only a coaxial gun whose parent is not known goes by the turret all the same.
     fn arc_center(&self, hull_yaw: f32, turret_yaw: f32) -> f32 {
-        match self.mount {
-            SecondaryMount::RearTurret if !self.weapon_stem.contains("turret") => hull_yaw + PI,
-            SecondaryMount::Pintle => hull_yaw,
-            mount => mount.arc_center(hull_yaw, turret_yaw),
-        }
+        let base = match self.mount {
+            SecondaryMount::Coaxial => turret_yaw,
+            // data-driven-ok: only when the hardpoint could not be read
+            SecondaryMount::RearTurret if self.heading.is_none() && self.weapon_stem.contains("turret") => turret_yaw,
+            _ => hull_yaw,
+        };
+        base + self.rest_yaw()
     }
 
     /// Whether a target at world yaw `yaw` lies inside the arc.
@@ -279,13 +319,13 @@ impl VehicleSecondaryWeapon {
     /// The same for a gun that hangs on another one (retail `parent_hardpoint`) laid at world
     /// yaw `parent_yaw`. A rear gun faces back from it.
     pub(crate) fn in_arc_on(&self, parent_yaw: f32, yaw: f32) -> bool {
-        let back = if self.mount == SecondaryMount::RearTurret { PI } else { 0.0 };
-        self.takes_in(parent_yaw + back, yaw)
+        self.takes_in(parent_yaw + self.rest_yaw(), yaw)
     }
 
     fn takes_in(&self, center: f32, yaw: f32) -> bool {
         let (left, right) = self.arc_rad();
         let off = wrap_angle(yaw - center);
-        off >= -left - 1e-4 && off <= right + 1e-4
+        // Yaw grows to the left: the world loads mirrored (`poz2_art::MODEL_REFLECTION`).
+        off >= -right - 1e-4 && off <= left + 1e-4
     }
 }

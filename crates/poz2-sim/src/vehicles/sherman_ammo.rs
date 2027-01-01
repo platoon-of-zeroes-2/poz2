@@ -7,7 +7,7 @@
 //!    Vehicle smoke uses the squad's own retail kit ability (`panzer_defensive_smoke`
 //!    30 munitions / 38 s, `aec_defensive_smoke` 30 / 40 s, `puma_smoke_screen`, `m20_smoke`
 //!    ...) when the card has one, else the legacy Panzer Tactician pop. Minesweepers disarm
-//!    an enemy mine within [`MINE_DISARM_RANGE_M`] over [`crate::MINE_SWEEP_SECS`] while
+//!    an enemy mine within [`MINE_DISARM_RANGE_M`] over the mine's own `defuse_seconds` while
 //!    standing or walking slowly; the mine is removed without going off.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.

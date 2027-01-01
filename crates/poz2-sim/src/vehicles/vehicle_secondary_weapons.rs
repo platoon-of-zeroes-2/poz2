@@ -10,6 +10,7 @@ use poz2_map::portable_math::PortableMath;
 use poz2_rgd::{RgdTable, RgdValue};
 use poz2_vfs::Vfs;
 use serde::{Deserialize, Serialize};
+use crate::behavioral_parity::AimedAt;
 use crate::{dist_sq, wrap_angle, CoverLevel, DamageSource, ShotEvent, SimWorld, SquadId};
 use crate::combat::burst_fire::{BurstLoad, BurstRound, BurstStream};
 use crate::combat::weapon_stem::WeaponStem;
@@ -103,7 +104,7 @@ impl SecondaryMount {
 
 /// One secondary weapon of a vehicle: a retail hardpoint other than the modeled one, or a
 /// pintle a squad upgrade fits. Each fires on its own cycle at targets inside its arc.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VehicleSecondaryWeapon {
     /// 1-based `combat_ext.hardpoints` index (`slot_item_bag.hardpoint` for upgrades).
     pub hardpoint: u8,
@@ -129,6 +130,152 @@ pub struct VehicleSecondaryWeapon {
     /// on it (the Crocodile's 75 mm turret carries its coaxial machine gun).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laid_yaw: Option<f32>,
+    /// Retail `weapon_table/origin` (m): where it sits, `[left, up, ahead]` of the vehicle's
+    /// middle. `None` when its hardpoint was not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<[f32; 3]>,
+    /// Retail `weapon_table/heading` as a yaw (rad, to the left): where it rests, off what it
+    /// hangs on. Half a turn for a rear machine gun, a quarter for the Churchill's side guns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<f32>,
+    /// When the crew may use it at all.
+    #[serde(default, skip_serializing_if = "GunUnlock::is_always")]
+    pub unlock: GunUnlock,
+}
+
+/// Retail turns some factory-fitted guns off (`action_apply_ext` `enable_weapon_modifier` -1)
+/// until a veterancy rank turns them on again: the Comet's and the Pershing's grenades, the
+/// Churchill's hull defence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GunUnlock {
+    #[default]
+    Always,
+    /// From this veterancy rank on.
+    Rank(u8),
+    /// No rank brings it; only an ability does (the Sturmtiger's close range grenades).
+    Never,
+}
+
+impl GunUnlock {
+    fn is_always(&self) -> bool {
+        *self == Self::Always
+    }
+
+    /// Whether a crew of veterancy rank `vet` has it.
+    pub fn open_at(self, vet: u8) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Rank(r) => vet >= r,
+            Self::Never => false,
+        }
+    }
+}
+
+/// Every `enable_weapon_modifier` value on `hardpoint` an action applies under `t`, added up.
+/// What a `requirement_action` holds applies only now and then, and is left out.
+fn weapon_switch(t: &RgdTable, hardpoint: u8) -> f32 {
+    let name = t.get("$REF").and_then(RgdValue::as_str).unwrap_or("");
+    if name.ends_with("requirement_action.lua") {
+        return 0.0;
+    }
+    if name.ends_with("\\enable_weapon_modifier.lua") {
+        let at = t.get("target_type_name").and_then(RgdValue::as_str);
+        return if at == Some(format!("hardpoint_{hardpoint:02}").as_str()) {
+            t.get("value").and_then(RgdValue::as_f32).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+    }
+    t.entries
+        .iter()
+        .filter_map(|e| e.value.as_table())
+        .map(|sub| weapon_switch(sub, hardpoint))
+        .sum()
+}
+
+/// When a squad may use the stock gun on `hardpoint` of its body `ebps`.
+pub(crate) fn read_gun_unlock(ebps: &RgdTable, sbps: &RgdTable, hardpoint: u8) -> GunUnlock {
+    let off = ebps
+        .get_path(&["action_apply_ext", "actions"])
+        .and_then(RgdValue::as_table)
+        .is_some_and(|t| weapon_switch(t, hardpoint) < 0.0);
+    if !off {
+        return GunUnlock::Always;
+    }
+    let ladder = sbps
+        .get_path(&["squad_veterancy_ext", "race_list"])
+        .and_then(RgdValue::as_table)
+        .into_iter()
+        .flat_map(|list| &list.entries)
+        .filter_map(|e| {
+            let ranks = e.value.as_table()?.get_path(&["info", "veterancy_rank_info"])?;
+            Some(ranks.as_table()?.get_all("veterancy_rank").collect::<Vec<_>>())
+        })
+        // The ladder with the most ranks is the one in use (`parse_squad_veterancy_on`).
+        .fold(Vec::new(), |best, now| if now.len() > best.len() { now } else { best });
+    ladder
+        .iter()
+        .position(|r| r.as_table().is_some_and(|t| weapon_switch(t, hardpoint) > 0.0))
+        .map_or(GunUnlock::Never, |i| GunUnlock::Rank(u8::try_from(i + 1).unwrap_or(u8::MAX)))
+}
+
+/// Where a gun sits and points, out of its hardpoint.
+#[derive(Debug, Clone, Copy, Default)]
+struct Seat {
+    parent: Option<u8>,
+    origin: Option<[f32; 3]>,
+    heading: Option<f32>,
+}
+
+impl Seat {
+    fn read(ebps: &RgdTable, hardpoint: u8) -> Self {
+        let parent = retail_parent_hardpoint(ebps, hardpoint);
+        // Headings are in the vehicle's frame: take off the one of what it hangs on.
+        let rest = |hp: u8| retail_heading_yaw(ebps, hp);
+        Self {
+            parent,
+            origin: retail_mount_vector(ebps, hardpoint, "origin"),
+            heading: rest(hardpoint).map(|yaw| wrap_angle(yaw - parent.and_then(rest).unwrap_or(0.0))),
+        }
+    }
+
+    fn fit(self, sw: VehicleSecondaryWeapon) -> VehicleSecondaryWeapon {
+        VehicleSecondaryWeapon {
+            parent: self.parent,
+            origin: self.origin,
+            heading: self.heading,
+            ..sw
+        }
+    }
+}
+
+/// The first weapon entry of hardpoint `hardpoint` (from 1) of an entity.
+fn hardpoint_weapon(ebps: &RgdTable, hardpoint: u8) -> Option<&RgdTable> {
+    ebps.get_path(&["combat_ext", "hardpoints"])?
+        .as_table()?
+        .entries
+        .get(usize::from(hardpoint).checked_sub(1)?)?
+        .value
+        .as_table()?
+        .get("weapon_table")?
+        .as_table()?
+        .entries
+        .iter()
+        .find_map(|e| e.value.as_table())
+}
+
+/// A retail `x / y / z` vector of a mount as `[left, up, ahead]`: `x` runs to the right in the
+/// file and the world loads mirrored (`poz2_art::MODEL_REFLECTION`).
+fn retail_mount_vector(ebps: &RgdTable, hardpoint: u8, key: &str) -> Option<[f32; 3]> {
+    let v = hardpoint_weapon(ebps, hardpoint)?.get(key)?.as_table()?;
+    let num = |k: &str| v.get(k).and_then(RgdValue::as_f32).filter(|n| n.is_finite());
+    Some([-num("x")?, num("y")?, num("z")?])
+}
+
+/// The yaw (rad, to the left) a mount's `heading` points, whatever the vector's length.
+pub(crate) fn retail_heading_yaw(ebps: &RgdTable, hardpoint: u8) -> Option<f32> {
+    let [left, _, ahead] = retail_mount_vector(ebps, hardpoint, "heading")?;
+    (left.abs() + ahead.abs() > 1e-3).then(|| left.patan2(ahead))
 }
 
 impl crate::Squad {
@@ -220,14 +367,13 @@ pub(crate) fn decode_hardpoint_secondaries(
             idx,
             stem,
             *hp_num,
-            i32::from(primary_hp),
+            // It hangs on the hull: the Flammpanzerwagen's left projector does not follow the
+            // right one.
+            -1,
             primary_hp,
             None,
         ) {
-            out.push(VehicleSecondaryWeapon {
-                parent: retail_parent_hardpoint(ebps_root, *hp_num),
-                ..sw
-            });
+            out.push(Seat::read(ebps_root, *hp_num).fit(sw));
         }
     }
     let Some(hardpoints) = ebps_root
@@ -266,10 +412,7 @@ pub(crate) fn decode_hardpoint_secondaries(
             continue;
         };
         if let Some(sw) = decode_secondary(vfs, idx, &stem, hp_num, parent, primary_hp, None) {
-            out.push(VehicleSecondaryWeapon {
-                parent: retail_parent_hardpoint(ebps_root, hp_num),
-                ..sw
-            });
+            out.push(Seat::read(ebps_root, hp_num).fit(sw));
         }
     }
     out
@@ -319,8 +462,7 @@ fn decode_secondary(
         required_upgrade,
         cooldown_secs: 0.0,
         mag_remaining: mag,
-        parent: None,
-        laid_yaw: None,
+        ..Default::default()
     })
 }
 
@@ -576,7 +718,8 @@ pub(crate) fn decode_upgrade(
         ));
     }
     for sw in &mut weapons {
-        sw.parent = ebps_root.and_then(|e| retail_parent_hardpoint(e, sw.hardpoint));
+        let seat = ebps_root.map_or_else(Seat::default, |e| Seat::read(e, sw.hardpoint));
+        (sw.parent, sw.origin, sw.heading) = (seat.parent, seat.origin, seat.heading);
     }
     Some(UpgradeVisualsAndWeapons {
         weapons,
@@ -647,6 +790,7 @@ impl SimWorld {
             || a.abandoned_vehicle
             || a.crew_shocked_ticks > 0
             || a.secondaries_disarmed()
+            || self.others_hold_fire(a)
             || a.models == 0
             || a.retreating && !a.role.is_vehicle()
         {
@@ -711,7 +855,9 @@ impl SimWorld {
                 if !self.is_squad_visible_to_team(t.id, tank.team)
                     || self.line_blocked_by_smoke(tank.x, tank.z, t.x, t.z)
                     || self.direct_fire_line_blocked(tank.x, tank.z, t)
-                    || !small_arms && self.house_wall_before(&tank, t).is_some()
+                    || sw.weapon.is_cannon
+                        && !sw.weapon.handling.is_some_and(|h| h.piercing)
+                        && self.wall_between((tank.x, tank.z), None, (t.x, t.z), AimedAt::squad(t)).is_some()
                 {
                     continue;
                 }
@@ -721,16 +867,31 @@ impl SimWorld {
                     best = Some((t.id, d2));
                 }
             }
-            let Some((tid, d2)) = best.filter(|_| ready) else {
-                let at = best.and_then(|(id, _)| self.squads.get(&id));
-                let yaw = at
+            // A turret that carries another gun (the Crocodile's 75 mm) comes round at its own
+            // traverse, loading or not, and fires once it bears.
+            let mut bears = true;
+            if carries {
+                let yaw = best
+                    .and_then(|(id, _)| self.squads.get(&id))
                     .map(|t| (t.x - tank.x).patan2(t.z - tank.z))
                     .or(watched.map(|w| w.1));
-                if let Some(yaw) = yaw.filter(|_| carries)
+                if let Some(yaw) = yaw
                     && let Some(m) = self.squads.get_mut(&attacker_id)
                 {
-                    m.secondary_weapons[i].laid_yaw = Some(wrap_angle(yaw - tank.facing_yaw));
+                    let gun = &mut m.secondary_weapons[i];
+                    let want = wrap_angle(yaw - tank.facing_yaw);
+                    let rate = sw.weapon.traverse_deg_per_sec.to_radians();
+                    let laid = gun.laid_yaw.unwrap_or(0.0);
+                    let now = if rate > 0.0 {
+                        crate::vehicles::vehicle_facing::turn_toward(laid, want, rate)
+                    } else {
+                        want
+                    };
+                    gun.laid_yaw = Some(now);
+                    bears = wrap_angle(want - now).abs() <= crate::vehicles::vehicle_facing::casemate_fire_cone_rad();
                 }
+            }
+            let Some((tid, d2)) = best.filter(|_| ready && bears) else {
                 continue;
             };
             let dist = d2.sqrt();
@@ -1002,11 +1163,7 @@ impl SimWorld {
             // secondary cannon such as the Crocodile's 75 mm waited out two reloads, and a
             // fresh gun reloaded after its first burst).
             if let Some(m) = self.squads.get_mut(&attacker_id) {
-                let laid = wrap_angle((tx - tank.x).patan2(tz - tank.z) - tank.facing_yaw);
                 let mw = &mut m.secondary_weapons[i];
-                if carries {
-                    mw.laid_yaw = Some(laid);
-                }
                 mw.cooldown_secs = crate::combat::weapon_cycle::next_secondary_cycle(
                     w,
                     &mut mw.mag_remaining,

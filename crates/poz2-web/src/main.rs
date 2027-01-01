@@ -6,7 +6,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::{Parser, Subcommand};
+use poz2_web::encyclopedia::Codex;
 use poz2_web::github::Online;
 use poz2_web::http::parse_public_url;
 use poz2_web::metrics::{read_numbers, unix_now};
@@ -44,7 +46,7 @@ enum Cmd {
         update_token_file: Option<PathBuf>,
         /// The data folder of the `poz2-server` whose leaderboards and match history to show
         /// at `/ladder`. An empty value turns them off.
-        #[arg(long, default_value = DEFAULT_LADDER_DIR)]
+        #[arg(long, default_value = DEFAULT_LADDER_DIR, value_parser = maybe_path())]
         ladder_dir: PathBuf,
         /// Optional folder holding `gallery.json` and public gameplay screenshots served at `/media/*`.
         #[arg(long)]
@@ -57,6 +59,10 @@ enum Cmd {
         /// limit when fetching the project's public issues. Never printed.
         #[arg(long)]
         github_token_file: Option<PathBuf>,
+        /// Optional file with the stats of the retail game for the encyclopedia, written by
+        /// `poz2 export-encyclopedia-stats`. Without one it shows POZ2's built-in estimates.
+        #[arg(long, env = "POZ2_WEB_STATS_JSON", value_parser = maybe_path())]
+        stats_json: Option<PathBuf>,
     },
     /// List reports, newest first.
     List {
@@ -98,7 +104,7 @@ enum Cmd {
         #[arg(long, default_value = DEFAULT_DATA_DIR)]
         data_dir: PathBuf,
         /// The data folder of the `poz2-server`.
-        #[arg(long, default_value = DEFAULT_LADDER_DIR)]
+        #[arg(long, default_value = DEFAULT_LADDER_DIR, value_parser = maybe_path())]
         ladder_dir: PathBuf,
     },
     /// Delete a report and its attachments (spam, test reports).
@@ -107,6 +113,11 @@ enum Cmd {
         #[arg(long, default_value = DEFAULT_DATA_DIR)]
         data_dir: PathBuf,
     },
+}
+
+/// A path that may be empty, for "none": the parser clap has for paths refuses that.
+fn maybe_path() -> impl TypedValueParser<Value = PathBuf> {
+    OsStringValueParser::new().map(PathBuf::from)
 }
 
 fn open(data_dir: &PathBuf) -> Result<Store> {
@@ -200,6 +211,22 @@ fn github(token_file: Option<PathBuf>) -> Online {
     })
 }
 
+/// What the encyclopedia shows: the stats in `file`, or the built-in estimates. A missing or bad
+/// file is no reason to take the rest of the site down, and the page says which of the two it has.
+fn codex(file: Option<PathBuf>) -> Codex {
+    let Some(file) = file.filter(|f| !f.as_os_str().is_empty()) else { return Codex::default() };
+    match Codex::open(&file) {
+        Ok(codex) => {
+            eprintln!("poz2-web: encyclopedia stats from {}", file.display());
+            codex
+        }
+        Err(e) => {
+            eprintln!("poz2-web: the encyclopedia shows estimates: {}: {e}", file.display());
+            Codex::default()
+        }
+    }
+}
+
 #[cfg(unix)]
 fn warn_if_token_file_is_open(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -227,6 +254,7 @@ fn run(cli: Cli) -> Result<()> {
             media_dir,
             public_url,
             github_token_file,
+            stats_json,
         } => {
             let store = open(&data_dir)?;
             let updates = update_config(releases_dir, update_token_file);
@@ -238,7 +266,7 @@ fn run(cli: Cli) -> Result<()> {
             rt.block_on(poz2_web::http::serve(
                 bind,
                 store,
-                AppConfig::default(),
+                AppConfig { codex: codex(stats_json), ..AppConfig::default() },
                 updates,
                 ladder,
                 media_dir,
@@ -304,7 +332,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Stats { data_dir, ladder_dir } => {
             let web = read_numbers(&data_dir).map_err(|e| anyhow::anyhow!("{}: {e}", data_dir.display()))?;
-            let report = poz2_web::stats::Report::new(&web, Some(&ladder_dir), unix_now());
+            let ladder_dir = (!ladder_dir.as_os_str().is_empty()).then_some(ladder_dir.as_path());
+            let report = poz2_web::stats::Report::new(&web, ladder_dir, unix_now());
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

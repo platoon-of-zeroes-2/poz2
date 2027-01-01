@@ -37,12 +37,13 @@ gate = 'pub upgrade:\s*Option<ForwardAssemblyUpgrade>'
 holders = ["brit_forward_hq_mp", "brit_forward_hq_commander_mp"]
 variants = { fwd_hq_retreat_mp = "RetreatPoint", advanced_assembly_research_medics_mp = "MedicStation" }
 
-# Where a requirement tree is flattened into lists of needed and forbidden names.
-[flattener]
-function = "walk_requirements"
-# The code that decides whether the flat lists are met: one owned upgrade of several is enough.
-judge = "gates_status"
+# What answers a requirement tree. It must walk every joint of the tree: a judge that lost one
+# would again take a list of names for the tree.
+[requirement_tree]
+judge = "ask"
+file = "requirements.rs"
 crate = "poz2-sim"
+joints = { all = "Requirement::All", any = "Requirement::Any", not = "Requirement::Not" }
 
 # --- abilities aimed with a direction -------------------------------------------------
 
@@ -151,16 +152,6 @@ check = "RETAIL_SUPPLY_UPGRADES"
 names = ["concrete_bunker_mg42_mp", "concrete_bunker_repair_station_mp"]
 symbol = "concrete_bunker_commander_mp"
 why = "fitted while the bunker is built, never bought"
-
-[[covered]]
-check = "RETAIL_CAMO_BY_SBPS"
-names = ["pathfinder_squad_mp", "pathfinder_squad_recon_mp"]
-symbol = "PATHFINDER_CAMO"
-
-[[covered]]
-check = "RETAIL_CAMO_BY_SBPS"
-names = ["grenadier_squad_mp", "panzer_grenadier_squad_mp", "mg42_heavy_machine_gun_squad_mp"]
-symbol = "ambush_camouflage"
 
 [[covered]]
 check = "RETAIL_WRECKS"

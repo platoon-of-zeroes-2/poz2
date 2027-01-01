@@ -70,6 +70,20 @@ pub fn vehicle_casemate_half_arc_rad(sq: &Squad) -> Option<f32> {
     crate::vehicle_arcs::main_gun_half_arc_deg(sq).map(f32::to_radians)
 }
 
+/// The half arc the client draws a main gun inside. One that rests over the tail is drawn as
+/// it lies: the sim keeps it in its arc.
+pub fn drawn_gun_half_arc_rad(sq: &Squad) -> Option<f32> {
+    vehicle_casemate_half_arc_rad(sq).filter(|_| crate::vehicle_arcs::main_gun_rest_yaw(sq) == 0.0)
+}
+
+/// The same as `(to the left, to the right)` (rad).
+pub fn vehicle_casemate_arc_rad(sq: &Squad) -> Option<(f32, f32)> {
+    if !sq.role.is_vehicle() {
+        return None;
+    }
+    crate::vehicle_arcs::main_gun_arc_deg(sq).map(|(left, right)| (left.to_radians(), right.to_radians()))
+}
+
 /// Whether the squad has a coaxial machine gun on its turret (tanks) as opposed to a bow
 /// (hull) machine gun only (casemate vehicles with an MG).
 pub fn vehicle_mg_is_hull(sq: &Squad) -> bool {
@@ -88,9 +102,13 @@ pub fn tank_mg_can_bear(sq: &Squad, yaw_to_target: f32) -> bool {
     }
 }
 
-/// Retail `tracking/normal/max_right` (rad) of the weapon `stem` where it is not ±90°.
-fn moving_fire_half_arc(stem: &str) -> f32 {
-    let has = |s: &str| stem.contains(s);
+/// Retail `tracking/normal/max_right` (rad) of a handheld weapon: from its file, else by the
+/// names of those where it is not ±90°.
+fn moving_fire_half_arc(w: &crate::WeaponStats) -> f32 {
+    if let Some(h) = &w.handling {
+        return h.left_deg.max(h.right_deg).to_radians().max(STANDING_FIRE_HALF_ARC_RAD);
+    }
+    let has = |s: &str| w.weapon_stem.contains(s);
     if has("panzer_grenadier_mp40") || has("panzerfusilier_mp44") || has("shock_troops_mosin") {
         100.0f32.to_radians()
     } else if has("bar_30_06") {
@@ -106,7 +124,7 @@ fn moving_fire_half_arc(stem: &str) -> f32 {
 pub fn infantry_fire_half_arc(sq: &Squad) -> f32 {
     let moving = sq.target_pos.is_some() || !sq.waypoints.is_empty();
     if moving && !sq.retreating && !sq.weapon.disable_moving_firing {
-        moving_fire_half_arc(&sq.weapon.weapon_stem)
+        moving_fire_half_arc(&sq.weapon)
     } else {
         STANDING_FIRE_HALF_ARC_RAD
     }
@@ -119,9 +137,10 @@ pub fn infantry_fire_half_arc(sq: &Squad) -> f32 {
 pub(crate) fn face_or_turn(sq: &mut Squad, yaw: f32) {
     if sq.role.is_vehicle() {
         sq.facing_yaw = turn_toward(sq.facing_yaw, yaw, sq.rotation_rate_rad);
-        if let Some(half) = vehicle_casemate_half_arc_rad(sq) {
-            let rel = wrap_angle(sq.turret_yaw - sq.facing_yaw).clamp(-half, half);
-            sq.turret_yaw = wrap_angle(sq.facing_yaw + rel);
+        if let Some((left, right)) = vehicle_casemate_arc_rad(sq) {
+            let rest = sq.facing_yaw + crate::vehicle_arcs::main_gun_rest_yaw(sq);
+            let rel = wrap_angle(sq.turret_yaw - rest).clamp(-right, left);
+            sq.turret_yaw = wrap_angle(rest + rel);
         }
     } else {
         sq.facing_yaw = yaw;
@@ -135,26 +154,34 @@ pub(crate) fn face_or_turn(sq: &mut Squad, yaw: f32) {
 pub(crate) fn aim_vehicle_gun(sq: &mut Squad, yaw: f32) -> bool {
     let traverse = sq.turret_traverse_rad_per_sec();
     sq.gun_crew.turret_idle_ticks = 0;
-    if let Some(half) = vehicle_casemate_half_arc_rad(sq) {
-        let rel = wrap_angle(yaw - sq.facing_yaw);
+    if let Some((left, right)) = vehicle_casemate_arc_rad(sq) {
+        // Yaw grows to the left.
+        let in_reach = |rel: f32| rel.clamp(-right, left);
+        let rest = crate::vehicle_arcs::main_gun_rest_yaw(sq);
+        let rel = wrap_angle(yaw - sq.facing_yaw - rest);
         if matches!(sq.order, OrderKind::AttackSquad(_)) {
             // Told to shoot at it: that is where it faces now.
             sq.desired_facing = None;
         }
         // PT-22: a hull still turning to the facing it was ordered to finishes that turn. The
         // gun pulled it the other way in the same tick, and it swung to and fro.
-        if rel.abs() > half
+        if in_reach(rel) != rel
             && sq.target_pos.is_none()
             && sq.waypoints.is_empty()
             && sq.desired_facing.is_none()
         {
-            sq.facing_yaw = turn_toward(sq.facing_yaw, yaw, sq.rotation_rate_rad);
+            // The hull brings the gun to bear, not its nose: the M15A1 turns its tail.
+            sq.facing_yaw = turn_toward(sq.facing_yaw, wrap_angle(yaw - rest), sq.rotation_rate_rad);
         }
-        let want_rel = wrap_angle(yaw - sq.facing_yaw).clamp(-half, half);
-        let want = wrap_angle(sq.facing_yaw + want_rel);
-        let turret = turn_toward(sq.turret_yaw, want, traverse);
-        let tr = wrap_angle(turret - sq.facing_yaw).clamp(-half, half);
-        sq.turret_yaw = wrap_angle(sq.facing_yaw + tr);
+        // The gun swings inside its arc, never across the gap behind it: the M15A1's, which
+        // turns 135° either way, ran into the end of its arc for good when the short way round
+        // led over the blind side.
+        let rest = sq.facing_yaw + rest;
+        let want_rel = in_reach(wrap_angle(yaw - rest));
+        let now_rel = in_reach(wrap_angle(sq.turret_yaw - rest));
+        let step = traverse.max(0.05) * SIM_DT;
+        let tr = now_rel + (want_rel - now_rel).clamp(-step, step);
+        sq.turret_yaw = wrap_angle(rest + tr);
         // BUG-449 (M79): a casemate fires only with the target inside its gun's retail
         // `fire_cone_angle` (5°), never sideways out of the hull: the old 12.6° tolerance let
         // a 15° casemate shoot 27° off its nose.

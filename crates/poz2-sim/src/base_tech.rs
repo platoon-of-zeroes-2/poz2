@@ -16,11 +16,6 @@ use crate::{
     SquadGrenade, SquadId, TickerKind, dist_sq, squad_grenade,
 };
 
-/// OKW Battlegroup HQ Field Medics and Mechanized Regiment HQ Repair Pioneers reach (m).
-pub const OKW_BATTLEGROUP_AURA_RADIUS_M: f32 = 22.0;
-/// Hit points per second each of the two walking Repair Pioneers mends
-/// ([`crate::PIONEER_REPAIR_HP_PER_SEC`]); the pioneers themselves live in `attendants.rs`.
-pub const OKW_REPAIR_PIONEERS_HP_PER_SEC: f32 = crate::PIONEER_REPAIR_HP_PER_SEC;
 /// Anvil Heavy Engineers `construction_rate` multiplier (repairs too).
 pub const HEAVY_ENGINEER_REPAIR_MULT: f32 = 2.0;
 /// Anvil Heavy Engineers `armor_modifier` `addition` on the squad (Milestone 64).

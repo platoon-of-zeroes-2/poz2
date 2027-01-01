@@ -832,7 +832,7 @@ fn prioritize_vehicles_and_hold_position_toggle_cleanly() {
 }
 
 #[test]
-fn a_standing_sweeper_disarms_a_mine_over_two_and_a_half_seconds_without_a_blast() {
+fn a_standing_sweeper_disarms_a_mine_over_two_seconds_without_a_blast() {
     let mut w = world(Faction::Soviet, Faction::Wehrmacht);
     let eng = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
     put(&mut w, eng, 0.0, 40.0);
@@ -847,17 +847,17 @@ fn a_standing_sweeper_disarms_a_mine_over_two_and_a_half_seconds_without_a_blast
     );
     let xp0 = w.squads[&eng].vet_xp;
     let mut blasts = 0;
-    for _ in 0..(2 * SIM_TICK_HZ) {
+    for _ in 0..(SIM_TICK_HZ * 3 / 2) {
         w.step();
         blasts += w.last_explosions.len();
     }
     let alive = |w: &SimWorld, id| w.field_defenses.iter().any(|d| d.id == id && !d.destroyed);
-    assert!(alive(&w, mine), "not instant: still disarming at 2 s");
-    for _ in 0..SIM_TICK_HZ {
+    assert!(alive(&w, mine), "not instant: still disarming at 1.5 s");
+    for _ in 0..(SIM_TICK_HZ * 3 / 4) {
         w.step();
         blasts += w.last_explosions.len();
     }
-    assert!(!alive(&w, mine), "disarmed by 3 s");
+    assert!(!alive(&w, mine), "retail `defuse_seconds` 2: disarmed by 2.25 s");
     assert_eq!(blasts, 0, "no detonation");
     assert!(w.squads[&eng].vet_xp > xp0, "small experience");
     assert!(alive(&w, far), "out of disarm reach");

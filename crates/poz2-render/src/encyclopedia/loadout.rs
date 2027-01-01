@@ -10,18 +10,17 @@ use poz2_sim::abilities::kit_upgrade_visibility::is_replacement_stem;
 use poz2_sim::abilities::upgrade_effects::{FLAME_HALFTRACK_UPGRADE, UpgradeCondition, UpgradeEffects};
 use poz2_sim::combat::flamethrowers::sapper_flamethrower;
 use poz2_sim::combat::weapon_pickups::DEFAULT_PICKUP_SLOT_CAP;
-use poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad;
 use poz2_sim::doctrine::sbps_stem;
 use poz2_sim::duel_sim::buffs::{BuffOption, BuffSource};
 use poz2_sim::duel_sim::{DuelCover, DuelSide, goes_indoors};
-use poz2_sim::protocol::RetailUnitIdentity;
+use poz2_sim::field_manual::{Mount, drilled, is_foot, stays_put, takes_cover};
 use poz2_sim::squad_kits::{RetailAbilitySpec, RetailSquadKit, RetailSquadUpgradeSpec, UpgradeArchetype};
 use poz2_sim::squads::conditional_passives::{ConditionalPassive, PassiveWhen, Standing, passives_of, sum_of};
 use poz2_sim::squads::squad_merge::{CONSCRIPT_ARMOR, CONSCRIPT_TARGET_SIZE};
 use poz2_sim::stats::{self, ArmyStatsDb, ReinforceTerms, UnitBlueprintStats, VetRankModifiers, WeaponStats};
 use poz2_sim::vehicles::quad_halftrack as quad;
 use poz2_sim::vehicles::universal_carrier as carrier;
-use poz2_sim::{ConstructionRuntime, CoverLevel, Faction, SquadRole, SquadUpgrade, construction_runtime, retail_slot_loadout};
+use poz2_sim::{Faction, SquadRole, SquadUpgrade, retail_slot_loadout};
 
 use super::catalog::{Catalog, UnitEntry};
 use super::number;
@@ -401,10 +400,6 @@ fn without(m: &VetRankModifiers, lost: LostVet) -> VetRankModifiers {
     m
 }
 
-pub(super) fn is_foot(unit: &UnitBlueprintStats) -> bool {
-    !unit.role.is_vehicle() && !unit.role.is_team_weapon()
-}
-
 /// A squad on foot that can hold weapons it was not issued with: one the game gives slots.
 pub(super) fn takes_pickups(unit: &UnitEntry) -> bool {
     is_foot(&unit.unit) && unit.slots > 0
@@ -413,15 +408,6 @@ pub(super) fn takes_pickups(unit: &UnitEntry) -> bool {
 /// A squad on foot that can take over a team weapon.
 pub(super) fn takes_over(unit: &UnitBlueprintStats) -> bool {
     is_foot(unit) && unit.role != SquadRole::Sniper
-}
-
-/// Whether the unit is an emplacement: its gun is on an engineer's menu, and the simulation
-/// keeps what is built from there on its site.
-fn stays_put(unit: &UnitBlueprintStats) -> bool {
-    RetailUnitIdentity::by_sbps(sbps_stem(&unit.retail_squad)).is_some_and(|gun| {
-        howitzer_emplacement_squad(gun.ebps).is_some()
-            || matches!(construction_runtime(gun.ebps), ConstructionRuntime::Field(kind) if kind.is_weapon_emplacement())
-    })
 }
 
 /// Weapon slots of a squad: its kit's, else its blueprint's, else what the simulation gives.
@@ -686,14 +672,6 @@ impl Cover {
     }
 
     /// The name the simulation has for it.
-    pub(super) fn level(self) -> CoverLevel {
-        match self {
-            Self::Open => CoverLevel::Open,
-            Self::Light => CoverLevel::Light,
-            Self::Heavy | Self::Building => CoverLevel::Heavy,
-        }
-    }
-
     fn staged(self) -> DuelCover {
         match self {
             Self::Open => DuelCover::Open,
@@ -702,11 +680,6 @@ impl Cover {
             Self::Building => DuelCover::Building,
         }
     }
-}
-
-/// Soldiers who can get behind something: a hull and an emplacement stand as they are.
-pub(super) fn takes_cover(unit: &UnitBlueprintStats) -> bool {
-    !unit.role.is_vehicle() && !stays_put(unit)
 }
 
 /// Whether the unit can keep moving while it fights, or at least be moved.
@@ -1297,48 +1270,6 @@ pub(super) struct Fielded {
     pub(super) passives: Vec<PassiveLine>,
 }
 
-/// Whose hands a weapon is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mount {
-    Main,
-    /// A soldier's slot weapon.
-    Slot,
-    /// A vehicle's other guns.
-    Hull,
-}
-
-/// `w` of a squad with the bonuses `m`, as the simulation gives them out: everything that reshapes
-/// the gun itself is the main gun's, and a hull's other guns share the damage.
-fn drilled(w: &WeaponStats, m: &VetRankModifiers, mount: Mount, moving: bool) -> WeaponStats {
-    let mut w = w.clone();
-    if mount != Mount::Slot {
-        w.damage = (w.damage + if mount == Mount::Main { m.damage_add } else { 0.0 }) * m.damage_mult;
-    }
-    let accuracy = m.accuracy_mult * if moving { m.moving_accuracy_mult } else { 1.0 };
-    for acc in [&mut w.acc_near, &mut w.acc_mid, &mut w.acc_far] {
-        *acc *= accuracy;
-    }
-    let more = if mount == Mount::Main { m.live.penetration_add } else { 0.0 };
-    for pen in [&mut w.pen_near, &mut w.pen_mid, &mut w.pen_far] {
-        *pen = (*pen + more) * m.penetration_mult;
-    }
-    w.cooldown_secs *= m.cooldown_mult;
-    w.reload_secs *= m.reload_mult;
-    w.suppression_per_shot *= m.suppression_mult;
-    if mount != Mount::Main {
-        return w;
-    }
-    w.burst_duration_secs *= m.burst_length_mult;
-    w.burst_rate_of_fire *= m.burst_rof_mult;
-    let far = m.weapon_range(w.range_far);
-    if (far - w.range_far).abs() > 0.01 {
-        // The bands stay where they are: it only reaches further.
-        w.range_far_band = w.far_breakpoint();
-        w.range_far = far;
-    }
-    w
-}
-
 pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fielded {
     let bp = &unit.unit;
     let crew = load.crew_of(catalog).filter(|_| bp.role.is_team_weapon());
@@ -1382,7 +1313,7 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         let name = if from.is_empty() { buff.option.name.clone() } else { format!("{} ({from})", buff.option.name) };
         passives.push(PassiveLine { name, words: buff.words(load.vet), on: true, ability: "" });
     }
-    let shelter = if takes_cover(bp) { catalog.targets.shelter(load.cover) } else { (1.0, 1.0) };
+    let shelter = if takes_cover(bp) { catalog.targets.shelter(load.cover.staged()) } else { (1.0, 1.0) };
 
     for option in load.fitted(unit) {
         let m = &option.mods;

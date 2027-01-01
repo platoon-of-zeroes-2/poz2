@@ -52,6 +52,7 @@ pub fn patch_retail_kit(kit: &mut crate::squad_kits::RetailSquadKit) {
             a.shell_interval_secs = FIREFLY_TULIP_INTERVAL_SECS;
             if !a.gates.iter().any(|g| g == "squad:firefly_tulip_rocket") {
                 a.gates.push("squad:firefly_tulip_rocket".into());
+                a.requires.and(crate::requirements::Requirement::Squad("firefly_tulip_rocket".into()));
             }
         }
     }

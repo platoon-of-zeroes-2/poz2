@@ -101,15 +101,6 @@ crate = "poz2-sim"
 derive = "withdraw_only"
 
 [[table]]
-name = "RETAIL_CAMO_BY_SBPS"
-crate = "poz2-sim"
-derive = "camouflage"
-columns = ["1.revert_secs", "1.revert_multiplier", "1.revert_max_secs", "1.combat_reset_secs", "1.detection_radius"]
-cluster = "camouflage"
-fix_class = "M"
-explain = "the squad's entity has a camouflage type in retail; many need a veterancy rank, an upgrade or an ability first"
-
-[[table]]
 name = "RETAIL_CAMO_DETECTION_BY_SBPS"
 crate = "poz2-sim"
 derive = "camo_detection"

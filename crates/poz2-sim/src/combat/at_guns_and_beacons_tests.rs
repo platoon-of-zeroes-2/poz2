@@ -644,10 +644,7 @@ fn pathfinders_camouflage_in_cover_and_show_inside_detection_radius() {
         }
     }
     let pf = pathfinders(&mut w, 0.0, 0.0);
-    assert_eq!(
-        crate::visibility::camouflage::squad_camo_profile(&w.squads[&pf]),
-        Some(crate::visibility::camouflage::PATHFINDER_CAMO)
-    );
+    assert_eq!(w.camo_profile(&w.squads[&pf]).map(|p| (p.revert_secs, p.detection_radius)), Some((3.0, 1.0)));
     let gren = dummy(&mut w, 1, SquadRole::LineInfantry, 0.0, 25.0);
     w.squads.get_mut(&pf).unwrap().hold_fire = true;
     steps(&mut w, 1.0);
@@ -662,10 +659,7 @@ fn pathfinders_camouflage_in_cover_and_show_inside_detection_radius() {
     w.squads.get_mut(&pf).unwrap().last_combat_tick = Some(w.tick);
     w.step();
     assert!(!w.squads[&pf].stealthed, "fighting");
-    steps(
-        &mut w,
-        crate::visibility::camouflage::PATHFINDER_CAMO_OUT_OF_COMBAT_SECS + 0.25,
-    );
+    steps(&mut w, 4.25);
     assert!(w.squads[&pf].stealthed, "quiet again");
     // In the open: seen.
     put(&mut w, pf, 50.0, 0.0);

@@ -7,8 +7,8 @@
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
 use poz2_map::portable_math::PortableMath;
-use crate::{dist_sq, BuildingKind, SimWorld, TeamId};
-use crate::protocol::FieldDefenseKind;
+use crate::{dist_sq, SimWorld, TeamId};
+use crate::protocol::{FieldDefense, FieldDefenseKind};
 
 // ---------------------------------------------------------------------------------------
 // 13. Vision parity
@@ -36,8 +36,8 @@ pub const MG_NEST_VISION_M: f32 = 45.0;
 /// `brit_3_inch_mortar_emplacement` 10 (it fires on what others spot).
 pub const MORTAR_EMPLACEMENT_VISION_M: f32 = 10.0;
 
-/// Sight radius (m) a finished field defense of `kind` gives its team, if any (a bunker's
-/// upgrade adds to it: [`crate::base::bunker_upgrades::defense_vision_m`]).
+/// Sight radius (m) of a finished field defense of `kind` that no retail file was read for, if
+/// it has any.
 pub fn field_defense_vision_m(kind: FieldDefenseKind) -> Option<f32> {
     match kind {
         FieldDefenseKind::FuelCache | FieldDefenseKind::MunitionsCache => Some(CACHE_VISION_M),
@@ -47,16 +47,16 @@ pub fn field_defense_vision_m(kind: FieldDefenseKind) -> Option<f32> {
     }
 }
 
-/// Sight radius (m) of a base building of `kind`.
-pub fn building_vision_m(kind: BuildingKind) -> f32 {
-    if kind == BuildingKind::Hq {
-        HQ_VISION_M
-    } else {
-        BUILDING_VISION_M
-    }
-}
-
 impl SimWorld {
+    /// Sight radius (m) a finished field defense gives its team, if any: its own file's, and
+    /// what its bunker upgrade adds. A US Forces fighting position sees 10 m until it has its
+    /// machine gun.
+    pub fn defense_vision_m(&self, d: &FieldDefense) -> Option<f32> {
+        let kind = field_defense_vision_m(d.kind)?;
+        let own = self.defense_card(d).map_or(kind, |c| c.sight_m);
+        Some(own + crate::base::bunker_upgrades::upgrade_sight_m(d))
+    }
+
     /// Whether one of `team`'s static sight sources sees `(x, z)`: its base buildings, the
     /// points it owns, its finished caches and emplacements, its aircraft and its burning
     /// tripwire flares. These are the circles the renderer's fog shroud clears, so sim
@@ -68,7 +68,7 @@ impl SimWorld {
         };
         self.buildings
             .iter()
-            .any(|b| b.team == team && b.hp > 0.0 && ground(b.x, b.z, building_vision_m(b.kind)))
+            .any(|b| b.team == team && ground(b.x, b.z, self.building_sight_m(b)))
             || self
                 .points
                 .iter()
@@ -77,7 +77,7 @@ impl SimWorld {
                 d.team == team
                     && !d.destroyed
                     && d.build_progress >= 0.999
-                    && crate::base::bunker_upgrades::defense_vision_m(d).is_some_and(|r| ground(d.x, d.z, r))
+                    && self.defense_vision_m(d).is_some_and(|r| ground(d.x, d.z, r))
             })
             || self.active_aircraft.iter().any(|a| {
                 let (fx, fz) = (a.yaw.psin(), a.yaw.pcos());

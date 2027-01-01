@@ -964,6 +964,7 @@ async fn every_page_has_the_same_navigation() {
     for (uri, own) in [
         ("/", "<a href=\"/\" aria-current=\"page\">Home</a>"),
         ("/ladder", "<a href=\"/ladder\" aria-current=\"page\">Ladder</a>"),
+        ("/encyclopedia", "<a href=\"/encyclopedia\" aria-current=\"page\">Encyclopedia</a>"),
         ("/link", "<a href=\"/link\" aria-current=\"page\">Link Steam</a>"),
         ("/bugs", "<a href=\"/bugs\" aria-current=\"page\">Report a Bug</a>"),
     ] {
@@ -972,7 +973,7 @@ async fn every_page_has_the_same_navigation() {
         assert_eq!(html.matches("aria-current").count(), 1, "{uri}");
         assert_eq!(html.matches("<h1").count(), 1, "{uri}");
         assert!(html.contains("<a class=\"brand\" href=\"/\">"), "{uri}");
-        for link in ["/", "/ladder", "/link", "/bugs"] {
+        for link in ["/", "/ladder", "/encyclopedia", "/link", "/bugs"] {
             assert!(html.contains(&format!("<a href=\"{link}\"")), "{uri} has no link to {link}");
         }
         let github = "<a href=\"https://github.com/platoon-of-zeroes/poz2\" rel=\"noopener noreferrer\">GitHub</a>";

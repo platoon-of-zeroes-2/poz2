@@ -109,12 +109,6 @@ table = "TOGGLED_RECHARGES"
 final = true
 
 [[rule]]
-match = "ebps_races/camouflage_ext/detection_radius"
-disposition = "candidate_consumed"
-table = "RETAIL_CAMO_BY_SBPS"
-final = true
-
-[[rule]]
 match = "intel_bulletin/intel_bag/reward_upgrade"
 disposition = "candidate_consumed"
 table = "RETAIL_BULLETIN_EFFECTS"
@@ -127,6 +121,30 @@ table = "RETAIL_COMMANDERS"
 final = true
 
 # --- read in a way a text search cannot see -------------------------------------
+
+[[rule]]
+match = ["weapon/weapon_bag/behaviour/ignore_shot_blocking", "weapon/weapon_bag/behaviour/piercing", "weapon/weapon_bag/aim/post_firing_aim_time"]
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/combat/weapon_handling.rs"
+final = true
+
+[[rule]]
+match = ["ebps_*/repair_station_ext/race_list/*/info/target_info/*/unit_type", "ebps_*/repair_station_ext/race_list/*/info/target_info/*$REF"]
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/construction/repair_stations.rs"
+final = true
+
+[[rule]]
+match = ["ebps_races/sight_ext/extended_sight_target_info/$REF", "ebps_races/sight_ext/extended_sight_target_info/*/unit_type"]
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/visibility/sight_files.rs"
+final = true
+
+[[rule]]
+match = "ebps_races/line_of_sight_ext/is_shot_blocking"
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/visibility/sight_files.rs"
+final = true
 
 [[rule]]
 match = ["weapon/weapon_bag/damage_over_time/dots_*", "weapon/weapon_bag/damage_over_time/radius_m*", "weapon/weapon_bag/damage_over_time/duration_*", "weapon/weapon_bag/damage_over_time/damage_distance_table/*"]

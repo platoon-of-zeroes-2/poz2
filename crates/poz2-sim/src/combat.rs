@@ -91,6 +91,9 @@ pub mod weapon_profile;
 #[cfg(test)]
 mod weapon_profile_tests;
 pub mod weapon_cycle;
+pub mod weapon_handling;
+#[cfg(test)]
+mod weapon_handling_tests;
 #[cfg(test)]
 pub(crate) mod weapon_cycle_and_barrage_tests;
 #[cfg(test)]

@@ -2251,6 +2251,12 @@ impl TacticalAiController {
                 self.m86.count(crate::ai_ladder::Rule::OverwatchFirst);
                 continue;
             }
+            // What these find are dots on the minimap: below its rule the AI reads none, and it
+            // never acts on those of vehicles.
+            let reads_dots = self.m86.has(crate::ai_ladder::Rule::MapContacts);
+            if ability.key() == "tank_detection" || ability.key() == "spy_network" && !reads_dots {
+                continue;
+            }
             // BUG-278 (M69): a card that unlocks a base-building unit calls nothing in; the
             // AI queues the unit there, which the sim refuses until every gate is met.
             let units = crate::commander_row_units(ability);

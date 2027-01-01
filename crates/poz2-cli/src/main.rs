@@ -14,6 +14,7 @@ mod ai_evolve;
 mod ai_rubric;
 mod audit_replay;
 mod deep_audit;
+mod encyclopedia_stats;
 mod map_audit;
 mod map_check;
 mod mod_check;
@@ -543,6 +544,17 @@ enum Commands {
         #[arg(long, conflicts_with_all = ["markdown", "unit"])]
         hash: bool,
     },
+    /// Write the combat stats of your installed game for the encyclopedia of a `poz2-web` site
+    /// (`poz2-web serve --stats-json`).
+    ///
+    /// Numbers and blueprint names only: no texts, no names and no icons of the game. Mods stay
+    /// out, and anything but the unmodified retail stats is refused. Do not commit the file.
+    #[command(name = "export-encyclopedia-stats")]
+    ExportEncyclopediaStats {
+        /// Output JSON path (parent directories are created). Refuses paths inside the git repo.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// List discovered native POZ2 mods and retail Steam Workshop .sga packs
     Mods,
     /// Dump all-5-faction retail squad, building, commander, and bulletin truth as JSON.
@@ -731,6 +743,9 @@ fn main() -> Result<()> {
         let summary = truth_extract::export_truth(&vfs, &install_dir, &cli.locale, &out)?;
         truth_extract::print_summary(&summary);
         return Ok(());
+    }
+    if let Commands::ExportEncyclopediaStats { out } = &cli.command {
+        return encyclopedia_stats::export(&vfs, out);
     }
     if let Commands::IndexReplays { dir, out_dir } = &cli.command {
         let report = replay_index::index_replays(&vfs, dir, out_dir)?;
@@ -1734,6 +1749,9 @@ fn main() -> Result<()> {
         }
         Commands::ExportTruth { .. } => {
             unreachable!("export-truth is handled before the mod overlay");
+        }
+        Commands::ExportEncyclopediaStats { .. } => {
+            unreachable!("export-encyclopedia-stats is handled before the mod overlay");
         }
         Commands::IndexReplays { .. } => {
             unreachable!("index-replays is handled before the mod overlay");

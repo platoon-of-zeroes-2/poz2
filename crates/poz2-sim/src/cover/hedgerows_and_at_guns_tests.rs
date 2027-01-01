@@ -1356,7 +1356,7 @@ fn m7_mines_cost_10_munitions_and_hit_vehicles_only() {
 }
 
 #[test]
-fn schu_mines_catch_infantry_and_light_vehicles_but_not_tanks() {
+fn schu_mines_catch_infantry_light_vehicles_and_tanks() {
     let mut w = offline(Faction::Okw, Faction::Soviet);
     let (mx, mz) = (0.0, -60.0);
     let mine = build_retail(
@@ -1368,15 +1368,15 @@ fn schu_mines_catch_infantry_and_light_vehicles_but_not_tanks() {
         mz,
     );
     assert_eq!(mine.spent, (0.0, 30.0, 0.0));
+    steps(&mut w, 3.0);
     let t34 = victim(&mut w, 1, "t_34_76_squad_mp", mx, mz);
     let t34_hp = health(&w, t34);
-    steps(&mut w, 4.0);
-    assert!(
-        defense_alive(&w, mine.id),
-        "a medium tank does not set it off"
-    );
-    assert_eq!(health(&w, t34), t34_hp);
+    steps(&mut w, 0.5);
+    assert!(!defense_alive(&w, mine.id), "its file names no trigger type: a medium tank sets it off");
+    assert!((t34_hp - health(&w, t34) - 200.0).abs() < 1.0);
     put(&mut w, t34, mx + 60.0, mz);
+    let mine = build_retail(&mut w, 0, "assault_pioneer_squad_mp", "schu_mine_42_mp", mx, mz);
+    steps(&mut w, 3.0);
     let car = victim(&mut w, 1, "m3a1_scout_car_squad_mp", mx, mz);
     let hp = health(&w, car);
     steps(&mut w, 0.5);
@@ -1773,7 +1773,7 @@ fn drive_onto_mine(
     tank_sbps: &str,
     at: (f32, f32),
 ) -> (SquadId, f32, bool) {
-    steps(w, crate::construction::retail_constructions::RETAIL_MINE_ARM_SECS + 0.5);
+    steps(w, 3.0);
     assert!(defense_alive(w, id), "armed and waiting");
     let tank = victim(w, 1, tank_sbps, at.0, at.1 + 0.5);
     let hp = health(w, tank);
@@ -1794,21 +1794,14 @@ fn drive_onto_mine(
 
 #[test]
 fn heavy_at_mine_profiles_match_the_retail_archive() {
-    // `axis_riegel_43_mine_mp`: 320, infantry x0.35, `vehicle_lose_treads_or_wheels`.
-    assert_eq!(RIEGEL_43_MINE.vehicle_damage, 320.0);
-    assert!((RIEGEL_43_MINE.infantry_damage - 320.0 * 0.35).abs() < 1e-3);
-    assert_eq!(RIEGEL_43_MINE.trigger, MineTrigger::Vehicles);
-    assert_eq!(
-        RIEGEL_43_MINE.vehicle_critical,
-        MineVehicleCritical::EngineDestroyed
-    );
-    // `m20_m6_mine_mp`: 400, `vehicle_lose_treads_or_wheels`.
-    assert_eq!(M20_M6_MINE.vehicle_damage, 400.0);
-    assert_eq!(M20_M6_MINE.trigger, MineTrigger::Vehicles);
-    assert_eq!(
-        M20_M6_MINE.vehicle_critical,
-        MineVehicleCritical::EngineDestroyed
-    );
+    // `axis_riegel_43_mine_mp`: 320, infantry x0.35; `m20_m6_mine_mp`: 400.
+    let db = ArmyStatsDb::defaults();
+    let riegel = db.mine_of_row("riegel_43_mine_mp").unwrap();
+    assert_eq!(riegel.vehicle_damage(), 320.0);
+    assert!((riegel.infantry_damage() - 320.0 * 0.35).abs() < 1e-3);
+    assert_eq!(db.mine_of_row("m20_m6_at_mine_mp").unwrap().vehicle_damage(), 400.0);
+    assert_eq!(HEAVY_AT_MINE.trigger, MineTrigger::Vehicles);
+    assert_eq!(HEAVY_AT_MINE.vehicle_critical, MineVehicleCritical::EngineDestroyed);
     assert_eq!(
         ability_mine_ebp("lay_heavy_at_mine"),
         Some("halftrack_riegel_43_mine_mp")
@@ -1824,14 +1817,14 @@ fn heavy_at_mine_profiles_match_the_retail_archive() {
     for ebp in ["riegel_43_mine_mp", "halftrack_riegel_43_mine_mp"] {
         assert_eq!(
             construction_runtime(ebp),
-            ConstructionRuntime::Mine(RIEGEL_43_MINE),
+            ConstructionRuntime::Mine(HEAVY_AT_MINE),
             "{ebp}"
         );
     }
     for ebp in ["m20_m6_at_mine_mp", "m20_m6_at_mine_vet_3_mp"] {
         assert_eq!(
             construction_runtime(ebp),
-            ConstructionRuntime::Mine(M20_M6_MINE),
+            ConstructionRuntime::Mine(HEAVY_AT_MINE),
             "{ebp}"
         );
     }
@@ -1861,7 +1854,7 @@ fn riegel_43_mine_immobilizes_a_tank() {
     );
     assert_eq!(
         w.retail_construction(id).map(|p| p.runtime),
-        Some(ConstructionRuntime::Mine(RIEGEL_43_MINE)),
+        Some(ConstructionRuntime::Mine(HEAVY_AT_MINE)),
         "the 251 lays a retail Riegel 43, not a generic Teller"
     );
     let (tank, lost, ticker) = drive_onto_mine(&mut w, id, "t_34_76_squad_mp", at);
@@ -1895,7 +1888,7 @@ fn m20_m6_mine_immobilizes_a_tank() {
     );
     assert_eq!(
         w.retail_construction(id).map(|p| p.runtime),
-        Some(ConstructionRuntime::Mine(M20_M6_MINE))
+        Some(ConstructionRuntime::Mine(HEAVY_AT_MINE))
     );
     let (tank, lost, ticker) = drive_onto_mine(&mut w, id, "panzer_iv_squad_mp", at);
     assert!((lost - 400.0).abs() < 1.0, "M6 dealt {lost}");

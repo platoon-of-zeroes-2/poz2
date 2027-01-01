@@ -108,8 +108,8 @@ impl SimWorld {
     /// Whether `player_id` has what its army's snare needs: the Conscript grenade package
     /// (Soviet), an Infanterie or Leichte Mechanized Kompanie (Wehrmacht), a set-up
     /// Mechanized HQ or the research that stands in for it (OKW), both officers
-    /// or one and a command post's research (US Forces Riflemen, `player_sets`) or the Platoon Command Post (Royal Engineers, retail
-    /// `required_entity british_building_1_mp`).
+    /// or one and a command post's research (US Forces Riflemen, the snare's `requires`) or the
+    /// Platoon Command Post (Royal Engineers, retail `required_entity british_building_1_mp`).
     pub(crate) fn m60_snare_unlocked(&self, player_id: PlayerId) -> bool {
         let Some(p) = self.players.get(player_id as usize) else {
             return false;
@@ -123,8 +123,8 @@ impl SimWorld {
             crate::Faction::UsForces => {
                 let snare = crate::stats::retail_at_snare_for_squad(p.faction, "").ability;
                 let spec = self.stats.squad_kits.values().find_map(|k| k.ability(snare));
-                match spec.map(|a| a.player_sets.as_slice()) {
-                    Some(sets) if !sets.is_empty() => self.owns_a_player_set(player_id, sets),
+                match spec.map(|a| &a.requires) {
+                    Some(r) if !r.is_empty() => self.player_meets(player_id, r),
                     _ => built(&[
                         crate::BuildingKind::Barracks,
                         crate::BuildingKind::SupportDepot,

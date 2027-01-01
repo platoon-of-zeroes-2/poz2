@@ -1,12 +1,13 @@
 //! OKW vehicle mechanics from `AttribArchive.sga` (patch 4.0.24336.0): the Kubelwagen's
-//! capture, in-cover camouflage and Detection Mode, the Luchs's Vet 1 camouflage, and the
-//! sWS Supply Half-Track setting up as an OKW headquarters.
+//! capture and Detection Mode, the Luchs's Vet 1 camouflage, and the sWS Supply Half-Track
+//! setting up as an OKW headquarters.
+//!
+//! The Kubelwagen does not hide. The archive holds `kubelwagen_in_cover_auto_camouflage_mp`,
+//! but no squad, entity, upgrade or rank gives it to anything.
 
 use crate::*;
 
-/// `tiger_prowl_mp` (Luchs Vet 1 camouflage): `required_in_state in_combat_since 5.5`.
-pub const LUCHS_CAMO_OUT_OF_COMBAT_SECS: f32 = 5.5;
-/// `tiger_prowl_mp` and `kubelwagen_detection_mp` both apply `speed_maximum_modifier 0.5`.
+/// `kubelwagen_detection_mp` `speed_maximum_modifier`.
 pub const OKW_TOGGLE_SPEED_MULT: f32 = 0.5;
 /// `kubelwagen_detection_mp`: `detect_global_camouflage_radius` +20.
 pub const KUBELWAGEN_DETECTION_BONUS_M: f32 = 20.0;
@@ -34,11 +35,10 @@ impl Squad {
         self.retail_squad == "sws_halftrack_squad_mp"
     }
 
-    /// Whether this vehicle may switch [`SimCommand::ToggleVehicleCamo`] now: the Kubelwagen
-    /// always (its in-cover camouflage is always on), the Luchs from Vet 1 (`tiger_prowl_mp`
-    /// `required_squad_veterancy 1`).
+    /// Whether this vehicle may switch [`SimCommand::ToggleVehicleCamo`] now: the Luchs from
+    /// Vet 1 (`tiger_prowl_mp` `required_squad_veterancy 1`).
     pub fn can_toggle_vehicle_camo(&self) -> bool {
-        self.models > 0 && (self.is_kubelwagen() || (self.is_luchs() && self.vet_level >= 1))
+        self.models > 0 && self.is_luchs() && self.vet_level >= 1
     }
 
     /// A vehicle squad that captures territory by itself (retail
@@ -51,10 +51,9 @@ impl Squad {
             && (self.is_kubelwagen() || crate::combat::situational_modifiers::captures_alone(self))
     }
 
-    /// Speed multiplier from an OKW toggle that slows the vehicle (Luchs camouflage or
-    /// Kubelwagen Detection Mode).
+    /// Speed multiplier from the Kubelwagen's Detection Mode.
     pub fn okw_toggle_speed_mult(&self) -> f32 {
-        if (self.vehicle_camo && self.is_luchs()) || self.vehicle_detection {
+        if self.vehicle_detection {
             OKW_TOGGLE_SPEED_MULT
         } else {
             1.0
@@ -113,38 +112,6 @@ impl SimWorld {
             "DETECTION MODE OFF"
         };
         self.push_ticker(x, z, label, TickerKind::Bounce);
-    }
-
-    /// Kubelwagen and Luchs camouflage for this tick (called from the stealth step).
-    pub(crate) fn step_vehicle_camo(&mut self) {
-        let quiet_ticks = (LUCHS_CAMO_OUT_OF_COMBAT_SECS * SIM_TICK_HZ as f32).round() as u64;
-        let tick = self.tick;
-        let updates: Vec<(SquadId, bool)> = self
-            .squads
-            .values()
-            .filter(|s| s.role.is_vehicle() && (s.is_kubelwagen() || s.is_luchs()))
-            .map(|s| {
-                let active = s.models > 0 && !s.retreating && s.vehicle_camo;
-                let stationary = s.cur_speed < 0.25 && s.target_pos.is_none();
-                let hidden = active
-                    && stationary
-                    && s.stealth_reveal_ticks == 0
-                    && if s.is_kubelwagen() {
-                        // A shell hole shelters men; it does not hide a car.
-                        self.standing_cover_at(s.x, s.z) != CoverLevel::Open
-                    } else {
-                        s.vet_level >= 1
-                            && s.last_combat_tick
-                                .is_none_or(|t| tick.saturating_sub(t) >= quiet_ticks)
-                    };
-                (s.id, hidden)
-            })
-            .collect();
-        for (id, hidden) in updates {
-            if let Some(sq) = self.squads.get_mut(&id) {
-                sq.stealthed = hidden;
-            }
-        }
     }
 
     /// Whether `(x, z)` lies in territory `team` owns and supplies (retail construct

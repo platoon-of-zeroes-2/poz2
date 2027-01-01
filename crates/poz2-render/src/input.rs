@@ -9281,7 +9281,10 @@ pub fn forward_assembly_command(
     upgrade: poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade,
 ) -> Option<SimCommand> {
     let d = forward_assembly_target(world, pid, selected_defense)?;
-    if world.forward_assembly_status(d.id).upgrade.is_some() || assembly_repair_progress(world, d.id).is_some() {
+    if world.forward_assembly_status(d.id).upgrade.is_some()
+        || assembly_repair_progress(world, d.id).is_some()
+        || !world.forward_assembly_upgrade_open(pid, upgrade)
+    {
         return None;
     }
     let r = &world.players.get(pid as usize)?.resources;

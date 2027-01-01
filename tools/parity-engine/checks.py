@@ -291,90 +291,37 @@ def exclusivity(ctx):
                         paths=ctx.retail.resolve("upgrade", stem), affected=[stem])
 
 
-def _simple(node):
-    return node[0] in ("has", "other")
-
-
-def _player_upgrades(block):
-    """The names a requirement block asks of the player (not of the squad)."""
+def _joints(node):
+    """The joints ('all', 'any', 'not') a tree uses below its root."""
     out = set()
-    for value in children(block):
-        if str(get(value, "$REF")).lower().endswith("required_player_upgrade.lua"):
-            out.add(stem_of(get(value, "upgrade_name")))
-        for key in ("requirements", "requirement_table"):
-            out |= _player_upgrades(get(value, key))
+    for child in node[1:]:
+        if isinstance(child, tuple):
+            if child[0] in ("all", "any", "not"):
+                out.add(child[0])
+            out |= _joints(child)
     return out
 
 
-def _set_of(node, names):
-    """A single upgrade among `names`, or several asked for together."""
-    return node[0] == "has" and node[1] in names or node[0] == "all" and all(_set_of(c, names) for c in node[1:])
-
-
-def _lost_shape(block, sets_read=False):
-    """Why two flat lists, met by any one owned upgrade, cannot say what this tree says.
-
-    `sets_read`: POZ2 also keeps a choice between whole sets of player upgrades."""
-    node = tree(block)
-    asked = _player_upgrades(block) if sets_read else set()
-    reasons = set()
-
-    def look(part, negated):
-        kind = part[0]
-        if kind == "not":
-            inner = part[1]
-            while inner[0] in ("all", "any") and len(inner) == 2:
-                inner = inner[1]
-            if inner[0] == "all" and sum(child[0] == "has" for child in inner[1:]) > 1:
-                reasons.add("forbids a combination")
-            look(inner, True)
-        elif kind == "any":
-            if len(part) > 2 and any(not _simple(child) for child in part[1:]) and not negated \
-                    and not (sets_read and all(_set_of(child, asked) for child in part[1:])):
-                reasons.add("a choice between groups")
-            for child in part[1:]:
-                look(child, negated)
-        elif kind == "all":
-            for child in part[1:]:
-                look(child, negated)
-    look(node, False)
-    # Several player upgrades asked for together: the judge accepts any one of them. Those
-    # with a "display" reason are kept apart and all enforced.
-    joint = {stem_of(get(value, "upgrade_name")) for value in children(block)
-             if str(get(value, "$REF")).lower().endswith("required_player_upgrade.lua")
-             and get(value, "is_present") is not False and "display" not in (get(value, "reason") or "")}
-    if len(joint) > 1:
-        reasons.add("needs several upgrades at once")
-    return sorted(reasons)
-
-
-def flattened_trees(ctx):
-    rule = ctx.structure["flattener"]
-    site, _ = ctx.source.function(rule["function"], rule["crate"])
-    judge, _ = ctx.source.function(rule["judge"], rule["crate"])
-    if not site or not judge:
-        ctx.missing_symbol("requirement flattener", rule["function"] if not site else rule["judge"])
+def requirement_trees(ctx):
+    """POZ2 keeps the whole tree of a file. This notices when its judge loses a joint of it."""
+    rule = ctx.structure["requirement_tree"]
+    site, body = ctx.source.function(rule["judge"], rule["crate"], near=rule["file"])
+    if not site:
+        ctx.missing_symbol("requirement tree", rule["judge"])
+        return
+    lost = {joint for joint, name in rule["joints"].items() if name not in body}
+    if not lost:
         return
     for kind, bag in (("upgrade", "upgrade_bag"), ("abilities", "ability_bag")):
-        lost = {}
-        total = 0
-        sets_read = kind == "abilities" and bool(ctx.source.mentions("player_sets", (rule["crate"],)))
-        for path in ctx.graph.reachable(kind, playable=True):
-            block = get(ctx.retail.table(path), bag, "requirements")
-            total += bool(block)
-            why = _lost_shape(block, sets_read)
-            if why:
-                lost[path] = {"why": why, "tree": words(tree(block))}
-        if lost:
-            count = Counter(why for row in lost.values() for why in row["why"])
+        trees = {path: tree(get(ctx.retail.table(path), bag, "requirements")) for path in ctx.graph.reachable(kind, playable=True)}
+        wrong = {path: words(node) for path, node in trees.items() if _joints(node) & lost}
+        if wrong:
             ctx.add("structure", f"flattened-requirements-{kind}", "upgrade-requirement-graphs",
-                    f"{len(lost)} of {total} {'ability' if kind == 'abilities' else kind} requirement trees say more than "
-                    "a list of needed names and a list of forbidden names can: "
-                    + ", ".join(f"{why} ({n})" for why, n in count.most_common())
-                    + f". `{rule['function']}` keeps only the two lists and `{rule['judge']}` accepts any one owned upgrade.",
-                    {"file": next(iter(lost)), "path": f"{bag}/requirements",
-                     "value": {stem_of(path): row for path, row in lost.items()}},
-                    {"site": site, "value": f"two flat lists, judged at {judge}"}, paths=lost, confidence="suspect")
+                    f"{len(wrong)} {'ability' if kind == 'abilities' else kind} requirement trees use "
+                    + " and ".join(f"`{joint}`" for joint in sorted(lost)) + f", which `{rule['judge']}` does not answer.",
+                    {"file": next(iter(wrong)), "path": f"{bag}/requirements",
+                     "value": {stem_of(path): text for path, text in wrong.items()}},
+                    {"site": site, "value": "a judge of requirement trees"}, paths=wrong)
 
 
 def directional(ctx):
@@ -1017,7 +964,7 @@ def prose_census(ctx):
 
 
 def structure(ctx):
-    for check in (exclusivity, flattened_trees, directional, hardpoints, weapon_swaps, props, shared_timers,
+    for check in (exclusivity, requirement_trees, directional, hardpoints, weapon_swaps, props, shared_timers,
                   capture, suppression, priority, tuning, text):
         check(ctx)
 

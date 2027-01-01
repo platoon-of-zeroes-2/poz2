@@ -10,8 +10,8 @@
 //!   the turret follows it on the way there. With Prioritize Vehicles on and only infantry
 //!   about, the main gun stays silent but the turret turns the coaxial gun on them
 //!   ([`SimWorld::point_to_look_at`]).
-//! * **Idle turrets.** [`TURRET_IDLE_SECS`] after its gun was last laid (retail
-//!   `aim/post_firing_aim_time` 4 of the tank guns) a turret goes back to straight ahead at
+//! * **Idle turrets.** Its gun's own `aim/post_firing_aim_time` after it was last laid (4 s
+//!   for most tank guns, 2 for the Comet's, 1 for an armored car's) a turret goes back to straight ahead at
 //!   [`IDLE_TRAVERSE_SHARE`] of its traverse, and stays there with the hull.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
@@ -21,8 +21,15 @@ use crate::vehicles::vehicle_secondary_weapons::SecondaryMount;
 use crate::{dist_sq, wrap_angle, OrderKind, SimWorld, Squad, SIM_TICK_HZ};
 use poz2_map::portable_math::PortableMath;
 
-/// How long (s) a turret keeps looking where it last aimed.
+/// How long (s) a turret keeps looking where it last aimed, when its gun's file is not read:
+/// what most tank guns have.
 pub const TURRET_IDLE_SECS: f32 = 4.0;
+
+/// How long (s) the turret of `sq` keeps looking where it last aimed.
+fn idle_secs(sq: &Squad) -> f32 {
+    sq.weapon.handling.map_or(TURRET_IDLE_SECS, |h| h.post_firing_aim_secs)
+}
+
 /// The share of its traverse rate an idle turret comes back to the front at.
 pub const IDLE_TRAVERSE_SHARE: f32 = 0.5;
 /// An idle turret this close (rad) to straight ahead is there.
@@ -43,7 +50,13 @@ fn has_turret(sq: &Squad) -> bool {
 fn coaxial_reach(sq: &Squad) -> Option<f32> {
     sq.secondary_weapons
         .iter()
-        .filter(|s| s.mount == SecondaryMount::Coaxial)
+        // Neither a gun that is not bought yet nor one that turns by itself.
+        .filter(|s| sq.secondary_fitted(s) && crate::vehicle_arcs::weapon_arc_deg(&s.weapon).is_some())
+        .filter(|s| match s.heading {
+            // It hangs on the main gun and looks the same way.
+            Some(rest) => s.parent == Some(sq.main_hardpoint()) && rest.abs() < std::f32::consts::FRAC_PI_2,
+            None => s.mount == SecondaryMount::Coaxial,
+        })
         .map(|s| s.weapon.range_far)
         .reduce(f32::max)
 }
@@ -92,12 +105,12 @@ impl SimWorld {
 
     /// One tick of the turrets nobody lays: back to straight ahead after a while.
     pub(crate) fn return_idle_turrets(&mut self) {
-        let wait = (TURRET_IDLE_SECS * SIM_TICK_HZ as f32) as u16;
         let tick = self.tick;
         for sq in self.squads.values_mut() {
             if sq.models == 0 || !has_turret(sq) {
                 continue;
             }
+            let wait = (idle_secs(sq) * SIM_TICK_HZ as f32) as u16;
             let idle = &mut sq.gun_crew.turret_idle_ticks;
             *idle = idle.saturating_add(1);
             let fired_lately = sq

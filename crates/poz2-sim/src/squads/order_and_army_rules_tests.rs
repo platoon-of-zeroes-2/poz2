@@ -596,6 +596,10 @@ fn conscript_tripwire_flare_needs_vet_one_and_lights_the_intruder() {
         }],
     );
     assert_eq!(w.tripwire_flares.len(), 1);
+    // The wire just set arms first (`flare_mine_mp` `initial_delay_seconds`).
+    let arming = w.tripwire_flares[0].arming_secs;
+    assert!(arming > 0.0);
+    steps(&mut w, arming + 0.25, &mut BTreeSet::new());
 
     let foe = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
     put(&mut w, foe, 2.0, -59.0);

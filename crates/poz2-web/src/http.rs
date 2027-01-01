@@ -1,5 +1,5 @@
 //! HTTP side: the pages, the report form's intake, the project's GitHub issues, the
-//! leaderboards and the Steam sign-in that links a player key.
+//! leaderboards, the encyclopedia and the Steam sign-in that links a player key.
 //!
 //! A report can only be added. There is deliberately no endpoint that shows, changes or deletes
 //! one: anybody can write a report, nobody has looked at it yet, and its screenshots and logs
@@ -8,11 +8,12 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::FormRejection;
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State,
@@ -22,7 +23,9 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::Semaphore;
 
+use crate::encyclopedia::{COVERS, Catalog, Codex, Corner, DUEL_RANGE, Duel, Source};
 use crate::github::{self, IssueBoard, IssueSource};
 use crate::https;
 use crate::identity::{self, Identity, LinkRefusal, Linked, RemoveRefusal, SignIn, clean_name};
@@ -45,6 +48,8 @@ const APP_CSS: &str = include_str!("assets/app.css");
 const APP_JS: &str = include_str!("assets/app.js");
 const LADDER_HTML: &str = include_str!("assets/ladder.html");
 const LADDER_JS: &str = include_str!("assets/ladder.js");
+const ENCYCLOPEDIA_HTML: &str = include_str!("assets/encyclopedia.html");
+const ENCYCLOPEDIA_JS: &str = include_str!("assets/encyclopedia.js");
 const LINK_HTML: &str = include_str!("assets/link.html");
 const ADMIN_HTML: &str = include_str!("assets/admin.html");
 const LINK_ABOUT: &str = include_str!("assets/link_about.html");
@@ -64,9 +69,10 @@ const FONTS: [(&str, &str, &[u8]); 5] = [
 const HERO_IMAGE: &str = "main-menu.jpg";
 
 /// The navigation bar's links: path, text.
-const NAV: [(&str, &str); 5] = [
+const NAV: [(&str, &str); 6] = [
     ("/", "Home"),
     ("/ladder", "Ladder"),
+    ("/encyclopedia", "Encyclopedia"),
     ("/link", "Link Steam"),
     ("/bugs", "Report a Bug"),
     ("https://github.com/platoon-of-zeroes/poz2", "GitHub"),
@@ -96,6 +102,11 @@ const MAX_FIELD_NAME: usize = 64;
 /// Largest text field, in bytes.
 const MAX_TEXT_FIELD: usize = 64 * 1024;
 
+/// Duels fought at the same time, each on a thread or more of its own.
+const DUELS_AT_ONCE: usize = 2;
+/// How long a duel waits for its turn.
+const DUEL_QUEUE: Duration = Duration::from_secs(4);
+
 #[derive(Clone, Copy, Debug)]
 pub struct AppConfig {
     pub limits: Limits,
@@ -103,6 +114,12 @@ pub struct AppConfig {
     pub reading: Limits,
     /// How often one address may start a Steam sign-in.
     pub linking: Limits,
+    /// How often one address may let two units fight in the encyclopedia.
+    pub dueling: Limits,
+    /// What the encyclopedia shows.
+    pub codex: Codex,
+    /// How long those fights may take (longer answers 503).
+    pub duel_timeout: Duration,
     /// Largest accepted request body (larger answers 413).
     pub max_body_bytes: usize,
     /// How long a report may take to arrive (longer answers 408), so a client that trickles
@@ -116,6 +133,9 @@ impl Default for AppConfig {
             limits: Limits::default(),
             reading: Limits::reading(),
             linking: Limits::linking(),
+            dueling: Limits::dueling(),
+            codex: Codex::default(),
+            duel_timeout: Duration::from_secs(8),
             max_body_bytes: 20 * 1024 * 1024,
             body_timeout: Duration::from_secs(120),
         }
@@ -155,6 +175,8 @@ struct AppState {
     linkers: Mutex<RateLimiter>,
     sign_ins: PendingSignIns,
     passes: DevicePasses,
+    duellists: Mutex<RateLimiter>,
+    arena: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +272,8 @@ pub fn site_with_metrics(
         linkers: Mutex::new(RateLimiter::new(cfg.linking)),
         sign_ins: PendingSignIns::default(),
         passes: DevicePasses::default(),
+        duellists: Mutex::new(RateLimiter::new(cfg.dueling)),
+        arena: Arc::new(Semaphore::new(DUELS_AT_ONCE)),
     });
     Router::new()
         .route("/", get(home))
@@ -276,6 +300,14 @@ pub fn site_with_metrics(
         .route("/api/ladder", get(ladder_board))
         .route("/api/ladder/player", get(ladder_player))
         .route("/api/matches", get(ladder_matches))
+        .route("/encyclopedia", get(encyclopedia_page))
+        .route(
+            "/encyclopedia.js",
+            get(|| async { asset(ENCYCLOPEDIA_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route("/api/encyclopedia/units", get(encyclopedia_units))
+        .route("/api/encyclopedia/units/{id}", get(encyclopedia_unit))
+        .route("/api/encyclopedia/duel", get(encyclopedia_duel))
         .route("/link", get(link_page))
         .route("/link/start", get(steam_start))
         .route("/link/devices/remove", post(remove_device).fallback(|| async { Redirect::to("/link") }))
@@ -327,6 +359,8 @@ pub async fn serve(
     if !https::tls_cpu_supported() {
         eprintln!("poz2-web: warning: this CPU lacks the AES/AVX2 features HTTPS needs; Steam sign-ins and the GitHub issues will fail");
     }
+    // The encyclopedia is worked out before anybody asks for it.
+    std::thread::Builder::new().name("encyclopedia".into()).spawn(move || drop(cfg.codex.catalog().index()))?;
     let issues = Arc::new(IssueBoard::open(store.root()));
     github::watch(issues.clone(), github.clone())?;
     let metrics = Arc::new(WebMetrics::open(store.root()));
@@ -954,6 +988,193 @@ async fn ladder_matches(State(st): State<Shared>, headers: HeaderMap, peer: Peer
         Ok(json_no_store(json!({ "matches": matches })))
     };
     answer.await.unwrap_or_else(|res: Response| res)
+}
+
+/// Under the encyclopedia's headline: whose numbers these are.
+fn codex_note(source: Source) -> &'static str {
+    match source {
+        Source::Estimates => {
+            "<strong>These are estimates, not the retail game&rsquo;s values.</strong> This site has no game files, so \
+             POZ2&rsquo;s combat rules run here on its built-in stand-in tables. The Encyclopedia inside POZ2 reads the \
+             real values from your own copy of Company of Heroes 2."
+        }
+        Source::Retail => {
+            "<strong>Real Company of Heroes 2 combat stats</strong>, powered by POZ2&rsquo;s deterministic simulation. \
+             Asset-free."
+        }
+    }
+}
+
+/// The encyclopedia's page. A link to a unit or to a comparison carries its name into the title
+/// and the preview that chats make of it: the catalog's name, never the words of the address.
+async fn encyclopedia_page(State(st): State<Shared>, uri: Uri) -> Response {
+    static PAGE: LazyLock<String> = LazyLock::new(|| with_frame(ENCYCLOPEDIA_HTML, "/encyclopedia"));
+    let query = query_pairs(&uri);
+    let codex = st.cfg.codex;
+    let found = blocking(move || {
+        let catalog = codex.catalog();
+        let unit = |key: &str| {
+            let (_, id) = query.iter().find(|(k, _)| k == key)?;
+            catalog.find(id).map(|at| &catalog.units()[at])
+        };
+        Ok((codex_note(catalog.source()), ["unit", "a", "b"].map(unit)))
+    });
+    let (note, units) = match found.await {
+        Ok(found) => found,
+        Err(res) => return res,
+    };
+    let (title, about) = match units.map(|unit| unit.map(|u| u.name.as_str())) {
+        [_, Some(a), Some(b)] => (
+            format!("{a} vs {b}"),
+            format!("{a} against {b}: cost, health, armor and damage over range side by side, and a simulated duel."),
+        ),
+        [_, Some(unit), None] | [_, None, Some(unit)] | [Some(unit), None, None] => (
+            unit.to_string(),
+            format!("{unit}: cost, health, armor, weapons and damage over range, by veterancy, cover and losses."),
+        ),
+        _ => (
+            "Unit Encyclopedia".to_string(),
+            "Every unit of the five armies: cost, health, armor, weapons and damage over range, and any two of \
+             them compared."
+                .to_string(),
+        ),
+    };
+    let [unit, a, b] = units.map(|unit| unit.map_or("", |u| u.id.as_str()));
+    let marks =
+        [("<!--title-->", title.as_str()), ("<!--about-->", &about), ("<!--unit-->", unit), ("<!--a-->", a), ("<!--b-->", b)];
+    page(marks.iter().fold(PAGE.replace("<!--note-->", note), |html, (mark, text)| html.replace(mark, &escape_html(text))))
+}
+
+/// JSON that only a new version of the site changes: a browser that has it is told so.
+fn kept_json(headers: &HeaderMap, body: Bytes) -> Response {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    body.hash(&mut hash);
+    let tag = format!("\"{:016x}\"", hash.finish());
+    let known = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
+    // A proxy that compresses the answer marks the tag as weak.
+    let same = known.is_some_and(|tags| tags.split(',').any(|t| t.trim().trim_start_matches("W/") == tag));
+    let mut res = if same { StatusCode::NOT_MODIFIED.into_response() } else { asset(body, "application/json") };
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if let Ok(tag) = HeaderValue::from_str(&tag) {
+        res.headers_mut().insert(header::ETAG, tag);
+    }
+    res
+}
+
+async fn encyclopedia_units(State(st): State<Shared>, headers: HeaderMap) -> Response {
+    let codex = st.cfg.codex;
+    match blocking(move || Ok(codex.catalog().index())).await {
+        Ok(index) => kept_json(&headers, index),
+        Err(res) => res,
+    }
+}
+
+async fn encyclopedia_unit(State(st): State<Shared>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let codex = st.cfg.codex;
+    let found = blocking(move || {
+        let catalog = codex.catalog();
+        Ok(catalog.find(&id).map(|at| catalog.stances(at)))
+    });
+    match found.await {
+        Ok(Some(unit)) => kept_json(&headers, unit),
+        Ok(None) => error(StatusCode::NOT_FOUND, "no such unit"),
+        Err(res) => res,
+    }
+}
+
+/// The duel that `query` asks for: `a` and `b`, `range` in whole metres or `closing`, and for
+/// either side `vet_a`, `cover_a` and `models_a`.
+fn asked_duel(catalog: &Catalog, query: &Pairs) -> Result<Duel, String> {
+    let get = |key: &str| query.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+    let number = |key: &str, least: u32, most: u32, usual: u32| match get(key).map(str::parse::<u32>) {
+        None => Ok(usual),
+        Some(Ok(n)) if (least..=most).contains(&n) => Ok(n),
+        Some(_) => Err(format!("{key} is a whole number from {least} to {most}")),
+    };
+    let side = |side: &str| {
+        let at = get(side).and_then(|id| catalog.find(id)).ok_or(format!("{side} is not a unit of the encyclopedia"))?;
+        let unit = &catalog.units()[at];
+        let cover = get(&format!("cover_{side}")).unwrap_or(COVERS[0].0);
+        let models = unit.unit.models.max(1);
+        Ok::<_, String>(Corner {
+            unit: at,
+            vet: number(&format!("vet_{side}"), 0, unit.max_vet().into(), 0)? as u8,
+            cover: COVERS.iter().position(|(id, _)| *id == cover).ok_or(format!("cover_{side} is open, light or heavy"))?,
+            models: number(&format!("models_{side}"), 1, models, models)?,
+        })
+    };
+    let range = match get("range") {
+        Some("closing") => None,
+        _ => Some(number("range", *DUEL_RANGE.start(), *DUEL_RANGE.end(), 15)?),
+    };
+    Ok(Duel { sides: [side("a")?, side("b")?], range })
+}
+
+/// Ends the fights when nobody waits for them any more.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Two units fight twenty times. A duel somebody has asked for before is answered from memory;
+/// a new one counts against the limits, waits for its turn and is stopped when it takes too long
+/// or the visitor leaves.
+async fn encyclopedia_duel(State(st): State<Shared>, headers: HeaderMap, peer: Peer, uri: Uri) -> Response {
+    let answer = async {
+        let ip = client_ip(&headers, peer.map(|p| p.0.0));
+        let asked = st.readers.lock().unwrap_or_else(|e| e.into_inner()).attempt(ip, Instant::now());
+        asked.map_err(|r| refused(&r, "too many requests; try again in a minute"))?;
+        let query = query_pairs(&uri);
+        let codex = st.cfg.codex;
+        let (duel, known) = blocking(move || {
+            let catalog = codex.catalog();
+            Ok(asked_duel(catalog, &query).map(|duel| (duel, catalog.fought(&duel))))
+        })
+        .await?
+        .map_err(|why| error(StatusCode::BAD_REQUEST, why))?;
+        if let Some(report) = known {
+            return Ok(report);
+        }
+        {
+            let mut limiter = st.duellists.lock().unwrap_or_else(|e| e.into_inner());
+            limiter.attempt(ip, Instant::now()).map_err(|r| refused(&r, "too many duels; try again in a minute"))?;
+            limiter.saved(Instant::now());
+        }
+        let busy = || unavailable("the proving ground is busy; try again in a few seconds");
+        let turn = tokio::time::timeout(DUEL_QUEUE, st.arena.clone().acquire_owned()).await;
+        let turn = turn.map_err(|_| busy())?.map_err(|_| busy())?;
+        let stop = StopOnDrop(Arc::default());
+        let flag = stop.0.clone();
+        let fight = tokio::task::spawn_blocking(move || {
+            // Held until the fights are really over, not until somebody gives up on them.
+            let _turn = turn;
+            codex.catalog().fight(&duel, &flag)
+        });
+        match tokio::time::timeout(st.cfg.duel_timeout, fight).await {
+            Ok(Ok(Ok(report))) => Ok(report),
+            Ok(Ok(Err(e))) => Err(error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string())),
+            Ok(Err(e)) => Err(internal(e)),
+            Err(_) => Err(unavailable("these two take too long to fight it out here; try another distance")),
+        }
+    };
+    match answer.await {
+        Ok(report) => {
+            let mut res = asset(report, "application/json");
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(res) => res,
+    }
+}
+
+fn unavailable(msg: &str) -> Response {
+    let mut res = error(StatusCode::SERVICE_UNAVAILABLE, msg);
+    res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    res
 }
 
 /// `text` as a site address: `http://` or `https://`, a host and maybe a port, nothing more.

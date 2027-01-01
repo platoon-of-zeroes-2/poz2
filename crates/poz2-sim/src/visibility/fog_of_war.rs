@@ -35,7 +35,6 @@ pub enum SightSource {
     Defense,
     Recon,
     Linger,
-    RadioBeacon,
     Aircraft,
     Flare,
 }
@@ -97,18 +96,18 @@ impl SimWorld {
                 push(
                     p.hq_x,
                     p.hq_z,
-                    crate::HQ_VISION_M,
+                    self.hq_sight_m(p.id),
                     SightSource::Headquarters,
                     true,
                 );
             }
         }
         for b in &self.buildings {
-            if b.team == team && b.hp > 0.0 {
+            if b.team == team {
                 push(
                     b.x,
                     b.z,
-                    crate::visibility::static_vision::building_vision_m(b.kind),
+                    self.building_sight_m(b),
                     SightSource::Building,
                     true,
                 );
@@ -129,7 +128,7 @@ impl SimWorld {
             if d.team == team
                 && !d.destroyed
                 && d.build_progress >= 0.999
-                && let Some(r) = crate::base::bunker_upgrades::defense_vision_m(d)
+                && let Some(r) = self.defense_vision_m(d)
             {
                 push(d.x, d.z, r, SightSource::Defense, true);
             }
@@ -151,17 +150,6 @@ impl SimWorld {
                     c.z,
                     crate::combat::fleeing_crew::FLEEING_CREW_SIGHT_M,
                     SightSource::Squad,
-                    true,
-                );
-            }
-        }
-        for b in &self.radio_beacons {
-            if b.team == team && b.is_built() {
-                push(
-                    b.x,
-                    b.z,
-                    crate::retail_mechanics::RADIO_BEACON_SIGHT_RADIUS_M,
-                    SightSource::RadioBeacon,
                     true,
                 );
             }

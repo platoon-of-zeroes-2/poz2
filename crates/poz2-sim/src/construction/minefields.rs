@@ -10,6 +10,7 @@
 
 use poz2_map::portable_math::PortableMath;
 use crate::*;
+use crate::construction::mine_profile::MineBlast;
 use crate::protocol::{FieldDefenseKind, SquadRole};
 
 /// Teller mine (`ebps/races/german/buildings/defensive_structure/teller_mine_mp`): 50 MU.
@@ -18,34 +19,12 @@ pub const TELLER_MINE_COST_MUN: f32 = 50.0;
 pub const TELLER_MINE_BUILD_SECS: f32 = 30.0;
 /// `health_ext/hitpoints` 20.
 pub const TELLER_MINE_HP: f32 = 20.0;
-/// `weapon/axis/explosive_weapons/mines/teller_mine_mp` damage 400 (penetration 1000).
-pub const TELLER_MINE_DAMAGE: f32 = 400.0;
 /// A vehicle hull within this distance of the mine sets it off (m); retail
 /// `mine_ext/trigger_type vehicle`, `detonate_radius` 0.01 against the vehicle's footprint.
 pub const TELLER_MINE_TRIGGER_M: f32 = 2.5;
 /// `on_penetrated_actions` vs vehicle: 100% `vehicle_damage_engine` (lasts until repaired;
 /// the sim's engine-damage timer is set this long).
 pub const TELLER_MINE_ENGINE_SNARE_SECS: f32 = 600.0;
-/// A land mine (Soviet, British and US Forces alike): `weapon_bag/damage`
-/// 200 of `weapon/soviet/explosive_weapons/mines/tm-35_mine_mp` and of `usf_mine_mp`, on
-/// infantry and vehicles alike.
-pub const LAND_MINE_DAMAGE: f32 = 200.0;
-/// `weapon_bag/area_effect/area_info/radius` 5 of the same two files.
-pub const LAND_MINE_BLAST_RADIUS_M: f32 = 5.0;
-/// `area_effect/damage_max_members_per_squad` 2 and `area_effect/distance` 1.5, 2 and 2.5 m,
-/// all at full damage: a blast hurts at most two soldiers of a squad, within 2.5 m.
-pub(crate) const LAND_MINE_BLAST: crate::stats::AoeProfile = crate::stats::AoeProfile {
-    near_frac: 0.3,
-    mid_frac: 0.4,
-    far_frac: 0.5,
-    near_mult: 1.0,
-    mid_mult: 1.0,
-    far_mult: 1.0,
-    max_members: 2,
-};
-/// Every mine: `mine_ext/initial_delay_seconds` 2.5 before it is armed.
-pub const MINE_ARM_SECS: f32 = 2.5;
-
 /// Segments ("squares") one S-mine field order lays.
 pub const SMINE_FIELD_SQUARES: u8 = 4;
 /// Price of one patch: `mine_field_mp` and `mine_field_westgerman_mp` `cost_ext` 15 MU.
@@ -63,12 +42,6 @@ pub const SMINE_MINES_PER_SQUARE: u8 = 4;
 pub const SMINE_SQUARE_SPACING_M: f32 = 7.0;
 /// Infantry within half a segment of its centre walks onto one of its four mines (m).
 pub const SMINE_TRIGGER_M: f32 = 3.5;
-/// One S-mine (`weapon/axis/explosive_weapons/mines/axis_mine_anti_personnel_mp`): damage 40,
-/// `area_effect` radius 5 with distance 1.25 / 2.5 / 3.75 and damage x1 / 1 / 1,
-/// `suppression/amount` 0.2 (penetration 5: infantry only in practice).
-pub const SMINE_BLAST_RADIUS_M: f32 = 5.0;
-pub const SMINE_DAMAGE: f32 = 40.0;
-pub const SMINE_SUPPRESSION: f32 = 0.2;
 /// `mine_field_mp` / `mine_field_mine_mp` `health_ext/hitpoints` 20.
 pub const SMINE_FIELD_HP: f32 = 20.0;
 /// One mine of a segment goes off per tick: each is its own entity.
@@ -216,25 +189,29 @@ impl SimWorld {
         self.trigger_smine_fields();
     }
 
-    /// Every mine arms [`MINE_ARM_SECS`] after it is laid (`mine_ext/initial_delay_seconds`).
+    /// Every mine arms `mine_ext/initial_delay_seconds` after it is laid.
     fn arm_new_mines(&mut self) {
-        let at = self.tick + (MINE_ARM_SECS * SIM_TICK_HZ as f32).round() as u64;
+        let mut laid: Vec<(u32, u8, u64)> = Vec::new();
         for d in &self.field_defenses {
-            if d.destroyed {
+            if d.destroyed || d.build_progress < 0.999 || !d.kind.is_mine() {
                 continue;
             }
-            match d.kind {
-                FieldDefenseKind::TellerMine if d.build_progress >= 0.999 => {
-                    self.m22.mine_armed_at.entry((d.id, 0)).or_insert(at);
-                }
-                FieldDefenseKind::SMineField if d.build_progress >= 0.999 => {
-                    for i in 0..d.square_mines.len() as u8 {
-                        self.m22.mine_armed_at.entry((d.id, i)).or_insert(at);
-                    }
-                }
-                _ => {}
-            }
+            let at = self.tick + (self.mine_profile(d).arm_secs * SIM_TICK_HZ as f32).round() as u64;
+            let squares = if d.kind == FieldDefenseKind::SMineField { d.square_mines.len() as u8 } else { 1 };
+            laid.extend((0..squares).map(|i| (d.id, i, at)));
         }
+        for (id, square, at) in laid {
+            self.m22.mine_armed_at.entry((id, square)).or_insert(at);
+        }
+    }
+
+    /// Take the mine `id` out of the ground.
+    pub(crate) fn spend_mine(&mut self, id: u32) {
+        if let Some(d) = self.field_defenses.iter_mut().find(|d| d.id == id) {
+            d.destroyed = true;
+            d.hp = 0.0;
+        }
+        self.m22.mine_armed_at.retain(|&(mine, _), _| mine != id);
     }
 
     /// Whether mine `(defense_id, square)` has armed.
@@ -246,63 +223,52 @@ impl SimWorld {
     }
 
     fn trigger_teller_mines(&mut self) {
-        let hits: Vec<(u32, SquadId)> = self
+        let hits: Vec<u32> = self
             .field_defenses
             .iter()
             .filter(|d| {
                 !d.destroyed && d.kind == FieldDefenseKind::TellerMine && d.build_progress >= 0.999
             })
             .filter(|d| self.mine_armed(d.id, 0))
-            .filter_map(|d| {
+            .filter(|d| {
                 self.squads
                     .values()
-                    .filter(|s| {
+                    .any(|s| {
                         s.team != d.team
                             && s.models > 0
-                            && s.role.is_vehicle()
+                            && Self::retail_mine_trips(self.mine_profile(d).trigger, s)
                             && s.boarded_in.is_none()
                             && dist_sq(s.x, s.z, d.x, d.z)
                                 <= TELLER_MINE_TRIGGER_M * TELLER_MINE_TRIGGER_M
                     })
-                    .map(|s| s.id)
-                    .next()
-                    .map(|sid| (d.id, sid))
             })
+            .map(|d| d.id)
             .collect();
-        for (did, sid) in hits {
-            self.detonate_teller_mine(did, sid);
+        for did in hits {
+            self.detonate_teller_mine(did);
         }
     }
 
-    fn detonate_teller_mine(&mut self, defense_id: u32, victim: SquadId) {
-        let Some((x, z, owner, label)) = self
-            .field_defenses
-            .iter_mut()
-            .find(|d| d.id == defense_id && !d.destroyed)
-            .map(|d| {
-                d.destroyed = true;
-                d.hp = 0.0;
-                (
-                    d.x,
-                    d.z,
-                    d.owner,
-                    d.kind.display_name(d.faction).to_string(),
-                )
-            })
-        else {
+    fn detonate_teller_mine(&mut self, defense_id: u32) {
+        let Some(d) = self.field_defenses.iter().find(|d| d.id == defense_id && !d.destroyed) else {
             return;
         };
-        let source = DamageSource::labeled(owner, label, SquadRole::Pioneer, false);
-        let wiped = self.hurt_and_record(victim, TELLER_MINE_DAMAGE, &source);
+        let (x, z) = (d.x, d.z);
+        let label = d.kind.display_name(d.faction).to_string();
+        let blast = MineBlast {
+            mine: self.mine_profile(d).clone(),
+            at: (x, z),
+            team: Some(d.team),
+            source: DamageSource::labeled(d.owner, label, SquadRole::Pioneer, false),
+        };
+        self.spend_mine(defense_id);
         let mut crits = Vec::new();
-        if let Some(sq) = self.squads.get_mut(&victim) {
+        for (sid, _) in self.blow_mine(&blast) {
+            let Some(sq) = self.squads.get_mut(&sid) else { continue };
             let snare = (TELLER_MINE_ENGINE_SNARE_SECS * SIM_TICK_HZ as f32).round() as u32;
             sq.engine_damaged_ticks = sq.engine_damaged_ticks.max(snare);
             sq.engine_damaged = true;
             crits.push((sq.x, sq.z));
-        }
-        if wiped {
-            self.cleanup_dead_squads(vec![victim]);
         }
         for (cx, cz) in crits {
             self.push_ticker(cx, cz, "ENGINE DAMAGED!", TickerKind::Critical);
@@ -446,55 +412,19 @@ impl SimWorld {
     }
 
     fn detonate_smine(&mut self, x: f32, z: f32, owner: PlayerId, label: String) {
-        let source = DamageSource::labeled(owner, label, SquadRole::Pioneer, false);
-        let team = self.players.get(owner as usize).map(|p| p.team);
-        let victims: Vec<SquadId> = self
-            .squads
-            .values()
-            .filter(|s| {
-                Some(s.team) != team
-                    && s.models > 0
-                    && s.role.is_infantry()
-                    && !s.role.is_vehicle()
-                    && s.boarded_in.is_none()
-                    && dist_sq(s.x, s.z, x, z) <= (SMINE_BLAST_RADIUS_M + 2.0).powi(2)
-            })
-            .map(|s| s.id)
-            .collect();
-        let profile = stats::AoeProfile {
-            near_frac: 0.25,
-            mid_frac: 0.5,
-            far_frac: 0.75,
-            mid_mult: 0.6,
-            far_mult: 0.3,
-            max_members: -1,
-            near_mult: 1.0,
-        };
-        let tick = self.tick;
-        let mut dead = Vec::new();
-        for sid in victims {
-            if let Some(sq) = self.squads.get_mut(&sid) {
-                sq.receive_suppression(SMINE_SUPPRESSION, tick);
-            }
-            if self.blast_and_record(
-                sid,
-                x,
-                z,
-                SMINE_BLAST_RADIUS_M,
-                SMINE_DAMAGE,
-                &profile,
-                &source,
-            ) {
-                dead.push(sid);
-            }
-        }
-        self.cleanup_dead_squads(dead);
-        let boom = ExplosionEvent {
-            x,
-            z,
-            radius: SMINE_BLAST_RADIUS_M,
-            remaining_secs: 0.6,
-        };
+        let (faction, team) = self
+            .players
+            .get(owner as usize)
+            .map_or((Faction::Wehrmacht, None), |p| (p.faction, Some(p.team)));
+        let mine = self.stats.retail_mine(faction, FieldDefenseKind::SMineField, None).clone();
+        let radius = mine.radius;
+        self.blow_mine(&MineBlast {
+            mine,
+            at: (x, z),
+            team,
+            source: DamageSource::labeled(owner, label, SquadRole::Pioneer, false),
+        });
+        let boom = ExplosionEvent { x, z, radius, remaining_secs: 0.6 };
         self.explosions.push(boom);
         self.last_explosions.push(boom);
         self.push_ticker(x, z, "S-MINE!", TickerKind::Critical);

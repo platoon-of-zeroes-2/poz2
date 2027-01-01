@@ -10,8 +10,7 @@ use crate::ai_snares_and_mines::retreats;
 use crate::ai_capture_discipline::{fights_on_foot, own};
 use crate::ai_meta::Size;
 use crate::ai_observed_enemies::RetreatPointKind;
-use crate::combat::captured_weapons::is_raketenwerfer;
-use crate::okw_scouting::{KUBELWAGEN_DETECTION_VET, MinimapContact, RAK_NET_STEM};
+use crate::okw_scouting::{KUBELWAGEN_DETECTION_VET, MinimapContact};
 use crate::{
     BuildingKind, Faction, NavAgent, ObservedSquad, PlayerId, PlayerObservation, SimCommand,
     SimWorld, SquadId, SquadRole, building_obstacle_radius, dist_sq,
@@ -28,14 +27,14 @@ const TRUCKS: [BuildingKind; 2] = [BuildingKind::SupportDepot, BuildingKind::Mot
 /// What an Oberkommando West player reads off the screen and nobody else has.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OkwView {
-    /// Enemy infantry on the minimaps of the team, each with whose minimap it is on.
+    /// Enemies on the minimaps of the team, each with whose minimap it is on.
     pub dots: Vec<MinimapContact>,
     /// Ground a truck can set up on now, while there is money for one.
     pub truck_ground: Vec<(f32, f32)>,
     /// The player's Kubelwagens.
     pub cars: Vec<ScoutCar>,
-    /// The Raketenwerfers that have a net, and whether it is on.
-    pub nets: Vec<(SquadId, bool)>,
+    /// Who has a camouflage order that pins or slows them, its ability and whether it is on.
+    pub nets: Vec<(SquadId, String, bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -61,7 +60,7 @@ impl SimWorld {
             dots: self
                 .players
                 .iter()
-                .filter(|p| p.team == me.team && p.faction == Faction::Okw)
+                .filter(|p| p.team == me.team)
                 .flat_map(|p| self.minimap_contacts(p.id))
                 .collect(),
             ..OkwView::default()
@@ -76,8 +75,8 @@ impl SimWorld {
                     able: s.vet_level >= KUBELWAGEN_DETECTION_VET,
                     looks: self.detects(s),
                 });
-            } else if is_raketenwerfer(s) && s.vet_level >= 1 {
-                view.nets.push((s.id, self.rak_net_on(s)));
+            } else if let Some((stem, on)) = self.slowing_camo(s) {
+                view.nets.push((s.id, stem, on));
             }
         }
         if me.faction == Faction::Okw {
@@ -173,7 +172,8 @@ impl AiM86 {
                 obs.enemies.iter().any(|e| {
                     e.ticks_since_seen <= SEC && dist_sq(e.x, e.z, at.0, at.1) <= 3.0 * 3.0
                 }) || self.okw.still.iter().any(|o| dist(o.at, at) < 0.1);
-            if (d.owner != obs.player_id && !shared) || known {
+            // Shells and riflemen are for men.
+            if d.vehicle || (d.owner != obs.player_id && !shared) || known {
                 continue;
             }
             let since = was
@@ -574,17 +574,17 @@ impl AiM86 {
         }))
     }
 
-    /// Whether the net may go over gun `sq` now. That of a Raketenwerfer pins it where it is:
-    /// it goes on when the gun has taken its post, out in the field.
+    /// Whether the net may go over gun `sq` now. One that pins it where it is or slows it goes
+    /// on when the gun has taken its post, out in the field.
     pub(crate) fn may_hide(&self, obs: &PlayerObservation, sq: &ObservedSquad) -> bool {
-        let rak = obs.m85.m86.okw.nets.iter().any(|n| n.0 == sq.id);
-        !rak || (sq.idle && !sq.garrisoned && dist((sq.x, sq.z), obs.hq) > 40.0)
+        let slows = obs.m85.m86.okw.nets.iter().any(|n| n.0 == sq.id);
+        !slows || (sq.idle && !sq.garrisoned && dist((sq.x, sq.z), obs.hq) > 40.0)
     }
 
-    /// The last word on Raketenwerfers under a net: it comes off before the gun goes anywhere,
+    /// The last word on guns under such a net: it comes off before the gun goes anywhere,
     /// and stays on when it was only to be shifted a little.
     pub(crate) fn nets_off(&mut self, obs: &PlayerObservation, cmds: &mut Vec<SimCommand>) {
-        for (id, _) in obs.m85.m86.okw.nets.iter().filter(|n| n.1) {
+        for (id, stem, _) in obs.m85.m86.okw.nets.iter().filter(|n| n.2) {
             let Some(sq) = own(obs, *id) else { continue };
             if sq.retreating || retreats(cmds, *id) {
                 continue;
@@ -594,7 +594,7 @@ impl AiM86 {
                 .iter()
                 .any(|p| p.squad == *id && p.hidden);
             let foot = enemy_near(obs, here, 28.0, 2);
-            if hidden && !foot {
+            if hidden && !foot && sq.role.is_team_weapon() {
                 cmds.retain(|c| {
                     !matches!(crate::ai_snares_and_mines::inner(c),
                         SimCommand::Move { squad_id, x, z, facing }
@@ -610,7 +610,7 @@ impl AiM86 {
             });
             if sent || !sq.idle {
                 // First of all: the order after it finds the gun free to go.
-                cmds.insert(0, press_stem(*id, RAK_NET_STEM, here));
+                cmds.insert(0, press_stem(*id, stem, here));
             }
         }
     }

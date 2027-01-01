@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::protocol::{Faction, SquadRole};
+use crate::requirements::Requirement;
+use crate::visibility::sight_files::{CARD_DETECTION, SquadSight, card_eyes, sight_orders};
+use crate::visibility::squad_camouflage::{self, CamoRule, SquadCamouflage};
 use crate::stats::ArmyStatsDb;
 
 /// Schema tag of `retail_squad_kits.json`.
@@ -317,6 +320,14 @@ impl UpgradeArchetype {
     }
 }
 
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
 }
@@ -411,11 +422,22 @@ pub struct RetailAbilitySpec {
     /// `player:<u>` / `squad:<u>`; a hiding any-of list gives `any:<gate>|<gate>…`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub display_gates: Vec<String>,
-    /// Player upgrades of which one whole set must be owned, where retail lists sets rather
-    /// than single upgrades (`required_any_in_list` over a `required_all_in_list`): the
-    /// Riflemen's anti-tank rifle grenade wants both officers, or one command post's research.
+    /// The whole `requirements` tree, as far as the sim can answer it: what locks the button.
+    /// [`Self::gates`] is the same flattened, for the text and the art.
+    #[serde(default, skip_serializing_if = "Requirement::is_empty")]
+    pub requires: Requirement,
+    /// The `heal_action`s of a repair ability and what each asks for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub player_sets: Vec<Vec<String>>,
+    pub heals: Vec<HealStep>,
+    /// When it keeps its squad camouflaged, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camo: Option<CamoRule>,
+    /// Switches the extended sight of its squad on (`extended_sight_enable`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extends_sight: bool,
+    /// What it leaves of the angle its squad sees through (`sight_cone_angle_modifier`).
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub cone_mult: f32,
     /// `ability_bag.shared_timer`: using one ability of a timer puts every other ability of
     /// that timer on the same recharge. Empty when the ability recharges alone.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -424,6 +446,71 @@ pub struct RetailAbilitySpec {
     /// not only the one that used it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shared_timer_player_wide: bool,
+}
+
+/// One `heal_action` of a repair ability: hit points a second, from each man of an engineer
+/// squad or from the crew of a vehicle that mends itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct HealStep {
+    /// `heal_action/amount`.
+    pub hp: f32,
+    /// Rank it needs (`required_squad_veterancy`).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub vet: u8,
+    /// Seconds out of combat it needs (`required_not` of an `in_combat_since`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub calm_secs: f32,
+    /// The `delay`s it runs behind, together (s).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub after_secs: f32,
+    /// The upgrades it needs.
+    #[serde(default, skip_serializing_if = "Requirement::is_empty")]
+    pub requires: Requirement,
+}
+
+/// Every `heal_action` under `value`, with what the actions around it ask for.
+fn heal_steps(value: &Value, around: &HealStep, out: &mut Vec<HealStep>) {
+    fn calm(value: &Value, negated: bool) -> f32 {
+        match value {
+            Value::Object(map) => {
+                let kind = map.get("$REF").and_then(Value::as_str).map(ref_stem).unwrap_or_default();
+                let since = map.get("in_combat_since").and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as f32;
+                let here = if negated && kind == "required_in_state" { since } else { 0.0 };
+                let negated = negated != (kind == "required_not");
+                map.values().map(|v| calm(v, negated)).fold(here, f32::max)
+            }
+            Value::Array(items) => items.iter().map(|v| calm(v, negated)).fold(0.0, f32::max),
+            _ => 0.0,
+        }
+    }
+    let map = match value {
+        Value::Object(map) => map,
+        Value::Array(items) => return items.iter().for_each(|v| heal_steps(v, around, out)),
+        _ => return,
+    };
+    let mut step = around.clone();
+    match map.get("$REF").and_then(Value::as_str).map(ref_stem).unwrap_or_default().as_str() {
+        "heal_action" => {
+            step.hp = num(value, "amount").unwrap_or(0.0) as f32;
+            out.push(step);
+            return;
+        }
+        "delay" => step.after_secs += num(value, "delay").unwrap_or(0.0).max(0.0) as f32,
+        "requirement_action" => {
+            if let Some(asked) = map.get("requirement_table") {
+                let mut reqs = Requirements::default();
+                walk_requirements(asked, false, &mut reqs);
+                step.vet = step.vet.max(reqs.vet_required.unwrap_or(0.0).clamp(0.0, 255.0) as u8);
+                step.calm_secs = step.calm_secs.max(calm(asked, false));
+                let asked = Requirement::read(asked);
+                if !asked.is_empty() {
+                    step.requires.and(asked);
+                }
+            }
+        }
+        _ => {}
+    }
+    map.iter().filter(|(k, _)| *k != "requirement_table").for_each(|(_, v)| heal_steps(v, &step, out));
 }
 
 /// One player-visible retail squad upgrade.
@@ -459,9 +546,17 @@ pub struct RetailSquadUpgradeSpec {
     pub weapons_granted: u8,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub vet_required: u8,
+    /// How many squads of one player may have it at once (`global_max_limit`), `0` for any
+    /// number. One squad fits it once, whatever its `local_max_limit`.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub player_limit: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub req_upgrade: String,
     pub archetype: UpgradeArchetype,
+    /// The whole `requirements` tree, as far as the sim can answer it: what locks the button.
+    /// [`Self::gates`] is the same flattened, for the text and the art.
+    #[serde(default, skip_serializing_if = "Requirement::is_empty")]
+    pub requires: Requirement,
     /// Weapon of the first slot item it grants (`slot_item_bag.weapon.weapon`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub weapon_stem: String,
@@ -482,6 +577,9 @@ pub struct RetailSquadUpgradeSpec {
     /// soldiers and the squad's own weapon, from the upgrade and the blueprints' reactions.
     #[serde(default, skip_serializing_if = "crate::abilities::upgrade_effects::UpgradeEffects::is_empty")]
     pub effects: crate::abilities::upgrade_effects::UpgradeEffects,
+    /// Switches the extended sight of its squad on for good (the Sd.Kfz. 221's radio).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extends_sight: bool,
 }
 
 /// The retail command card of one squad blueprint.
@@ -496,6 +594,35 @@ pub struct RetailSquadKit {
     /// Army folder of the blueprint (`soviet`, `german`, `aef`, `west_german`, `british`).
     #[serde(default)]
     pub faction: String,
+    /// Upgrades the squad has from the start: its `squad_upgrade_apply_ext` list and the
+    /// `upgrade_add` actions of its `squad_action_apply_ext` that hang on no requirement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spawn_upgrades: Vec<String>,
+    /// How the squad hides, where one of its abilities hides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camouflage: Option<SquadCamouflage>,
+    /// Cover the squad's own gun gives its crew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gun_cover: Option<GunCover>,
+    /// How it sees.
+    #[serde(default, skip_serializing_if = "SquadSight::is_usual")]
+    pub sight: SquadSight,
+}
+
+/// `obj_cover_ext` of a gun with `cover_type` `tp_zz_team_weapon_heavy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GunCover {
+    /// `is_cover_directional`: a shield to the front. Without it the gun covers all round.
+    pub directional: bool,
+}
+
+impl GunCover {
+    fn read(entity: &Value) -> Option<Self> {
+        let cover = entity.get("obj_cover_ext")?;
+        (cover.get("cover_type")?.as_str()? == "tp_zz_team_weapon_heavy").then(|| Self {
+            directional: cover.get("is_cover_directional").and_then(Value::as_bool).unwrap_or(false),
+        })
+    }
 }
 
 impl RetailSquadKit {
@@ -944,7 +1071,6 @@ struct Requirements {
     /// Milestone 53 (BUG-085): retail `required_slot_item` rows with `max_owned 0`, the
     /// items the squad must NOT carry (a flamethrower and a minesweeper exclude each other).
     forbidden_slot_items: Vec<String>,
-    free_slot_size: Option<f64>,
 }
 
 impl Requirements {
@@ -1034,6 +1160,12 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
         entities.push((ebp, hardpoints, vehicle_like, edoc));
     }
 
+    // The gun answers for its crew; the 6-pounder's file lists a crewman before it.
+    let types_of = |e: &Value| -> Vec<String> {
+        list_strings(e.get("type_ext")).into_iter().map(|s| s.to_ascii_lowercase()).collect()
+    };
+    let lead = (entities.iter().find(|e| types_of(&e.3).iter().any(|t| t == "team_weapon"))).or(entities.first());
+    let lead_types = lead.map(|e| types_of(&e.3)).unwrap_or_default();
     let mut ability_sources: Vec<(String, Option<usize>)> = Vec::new();
     for stem in list_strings(at(&doc, "squad_ability_ext/abilities")) {
         ability_sources.push((stem, None));
@@ -1060,7 +1192,10 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
                 .map(|(_, h, v, _)| (h.clone(), *v))
                 .collect(),
         };
-        if let Some(spec) = ability_spec(ctx, &stem, fcode, &casters, is_vehicle_squad) {
+        if let Some(mut spec) = ability_spec(ctx, &stem, fcode, &casters, is_vehicle_squad) {
+            if let Some((_, adoc)) = ctx.doc_for("abilities", &stem, Some(fcode)) {
+                spec.camo = adoc.get("ability_bag").and_then(|bag| squad_camouflage::read_rule(bag, &lead_types));
+            }
             abilities.push(spec);
         }
     }
@@ -1094,12 +1229,27 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
     abilities.sort_by(|a, b| a.ui_pos_raw.cmp(&b.ui_pos_raw).then(a.stem.cmp(&b.stem)));
     upgrades.sort_by(|a, b| a.ui_pos_raw.cmp(&b.ui_pos_raw).then(a.stem.cmp(&b.stem)));
     let slots = num(&doc, "squad_item_slot_ext/num_slots").unwrap_or(0.0);
+    let camouflage = lead.filter(|_| abilities.iter().any(|a| a.camo.is_some())).and_then(|e| {
+        let gun = e.1.first().and_then(|stem| ctx.doc_for("weapon", stem, Some(fcode)));
+        squad_camouflage::read_profile(&e.3, &lead_types, gun.as_ref().map(|(_, d)| d.as_ref()))
+    });
+    let mut sight = SquadSight::read(&doc, lead.map(|e| &*e.3), entities.iter().map(|e| &*e.3));
+    if target.faction == Faction::Soviet && !sight.extended.is_empty()
+        && let Some((_, card)) = ctx.doc_for("abilities", CARD_DETECTION, Some(fcode))
+    {
+        let named = card_eyes(&card);
+        sight.by_card = entities.iter().any(|e| named.iter().any(|n| e.0.eq_ignore_ascii_case(n)));
+    }
     Some(RetailSquadKit {
         sbps: target.stem.clone(),
         max_weapon_slots: slots.clamp(0.0, 255.0) as u8,
         abilities,
         upgrades,
         faction: fcode.to_string(),
+        spawn_upgrades: spawn_upgrades(&doc),
+        camouflage,
+        gun_cover: entities.iter().find_map(|e| GunCover::read(&e.3)),
+        sight,
     })
 }
 
@@ -1326,88 +1476,23 @@ fn ability_spec(
         gates,
         forbidden: reqs.forbidden(),
         display_gates,
-        player_sets: bag.get("requirements").map(player_sets).unwrap_or_default(),
+        requires: bag.get("requirements").map(Requirement::read).unwrap_or_default(),
+        heals: {
+            let mut out = Vec::new();
+            if matches!(archetype, AbilityArchetype::Repair | AbilityArchetype::VehicleSelfRepair) {
+                heal_steps(&bag, &HealStep::default(), &mut out);
+            }
+            out
+        },
+        camo: None,
+        extends_sight: sight_orders(&bag).0,
+        cone_mult: sight_orders(&bag).1,
         shared_timer: bag.get("shared_timer").and_then(Value::as_str).unwrap_or_default().to_string(),
         shared_timer_player_wide: bag
             .get("shared_timer_player_wide")
             .and_then(Value::as_bool)
             .unwrap_or(false),
     })
-}
-
-/// The kind of a requirement block (`required_any_in_list`), empty for anything else.
-fn requirement_kind(value: &Value) -> String {
-    value
-        .get("$REF")
-        .and_then(Value::as_str)
-        .filter(|r| r.starts_with("requirements"))
-        .map(ref_stem)
-        .unwrap_or_default()
-}
-
-/// [`RetailAbilitySpec::player_sets`] of a requirement tree: the first choice in it that has a
-/// set of two or more player upgrades and nothing but player upgrades. A choice between single
-/// upgrades needs no sets, the flat gates say it.
-fn player_sets(value: &Value) -> Vec<Vec<String>> {
-    if requirement_kind(value) == "required_any_in_list"
-        && let Some(sets) = choice_sets(value)
-        && sets.iter().any(|s| s.len() > 1)
-    {
-        return sets;
-    }
-    let below: Vec<&Value> = match value {
-        Value::Object(map) if requirement_kind(value) != "required_not" => map.values().collect(),
-        Value::Array(items) => items.iter().collect(),
-        _ => Vec::new(),
-    };
-    below.into_iter().map(player_sets).find(|s| !s.is_empty()).unwrap_or_default()
-}
-
-/// The sets a requirement block offers; `None` when it asks for anything but player upgrades.
-fn choice_sets(value: &Value) -> Option<Vec<Vec<String>>> {
-    let parts = || -> Vec<&Value> {
-        match value.get("requirements") {
-            Some(Value::Array(items)) => items.iter().collect(),
-            Some(Value::Object(map)) => map.values().collect(),
-            _ => Vec::new(),
-        }
-        .into_iter()
-        .flat_map(|v| match v {
-            Value::Array(items) => items.iter().collect(),
-            v => vec![v],
-        })
-        .filter(|v| {
-            let kind = requirement_kind(v);
-            !kind.is_empty() && kind != "required_none"
-        })
-        .collect()
-    };
-    match requirement_kind(value).as_str() {
-        "required_player_upgrade" => {
-            let there = value.get("is_present").and_then(Value::as_bool).unwrap_or(true);
-            let name = ref_stem(value.get("upgrade_name").and_then(Value::as_str).unwrap_or(""));
-            (there && !name.is_empty()).then(|| vec![vec![name]])
-        }
-        "required_any_in_list" => {
-            let mut out = Vec::new();
-            for part in parts() {
-                out.extend(choice_sets(part)?);
-            }
-            Some(out)
-        }
-        "required_all_in_list" => {
-            let mut whole = Vec::new();
-            for part in parts() {
-                let mut one = choice_sets(part)?;
-                if one.len() != 1 {
-                    return None;
-                }
-                whole.append(&mut one[0]);
-            }
-            Some(vec![whole])
-        }
-        _ => None,
-    }
 }
 
 /// Gates of a requirement tree that hide the button until met: positive
@@ -1552,6 +1637,27 @@ fn target_mode_for(activation: &str, archetype: AbilityArchetype, key: &str) -> 
     }
 }
 
+/// [`RetailSquadKit::spawn_upgrades`] of the squad blueprint `squad`.
+fn spawn_upgrades(squad: &Value) -> Vec<String> {
+    fn unconditional(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => match map.get("$REF").and_then(Value::as_str).map(ref_stem).unwrap_or_default().as_str() {
+                "requirement_action" => {}
+                "upgrade_add" => push_unique(out, ref_stem(&text(value, "upgrade"))),
+                _ => map.values().for_each(|c| unconditional(c, out)),
+            },
+            Value::Array(items) => items.iter().for_each(|c| unconditional(c, out)),
+            _ => {}
+        }
+    }
+    let mut out = list_strings(at(squad, "squad_upgrade_apply_ext/upgrades"));
+    if let Some(actions) = at(squad, "squad_action_apply_ext/actions") {
+        unconditional(actions, &mut out);
+    }
+    out.retain(|u| !u.is_empty());
+    out
+}
+
 /// The slot items a squad is fielded with: those its `squad_action_apply_ext` adds and those
 /// of each `squad_upgrade_apply_ext` upgrade it starts with. The same sources as
 /// [`crate::vehicles::vehicle_secondary_weapons::spawn_slot_items`]; items behind a
@@ -1659,12 +1765,13 @@ fn upgrade_spec(
         .map(|i| i.1.clone())
         .find(|w| real(w))
         .unwrap_or_default();
+    let requires = bag.get("requirements").map(Requirement::read).unwrap_or_default();
     // An upgrade that asks for free slots cannot hold more than those (and the ones it
     // hands back first): a rebuy adds two bazookas into its one free slot and one fits.
-    let mut room = reqs
-        .free_slot_size
-        .filter(|n| *n > 0.0)
-        .map_or(f64::INFINITY, |n| n + handed_back);
+    let mut room = match requires.free_slots() {
+        0 => f64::INFINITY,
+        n => f64::from(n) + handed_back,
+    };
     let (mut held, mut armed) = (0.0f64, 0i64);
     for (size, weapon) in &added_info {
         if *size <= room {
@@ -1705,8 +1812,11 @@ fn upgrade_spec(
                 .is_some_and(|s| granted.iter().any(|x| x == s))
         })
         .collect();
+    let requires = granted.iter().fold(requires, |r, item| r.without(&Requirement::Item(item.clone())));
     let cost = at(&bag, "time_cost/cost");
     Some(RetailSquadUpgradeSpec {
+        extends_sight: sight_orders(&bag).0,
+        player_limit: num(&doc, "upgrade_bag/global_max_limit").unwrap_or(0.0).clamp(0.0, 255.0) as u8,
         stem: stem.to_string(),
         display_name,
         icon_name,
@@ -1715,7 +1825,8 @@ fn upgrade_spec(
         cost_mun: cost_num(cost, "munition"),
         cost_fuel: cost_num(cost, "fuel"),
         time_secs: num(&bag, "time_cost/time_seconds").unwrap_or(0.0).max(0.0) as f32,
-        slot_item_size: reqs.free_slot_size.unwrap_or(0.0).clamp(0.0, 255.0) as u8,
+        slot_item_size: requires.free_slots(),
+        requires,
         slots_taken,
         weapons_granted,
         vet_required: reqs.vet_required.unwrap_or(0.0).clamp(0.0, 255.0) as u8,
@@ -1952,6 +2063,7 @@ fn walk_requirements(value: &Value, negated: bool, out: &mut Requirements) {
                         }
                     }
                     "required_structure"
+                    | "required_entity"
                     | "required_structure_entity"
                     | "required_entity_blueprint" => {
                         let name = [
@@ -1982,17 +2094,6 @@ fn walk_requirements(value: &Value, negated: bool, out: &mut Requirements) {
                             } else {
                                 push_unique(&mut out.forbidden_slot_items, name);
                             }
-                        }
-                    }
-                    "required_slot_item_size" => {
-                        // Every positive size must hold, so the largest is the gate; a
-                        // negated one ("not two free": a rebuy) is no gate (Milestone 63:
-                        // the Airborne Guards' DP-28 package needs 3, not its inner 1).
-                        if let (false, Some(size)) = (
-                            negated,
-                            map.get("required_free_slot_size").and_then(Value::as_f64),
-                        ) {
-                            out.free_slot_size = Some(out.free_slot_size.unwrap_or(0.0).max(size));
                         }
                     }
                     _ => {}

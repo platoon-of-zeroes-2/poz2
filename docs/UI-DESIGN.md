@@ -1,6 +1,6 @@
 # Platoon of Zeroes 2 — UI Design System & Craft Standard
 
-This document is the shared visual and interaction contract for both the **in-game Bevy client UI** (`crates/poz2-render`) and the **web platform** (`crates/poz2-web`, `poz2.org`, and the upcoming asset-free web encyclopedia). Every screen, modal, and web page should satisfy these rules before shipping.
+This document is the shared visual and interaction contract for both the **in-game Bevy client UI** (`crates/poz2-render`) and the **web platform** (`crates/poz2-web`, `poz2.org`, and its asset-free web encyclopedia). Every screen, modal, and web page should satisfy these rules before shipping.
 
 ---
 
@@ -72,6 +72,7 @@ Each screen should have one immediately recognizable tactical signature:
 - **Web Specifics (`poz2.org` & `#157` Web Encyclopedia):**
   - Scope hover transitions under `@media (hover: hover)` so touch devices never latch hover states.
   - Set `overscroll-behavior: contain` on scrollable modals, drawers, and roster panels.
+  - The web encyclopedia shows no art of the original game: armies have geometric emblems, roles the framed signs of staff maps, both drawn in `encyclopedia.js`. Side A is ochre (`#c08a2e`) and side B blue (`#4f8fd0`) in every curve, bar and legend; green and red only say which side is better. Infantry and armor are two charts, never two scales in one.
   - Use `currentColor` on inline SVG icons so hover/active/disabled states recolor cleanly without duplicate assets.
   - Pair condensed military display headings (`Barlow Condensed` / system fallback) with clean UI sans (`Barlow`, as in the client) and `font-variant-numeric: tabular-nums` on every stat table and ladder column.
 

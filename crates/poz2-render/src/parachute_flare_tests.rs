@@ -161,7 +161,7 @@ fn a_marked_vehicle_hangs_no_flare_and_a_tripped_wire_only_one() {
     w.recon_reveals.push(lit(0, 70.0, 12.0));
     let mut sky = Sky::over(w, FogPov::ObserverAll);
     assert_eq!(sky.draw(), 0);
-    let wire = TripwireFlare { id: 4, owner: 1, team: 1, x: -20.0, z: 0.0, burning_secs: Some(TRIPWIRE_FLARE_REVEAL_SECS) };
+    let wire = TripwireFlare { id: 4, owner: 1, team: 1, x: -20.0, z: 0.0, burning_secs: Some(TRIPWIRE_FLARE_REVEAL_SECS), arming_secs: 0.0 };
     sky.world().tripwire_flares.push(wire);
     sky.world().recon_reveals.push(lit(1, -20.0, TRIPWIRE_FLARE_REVEAL_SECS));
     sky.draw();

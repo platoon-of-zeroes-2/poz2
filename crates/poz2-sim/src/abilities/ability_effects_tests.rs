@@ -205,6 +205,10 @@ pub(crate) fn observe(s: &Scene) -> BTreeMap<String, String> {
     );
     put("world.charges", w.demo_charges.len().to_string());
     put(
+        "world.dots",
+        w.minimap_contacts(0).len().to_string(),
+    );
+    put(
         "world.reveals",
         w.recon_reveals
             .iter()

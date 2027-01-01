@@ -62,7 +62,7 @@ use poz2_sim::{SimWorld, SquadId};
 // standing in visually clear fog is always one the sim sees. Test-only helpers below still
 // name the Milestone 35 radii to check that agreement.
 #[cfg(test)]
-use poz2_sim::visibility::static_vision::{building_vision_m, POINT_VISION_M};
+use poz2_sim::visibility::static_vision::POINT_VISION_M;
 
 use crate::engine_helpers::pixels;
 use crate::lobby::ReplayPlaybackState;
@@ -1466,17 +1466,16 @@ fn occluder_hash(buildings: &[Disc], smoke: &[Disc], hedges: u64) -> u64 {
 }
 
 #[cfg(test)]
-/// `team`'s static ground sight sources as `(x, z, radius)`: its living base buildings,
-/// the points it owns and its finished caches and emplacements, with the retail radii of
-/// `poz2_sim::combat::team_weapon_crews` (`HQ_VISION_M`, `BUILDING_VISION_M`, `POINT_VISION_M`,
-/// `CACHE_VISION_M`, `EMPLACEMENT_VISION_M`, `MORTAR_EMPLACEMENT_VISION_M`). These are
+/// `team`'s static ground sight sources as `(x, z, radius)`: its base buildings and their ruins,
+/// the points it owns and its finished caches and emplacements, each as far as its own file
+/// says (`SimWorld::building_sight_m`, `SimWorld::defense_vision_m`). These are
 /// exactly the ground circles `SimWorld::static_vision_reaches` tests (Milestone 35).
 pub(crate) fn static_ground_sight_sources(world: &SimWorld, team: u8) -> Vec<(f32, f32, f32)> {
     let buildings = world
         .buildings
         .iter()
-        .filter(|b| b.team == team && b.hp > 0.0)
-        .map(|b| (b.x, b.z, building_vision_m(b.kind)));
+        .filter(|b| b.team == team)
+        .map(|b| (b.x, b.z, world.building_sight_m(b)));
     let points = world
         .points
         .iter()
@@ -1486,11 +1485,11 @@ pub(crate) fn static_ground_sight_sources(world: &SimWorld, team: u8) -> Vec<(f3
         .field_defenses
         .iter()
         .filter(|d| d.team == team && !d.destroyed && d.build_progress >= 0.999)
-        .filter_map(|d| poz2_sim::base::bunker_upgrades::defense_vision_m(d).map(|r| (d.x, d.z, r)));
+        .filter_map(|d| world.defense_vision_m(d).map(|r| (d.x, d.z, r)));
     buildings.chain(points).chain(defenses).collect()
 }
 
-/// A squad's narrow forward sight cone (SU-85 Focused Sight): `yaw` is the hull
+/// A squad's forward sight cone (`sight_ext/sight_package`: turretless tanks always, others by ability): `yaw` is the hull
 /// facing (sim convention, `atan2(dx, dz)`), `half` the cone's half angle, `range` its
 /// reach, and `inner` the all-round radius the vehicle still sees elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1515,19 +1514,19 @@ impl SightCone {
     }
 }
 
-/// The Focused Sight cone of `sq` (Pass 1's [`SimWorld::squad_focused_sight_cone`]),
-/// with `radius` (its shrunk all-round sight) as the inner circle.
+/// The sight cone of `sq` ([`SimWorld::sight_cone`]), with `radius` (its all-round sight) as
+/// the inner circle.
 pub(crate) fn squad_sight_cone(
     world: &SimWorld,
     sq: &poz2_sim::Squad,
     radius: f32,
 ) -> Option<SightCone> {
     world
-        .squad_focused_sight_cone(sq)
-        .map(|(yaw, half, range)| SightCone {
-            yaw,
-            half,
-            range: range.max(radius),
+        .sight_cone(sq)
+        .map(|c| SightCone {
+            yaw: c.yaw,
+            half: c.half,
+            range: c.range.max(radius),
             inner: radius,
         })
 }
@@ -1545,7 +1544,7 @@ type Viewer = (
 /// Which blockers cut a sight circle of `source`, `(smoke, terrain)`, exactly as
 /// [`SimWorld::is_point_revealed_to_team`] applies them: squads and the HQ stop at smoke
 /// and terrain (hedgerows, walls, houses); base buildings, owned points, emplacements,
-/// linger bubbles and radio beacons stop only at terrain; recon, aircraft and burning flares see from
+/// and linger bubbles stop only at terrain; recon, aircraft and burning flares see from
 /// above (BUG-100).
 fn sight_source_blockers(source: SightSource) -> (bool, bool) {
     match source {
@@ -1553,8 +1552,7 @@ fn sight_source_blockers(source: SightSource) -> (bool, bool) {
         SightSource::Building
         | SightSource::Point
         | SightSource::Defense
-        | SightSource::Linger
-        | SightSource::RadioBeacon => (false, true),
+        | SightSource::Linger => (false, true),
         SightSource::Recon | SightSource::Aircraft | SightSource::Flare => (false, false),
     }
 }
@@ -1905,22 +1903,6 @@ fn stamp_fow_lingers(fog: &mut FogShroudState, lingers: &[poz2_sim::FowLinger], 
     for linger in lingers {
         if linger.team == team && linger.remaining_secs > 0.0 {
             stamp(fog, linger.x, linger.z, linger.radius, None);
-        }
-    }
-}
-
-#[cfg(test)]
-/// A working Pathfinder radio beacon gives its team sight (`RADIO_BEACON_SIGHT_RADIUS_M`).
-fn stamp_radio_beacons(fog: &mut FogShroudState, beacons: &[poz2_sim::RadioBeacon], team: u8) {
-    for beacon in beacons {
-        if beacon.team == team && beacon.is_built() {
-            stamp(
-                fog,
-                beacon.x,
-                beacon.z,
-                poz2_sim::RADIO_BEACON_SIGHT_RADIUS_M,
-                None,
-            );
         }
     }
 }
@@ -4148,6 +4130,7 @@ pub(crate) mod tests {
             x: 40.0,
             z: -30.0,
             burning_secs,
+            arming_secs: 0.0,
         };
         let edge = poz2_sim::TRIPWIRE_FLARE_REVEAL_RADIUS_M - 3.0;
         let at = |fog: &FogShroudState, dx: f32| {
@@ -4201,41 +4184,6 @@ pub(crate) mod tests {
         let mut enemy = blank_fog(160.0, 160.0, 64, 64);
         stamp_fow_lingers(&mut enemy, &[linger(1, 4.0), linger(0, 0.0)], 0);
         assert_eq!(enemy.target_alpha[cell(&enemy, -20.0, 35.0)], FOG_ALPHA);
-    }
-
-    #[test]
-    fn a_built_radio_beacon_gives_its_team_sight_but_a_planting_one_does_not() {
-        let beacon = |team, built| poz2_sim::RadioBeacon {
-            id: 1,
-            owner: team,
-            team,
-            x: 30.0,
-            z: 30.0,
-            yaw: 0.0,
-            hp: 100.0,
-            max_hp: 100.0,
-            built_progress: built,
-            revealed: false,
-            planted_by: 7,
-            planted_tick: 0,
-        };
-        let idx = |fog: &FogShroudState| {
-            world_to_cell(
-                30.0,
-                30.0,
-                fog.playable_width,
-                fog.playable_height,
-                fog.width,
-                fog.height,
-            )
-            .unwrap()
-        };
-        let mut built = blank_fog(160.0, 160.0, 64, 64);
-        stamp_radio_beacons(&mut built, &[beacon(0, 1.0)], 0);
-        assert_eq!(built.target_alpha[idx(&built)], 0.0);
-        let mut planting = blank_fog(160.0, 160.0, 64, 64);
-        stamp_radio_beacons(&mut planting, &[beacon(0, 0.4), beacon(1, 1.0)], 0);
-        assert_eq!(planting.target_alpha[idx(&planting)], FOG_ALPHA);
     }
 
     #[test]
@@ -5172,7 +5120,7 @@ pub(crate) mod tests {
     }
 
     /// M35 (JD: "with fog of war revealed, I should be able to see any enemy unit there"):
-    /// the shroud's static circles are the sim's own `poz2_sim::combat::team_weapon_crews` radii, and every
+    /// the shroud's static circles are the sim's own radii, and every
     /// point the shroud opens around a base building the sim sees too.
     #[test]
     fn m35_static_sight_uses_the_sims_radii_and_agrees_with_it() {
@@ -5185,8 +5133,7 @@ pub(crate) mod tests {
             .cloned()
             .expect("team 0 HQ");
         let sources = static_ground_sight_sources(&world, 0);
-        assert!(sources.contains(&(hq.x, hq.z, poz2_sim::HQ_VISION_M)), "{sources:?}");
-        assert_eq!(poz2_sim::visibility::static_vision::building_vision_m(poz2_sim::BuildingKind::Barracks), poz2_sim::BUILDING_VISION_M);
+        assert!(sources.contains(&(hq.x, hq.z, world.building_sight_m(&hq))), "{sources:?}");
         // An owned point opens exactly the sim's 5 m.
         world.points.push(poz2_sim::CapturePoint {
             id: 900,
@@ -5512,11 +5459,13 @@ pub(crate) mod tests {
             sq.facing_yaw = 0.0; // hull faces +z
             sq.vision_radius = 65.0;
         }
+        // The sight the SU-85's own file gives it, narrowed by Focused Sight.
+        world.squads.get_mut(&id).unwrap().retail_squad = "su-85_mp".into();
         world.m26.focused_sight.insert(id);
         let sq = world.squads[&id].clone();
+        let sims = world.sight_cone(&sq).expect("the SU-85 sees through a cone");
         let cone = squad_sight_cone(&world, &sq, squad_sight_origin(&world, &sq).2).expect("cone");
-        assert!((cone.half - poz2_sim::combat::aim_and_sight_buffs::FOCUSED_SIGHT_HALF_ANGLE_RAD).abs() < 1e-6);
-        assert!((cone.inner - poz2_sim::combat::aim_and_sight_buffs::FOCUSED_SIGHT_INNER_RADIUS_M).abs() < 1e-6);
+        assert!((cone.half - sims.half).abs() < 1e-6 && (cone.inner - sims.inner).abs() < 1e-6, "{cone:?} {sims:?}");
 
         let mut fog = blank_fog(256.0, 256.0, 256, 256);
         rebuild_targets(&mut fog, &world, 0);

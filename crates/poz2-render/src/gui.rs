@@ -792,11 +792,9 @@ pub const ICON_SYMBOLS: &[&str] = &[
     "Icons_portraits_unit_aef_vehicle_crew_s_portrait",
     "Icons_symbols_unit_aef_vehicle_crew_symbol",
     // Milestone 20 Lane B (see `M20_HUD_ICONS`): sWS Supply Half-Track conversions, the
-    // Kubelwagen camouflage and Detection Mode, the Luchs "Cautious Movement" camouflage,
+    // Kubelwagen Detection Mode, the Luchs "Cautious Movement" camouflage,
     // and the Sturm Offizier (`terror_officer_squad_mp`) card, portrait and symbol.
     "Icons_buildings_building_schwerer_panzer",
-    "Icons_abilities_ability_west_german_kubelwagen_camouflage",
-    "Icons_abilities_ability_common_camouflage_off",
     "Icons_abilities_ability_west_german_detection_on",
     "Icons_abilities_ability_west_german_detection_off",
     "Icons_abilities_ability_west_german_panzer_ii_luchs_prowl_on",
@@ -1486,8 +1484,6 @@ pub enum GuiAction {
     /// Mechanized Regiment ([`BuildingKind::SupportDepot`]) or Schwerer Panzer
     /// ([`BuildingKind::MotorPool`]) Headquarters (`SimCommand::DeploySwsTruck`).
     DeploySwsHq(BuildingKind),
-    /// OKW Kubelwagen in-cover camouflage on / off (`SimCommand::ToggleVehicleCamo`).
-    ToggleKubelwagenCamo,
     /// OKW Kubelwagen Detection Mode on / off (`SimCommand::ToggleVehicleDetection`).
     ToggleKubelwagenDetection,
     /// OKW Luchs "Cautious Movement" camouflage from Vet 1 (`SimCommand::ToggleVehicleCamo`).
@@ -4049,14 +4045,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             57.0,
                         );
                     }
-                    // OKW Kubelwagen: in-cover camouflage and Detection Mode toggles.
-                    grid_tile!(
-                        row,
-                        icons.get(KUBEL_CAMO_ON_ICON),
-                        "ON",
-                        GuiAction::ToggleKubelwagenCamo,
-                        57.0,
-                    );
+                    // OKW Kubelwagen: Detection Mode toggle.
                     grid_tile!(
                         row,
                         icons.get(KUBEL_DETECTION_OFF_ICON),
@@ -4852,15 +4841,17 @@ pub fn squad_upgrade_icon(faction: Faction, upgrade: SquadUpgrade) -> &'static s
 }
 
 /// Tooltip line of the Wehrmacht Ambush Camouflage upgrade, from the sim's retail values:
-/// `20 Mun | 30 s — Camouflages squad while stationary in cover; +25% accuracy ambush
-/// first-strike bonus for 5 s.`
-fn ambush_camo_tooltip_line() -> String {
+/// `20 Mun | 30 s — Camouflages squad in cover; +25% accuracy ambush first-strike bonus for
+/// 5 s.`, the bonus of the first selected squad that has one.
+fn ambush_camo_tooltip_line(world: &poz2_sim::SimWorld, ctrl: &PlayerControlState) -> String {
+    let squads = ctrl.selected.iter().filter_map(|id| world.squads.get(id));
+    let bonus = squads.filter_map(|s| world.ambush_strike(s)).next().map_or(String::new(), |(accuracy, secs)| {
+        format!("; +{:.0}% accuracy ambush first-strike bonus for {secs:.0} s", (accuracy - 1.0) * 100.0)
+    });
     format!(
-        "{:.0} Mun | {:.0} s \u{2014} Camouflages squad while stationary in cover; +{:.0}% accuracy ambush first-strike bonus for {:.0} s.",
+        "{:.0} Mun | {:.0} s \u{2014} Camouflages squad in cover{bonus}.",
         poz2_sim::AMBUSH_CAMO_COST_MUN,
         poz2_sim::AMBUSH_CAMO_INSTALL_SECS,
-        (poz2_sim::AMBUSH_ACCURACY_MULT - 1.0) * 100.0,
-        poz2_sim::AMBUSH_BONUS_SECS,
     )
 }
 
@@ -8660,11 +8651,11 @@ fn smine_field_stat_line() -> String {
 }
 
 /// Stat line of a Teller mine tile.
-fn teller_mine_stat_line() -> String {
+fn teller_mine_stat_line(stats: &poz2_sim::stats::ArmyStatsDb) -> String {
     format!(
         "{:.0} Mun | vehicles only | {:.0} damage + engine critical | ignores infantry",
         poz2_sim::TELLER_MINE_COST_MUN,
-        poz2_sim::TELLER_MINE_DAMAGE,
+        stats.retail_mine(Faction::Wehrmacht, FieldDefenseKind::TellerMine, None).vehicle_damage(),
     )
 }
 
@@ -12484,9 +12475,7 @@ fn gui_action_affordability(
             Some(SwsDeployBlock::Unaffordable) => ActionAffordability::Unaffordable,
             Some(_) => ActionAffordability::LockedOrCooldown,
         },
-        GuiAction::ToggleKubelwagenCamo
-        | GuiAction::ToggleKubelwagenDetection
-        | GuiAction::ToggleLuchsCamo => {
+        GuiAction::ToggleKubelwagenDetection | GuiAction::ToggleLuchsCamo => {
             if okw_toggle_on(world, local_pid, ctrl, action).is_some() {
                 ActionAffordability::Ready
             } else {
@@ -13342,7 +13331,6 @@ fn is_selection_ability(action: GuiAction) -> bool {
             | GuiAction::ToggleHoldPosition
             | GuiAction::ArmRadioBeacon
             | GuiAction::DeploySwsHq(_)
-            | GuiAction::ToggleKubelwagenCamo
             | GuiAction::ToggleKubelwagenDetection
             | GuiAction::ToggleLuchsCamo
             | GuiAction::TripwireFlare
@@ -13420,7 +13408,6 @@ pub fn legacy_tile_kit_replaced(action: GuiAction) -> bool {
             | GuiAction::TogglePrioritizeVehicles
             | GuiAction::ArmRadioBeacon
             | GuiAction::DeploySwsHq(_)
-            | GuiAction::ToggleKubelwagenCamo
             | GuiAction::ToggleKubelwagenDetection
             | GuiAction::ToggleLuchsCamo
             | GuiAction::TripwireFlare
@@ -13489,7 +13476,7 @@ fn selection_exposes_legacy(
         GuiAction::DeploySwsHq(_) => squads
             .iter()
             .any(|squad| active(squad) && squad.field_toggles & FIELD_TOGGLE_SWS != 0),
-        GuiAction::ToggleKubelwagenCamo | GuiAction::ToggleKubelwagenDetection => squads
+        GuiAction::ToggleKubelwagenDetection => squads
             .iter()
             .any(|squad| active(squad) && squad.field_toggles & FIELD_TOGGLE_KUBELWAGEN != 0),
         GuiAction::ToggleLuchsCamo => squads
@@ -14147,9 +14134,7 @@ fn retail_mine_target_line(ebp: &str) -> Option<&'static str> {
         R::Mine(profile) => Some(match profile.trigger {
             T::Infantry => "Triggers on infantry only; vehicles drive over it.",
             T::Vehicles => "Triggers on vehicles only; infantry walk over it.",
-            T::InfantryAndLightVehicles => {
-                "Triggers on infantry and light vehicles; heavy armor is not set off."
-            }
+            T::Any => "Triggers on infantry and vehicles alike.",
         }),
         _ => None,
     }
@@ -14177,11 +14162,13 @@ fn retail_build_tooltip(
             if let Some(line) = retail_mine_target_line(&view.spec.ebp) {
                 lines.push(line.to_string());
             }
-            if profile.infantry_damage > 0.0 {
-                lines.push(format!("Infantry damage: {:.0}", profile.infantry_damage));
-            }
-            if profile.vehicle_damage > 0.0 {
-                lines.push(format!("Vehicle damage: {:.0}", profile.vehicle_damage));
+            let mine = stats.mine_of_row(&view.spec.ebp);
+            if let Some(mine) = mine {
+                lines.push(format!("Infantry damage: {:.0}", mine.infantry_damage()));
+                if mine.vehicle_damage() > 0.0 {
+                    lines.push(format!("Vehicle damage: {:.0}", mine.vehicle_damage()));
+                    lines.push(format!("Penetration: {:.0}", mine.penetration));
+                }
             }
             match profile.vehicle_critical {
                 C::Debuff(secs) => lines.push(format!(
@@ -14191,10 +14178,7 @@ fn retail_build_tooltip(
                 C::EngineDestroyed => lines.push("Blows off the vehicle's treads: immobilized until repaired.".to_string()),
                 C::None => {}
             }
-            lines.push(format!(
-                "Arms {:.1}s after it is laid.",
-                poz2_sim::construction::retail_constructions::RETAIL_MINE_ARM_SECS
-            ));
+            lines.extend(mine.map(|m| format!("Arms {:.1}s after it is laid.", m.arm_secs)));
         }
         R::Bunker { mg, reinforce_m } => {
             if mg {
@@ -16174,9 +16158,7 @@ fn better_info_tooltip_body(
         | GuiAction::ArmRadioBeacon => field_toggle_tooltip(world, local_pid, ctrl, action),
         GuiAction::ToggleShermanAmmo => sherman_ammo_tooltip(world, local_pid, ctrl),
         GuiAction::DeploySwsHq(kind) => Some(sws_deploy_tooltip(world, local_pid, ctrl, kind)),
-        GuiAction::ToggleKubelwagenCamo
-        | GuiAction::ToggleKubelwagenDetection
-        | GuiAction::ToggleLuchsCamo => okw_toggle_tooltip(world, local_pid, ctrl, action),
+        GuiAction::ToggleKubelwagenDetection | GuiAction::ToggleLuchsCamo => okw_toggle_tooltip(world, local_pid, ctrl, action),
         GuiAction::TripwireFlare
         | GuiAction::TargetWeakPoint
         | GuiAction::TrainDoctrineTank(_) => m21_tooltip(world, local_pid, ctrl, action),
@@ -16245,6 +16227,9 @@ fn better_info_tooltip_body(
                 Some(other) => format!("Unavailable: this assembly took the {}.", forward_assembly_upgrade_name(other)),
                 None if crate::input::assembly_repair_progress(world, d.id).is_some() => {
                     format!("Unavailable: this assembly took the {ASSEMBLY_REPAIR_NAME}.")
+                }
+                None if !world.forward_assembly_upgrade_open(local_pid, up) => {
+                    "Requires the Company Command Post.".to_string()
                 }
                 None => "Click to research. An assembly takes one upgrade.".to_string(),
             };
@@ -16508,7 +16493,7 @@ fn better_info_tooltip_body(
                         name.to_string(),
                         format!(
                             "{}\nAnti-tank mine: infantry walk over it.\n{}",
-                            teller_mine_stat_line(),
+                            teller_mine_stat_line(&world.stats),
                             field_defense_placement_note(kind)
                         ),
                     ));
@@ -16758,11 +16743,10 @@ fn better_info_tooltip_body(
         GuiAction::SquadUpgrade(SquadUpgrade::MineSweeper) => Some((
             "Hazard Removal Package".to_string(),
             format!(
-                "{:.0} Munitions\nBetter tools let the Engineer squad clear mines, cut wire, and repair objects faster at the cost of a single rifle.\nClears an enemy mine within {:.0}m or enemy wire within {:.0}m every {:.1}s; vehicle repairs run {:.0}% faster. Excludes the flamethrower.",
+                "{:.0} Munitions\nBetter tools let the Engineer squad clear mines, cut wire, and repair objects faster at the cost of a single rifle.\nClears an enemy mine within {:.0}m or enemy wire within {:.0}m, one after another; vehicle repairs run {:.0}% faster. Excludes the flamethrower.",
                 squad_upgrade_munitions(SquadUpgrade::MineSweeper),
                 poz2_sim::MINE_SWEEP_RADIUS,
                 poz2_sim::WIRE_CUT_RADIUS,
-                poz2_sim::MINE_SWEEP_SECS,
                 (poz2_sim::MINE_SWEEPER_REPAIR_MULT - 1.0) * 100.0
             ),
         )),
@@ -16802,7 +16786,7 @@ fn better_info_tooltip_body(
                 .unwrap_or_default();
             Some((
                 SquadUpgrade::AmbushCamo.label().to_string(),
-                format!("{}{live}", ambush_camo_tooltip_line()),
+                format!("{}{live}", ambush_camo_tooltip_line(world, ctrl)),
             ))
         }
         GuiAction::SquadUpgrade(other) => {
@@ -17860,9 +17844,7 @@ pub fn handle_command_gui_clicks(
                     block == Some(SwsDeployBlock::AlreadyBuilt),
                 )
             }
-            GuiAction::ToggleKubelwagenCamo
-            | GuiAction::ToggleKubelwagenDetection
-            | GuiAction::ToggleLuchsCamo => {
+            GuiAction::ToggleKubelwagenDetection | GuiAction::ToggleLuchsCamo => {
                 match okw_toggle_on(&sim.world, local_pid, &ctrl, action) {
                     Some(on) => (true, on, false),
                     None => (false, false, false),
@@ -18329,9 +18311,7 @@ pub fn handle_command_gui_clicks(
                         ctrl.mode = PlacementMode::DeploySws(kind);
                     }
                 }
-                GuiAction::ToggleKubelwagenCamo
-                | GuiAction::ToggleKubelwagenDetection
-                | GuiAction::ToggleLuchsCamo => {
+                GuiAction::ToggleKubelwagenDetection | GuiAction::ToggleLuchsCamo => {
                     let cmds = okw_toggle_commands(&sim.world, local_pid, &ctrl, action);
                     if !cmds.is_empty() {
                         sfx.write(GameSfx::UiClick);
@@ -19911,9 +19891,7 @@ pub fn sync_command_card_context(
                 custom_color = color;
                 label
             }
-            GuiAction::ToggleKubelwagenCamo
-            | GuiAction::ToggleKubelwagenDetection
-            | GuiAction::ToggleLuchsCamo => {
+            GuiAction::ToggleKubelwagenDetection | GuiAction::ToggleLuchsCamo => {
                 let (label, color) = okw_toggle_badge(&sim.world, local_pid, &ctrl, tag.0);
                 custom_color = color;
                 label
@@ -20583,9 +20561,7 @@ pub fn sync_command_card_context(
                     field_toggle_on(&sim.world, local_pid, &ctrl, dti.0).unwrap_or(true),
                 ))
             }
-            GuiAction::ToggleKubelwagenCamo
-            | GuiAction::ToggleKubelwagenDetection
-            | GuiAction::ToggleLuchsCamo => Some(okw_toggle_icon(
+            GuiAction::ToggleKubelwagenDetection | GuiAction::ToggleLuchsCamo => Some(okw_toggle_icon(
                 dti.0,
                 okw_toggle_on(&sim.world, local_pid, &ctrl, dti.0).unwrap_or(false),
             )),
@@ -23716,10 +23692,6 @@ fn sws_hq_help(kind: BuildingKind) -> &'static str {
     }
 }
 
-/// Kubelwagen `kubelwagen_in_cover_auto_camouflage_mp` art; the retail ability is always on,
-/// so the off state uses the common camouflage-off picture.
-const KUBEL_CAMO_ON_ICON: &str = "Icons_abilities_ability_west_german_kubelwagen_camouflage";
-const KUBEL_CAMO_OFF_ICON: &str = "Icons_abilities_ability_common_camouflage_off";
 /// `kubelwagen_detection_mp` `icon_alternate_name` (on) and `icon_name` (off).
 const KUBEL_DETECTION_ON_ICON: &str = "Icons_abilities_ability_west_german_detection_on";
 const KUBEL_DETECTION_OFF_ICON: &str = "Icons_abilities_ability_west_german_detection_off";
@@ -23754,12 +23726,10 @@ const STURM_OFFIZIER_ICONS: (&str, &str, &str) = (
 
 /// Every `coh2ui.gfx` sprite Milestone 20 Lane B adds to the HUD (all in `ICON_SYMBOLS`).
 #[cfg(test)]
-const M20_HUD_ICONS: [&str; 12] = [
+const M20_HUD_ICONS: [&str; 10] = [
     "Icons_buildings_building_west_german_mechanized_regiment_hq",
     "Icons_buildings_building_west_german_schwerwer_panzer_hq",
     "Icons_buildings_building_schwerer_panzer",
-    KUBEL_CAMO_ON_ICON,
-    KUBEL_CAMO_OFF_ICON,
     KUBEL_DETECTION_ON_ICON,
     KUBEL_DETECTION_OFF_ICON,
     LUCHS_CAMO_ON_ICON,
@@ -23926,8 +23896,8 @@ fn sws_deploy_badge(
     }
 }
 
-/// Squads a click on an OKW vehicle toggle may switch: Kubelwagens for camouflage and
-/// Detection Mode, Luchs from Vet 1 for camouflage.
+/// Squads a click on an OKW vehicle toggle may switch: Kubelwagens for Detection
+/// Mode, Luchs from Vet 1 for camouflage.
 fn okw_toggle_squads<'a>(
     world: &'a poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
@@ -23935,9 +23905,7 @@ fn okw_toggle_squads<'a>(
     action: GuiAction,
 ) -> Vec<&'a poz2_sim::Squad> {
     match action {
-        GuiAction::ToggleKubelwagenCamo | GuiAction::ToggleKubelwagenDetection => {
-            selected_kubelwagens(world, pid, ctrl)
-        }
+        GuiAction::ToggleKubelwagenDetection => selected_kubelwagens(world, pid, ctrl),
         GuiAction::ToggleLuchsCamo => selected_luchs(world, pid, ctrl)
             .into_iter()
             .filter(|s| s.can_toggle_vehicle_camo())
@@ -24010,10 +23978,8 @@ fn okw_toggle_icon(action: GuiAction, on: bool) -> &'static str {
     match (action, on) {
         (GuiAction::ToggleKubelwagenDetection, true) => KUBEL_DETECTION_ON_ICON,
         (GuiAction::ToggleKubelwagenDetection, false) => KUBEL_DETECTION_OFF_ICON,
-        (GuiAction::ToggleLuchsCamo, true) => LUCHS_CAMO_ON_ICON,
-        (GuiAction::ToggleLuchsCamo, false) => LUCHS_CAMO_OFF_ICON,
-        (_, true) => KUBEL_CAMO_ON_ICON,
-        (_, false) => KUBEL_CAMO_OFF_ICON,
+        (_, true) => LUCHS_CAMO_ON_ICON,
+        (_, false) => LUCHS_CAMO_OFF_ICON,
     }
 }
 
@@ -24044,16 +24010,6 @@ fn okw_toggle_tooltip(
     let state = |on: bool| if on { "ON" } else { "OFF" };
     let speed = poz2_sim::OKW_TOGGLE_SPEED_MULT;
     match action {
-        GuiAction::ToggleKubelwagenCamo => {
-            let on = okw_toggle_on(world, pid, ctrl, action)?;
-            Some((
-                format!("Auto-Camouflage ({})", state(on)),
-                format!(
-                    "Free\nWhile in cover the K\u{fc}belwagen will camouflage itself making them harder for enemies to detect.\nCamouflaged when stopped in light or heavy cover; moving or firing reveals it.\nClick to switch it {}.",
-                    state(!on)
-                ),
-            ))
-        }
         GuiAction::ToggleKubelwagenDetection => {
             let on = okw_toggle_on(world, pid, ctrl, action)?;
             Some((
@@ -24073,9 +24029,8 @@ fn okw_toggle_tooltip(
             ))
         }
         GuiAction::ToggleLuchsCamo => {
-            if selected_luchs(world, pid, ctrl).is_empty() {
-                return None;
-            }
+            let luchs = selected_luchs(world, pid, ctrl);
+            let rule = luchs.first().and_then(|s| world.camo_order(s))?;
             let locked = luchs_camo_vet_locked(world, pid, ctrl);
             let on = okw_toggle_on(world, pid, ctrl, action).unwrap_or(false);
             let status = if locked {
@@ -24090,9 +24045,8 @@ fn okw_toggle_tooltip(
                     "Camouflage: Cautious Movement".to_string()
                 },
                 format!(
-                    "Free\nThe 'Luchs' is more cautious when moving, allowing it to maneuver without being detected at medium distances.\nCamouflaged when stopped {:.1}s out of combat; drives at {:.1}x speed while ON.\n{status}",
-                    poz2_sim::LUCHS_CAMO_OUT_OF_COMBAT_SECS,
-                    speed
+                    "Free\nThe 'Luchs' is more cautious when moving, allowing it to maneuver without being detected at medium distances.\nCamouflaged {:.1}s out of combat, moving or not; drives at {:.1}x speed while hidden.\n{status}",
+                    rule.calm_secs, rule.hidden_speed
                 ),
             ))
         }
@@ -31455,40 +31409,17 @@ pub(crate) mod milestone20_lane_b_hud_tests {
     }
 
     #[test]
-    fn kubelwagen_shows_camouflage_and_detection_toggles() {
+    fn kubelwagen_shows_the_detection_toggle() {
         let mut world = world_with_faction(Faction::Okw);
         let kubel = roster(&mut world, "kubelwagen_squad_mp");
         let volks = roster(&mut world, "volksgrenadier_squad_mp");
-        // M23: the retail kit has no camouflage button (in-cover camouflage is passive)
-        // and its Detection tile drives the detection toggle.
-        for action in [GuiAction::ToggleKubelwagenCamo, GuiAction::ToggleKubelwagenDetection] {
-            assert!(!exposes(&world, kubel, action), "{action:?}");
-            assert!(!exposes(&world, volks, action), "{action:?}");
+        // M23: the kit's Detection tile drives the detection toggle.
+        for id in [kubel, volks] {
+            assert!(!exposes(&world, id, GuiAction::ToggleKubelwagenDetection));
         }
         assert!(kit_card_bridges(&world, kubel, GuiAction::ToggleKubelwagenDetection));
-        assert!(!kit_card_bridges(&world, kubel, GuiAction::ToggleKubelwagenCamo));
         assert!(!exposes(&world, kubel, GuiAction::ToggleLuchsCamo));
         let ctrl = select(&[kubel]);
-
-        // Camouflage: retail in-cover auto-camouflage starts ON at spawn; on -> off -> on.
-        let camo = GuiAction::ToggleKubelwagenCamo;
-        assert!(world.squads[&kubel].vehicle_camo, "spawns camouflaged");
-        assert_eq!(okw_toggle_on(&world, 0, &ctrl, camo), Some(true));
-        assert_eq!(okw_toggle_icon(camo, true), KUBEL_CAMO_ON_ICON);
-        assert_eq!(okw_toggle_badge(&world, 0, &ctrl, camo).0, "ON");
-        let (title, _) = build_better_info_tooltip(&world, 0, &ctrl, camo).unwrap();
-        assert_eq!(title, "Auto-Camouflage (ON)");
-        let cmds = okw_toggle_commands(&world, 0, &ctrl, camo);
-        assert_eq!(cmds, vec![SimCommand::ToggleVehicleCamo { squad_id: kubel }]);
-        world.apply_commands(0, &cmds);
-        assert!(!world.squads[&kubel].vehicle_camo);
-        assert_eq!(okw_toggle_on(&world, 0, &ctrl, camo), Some(false));
-        assert_eq!(okw_toggle_icon(camo, false), KUBEL_CAMO_OFF_ICON);
-        let cmds = okw_toggle_commands(&world, 0, &ctrl, camo);
-        world.apply_commands(0, &cmds);
-        assert!(world.squads[&kubel].vehicle_camo, "toggled back on");
-        assert_eq!(okw_toggle_on(&world, 0, &ctrl, camo), Some(true));
-        assert_eq!(okw_toggle_badge(&world, 0, &ctrl, camo).0, "ON");
 
         // Detection Mode (BUG-664): requires Vet 1; at Vet 0 the toggle is refused, at Vet 1
         // it turns on and shows the active art, +20 m and half speed in the tooltip.
@@ -31523,7 +31454,6 @@ pub(crate) mod milestone20_lane_b_hud_tests {
             .find(|t| t.view.spec.stem == "tiger_prowl_mp")
             .expect("Cautious Movement tile");
         assert_eq!(prowl.view.locked_reason, Some(poz2_sim::AbilityLockReason::Vet(1)));
-        assert!(!exposes(&world, luchs, GuiAction::ToggleKubelwagenCamo));
         let ctrl = select(&[luchs]);
 
         // Vet 0: padlock, VET 1 badge, no order.
@@ -31560,7 +31490,6 @@ pub(crate) mod milestone20_lane_b_hud_tests {
         let hud = app.world();
         let unit = tiles_under(hud, root_with::<CommandGridUnit>(hud));
         for action in [
-            GuiAction::ToggleKubelwagenCamo,
             GuiAction::ToggleKubelwagenDetection,
             GuiAction::ToggleLuchsCamo,
         ] {
@@ -31883,7 +31812,7 @@ pub(crate) mod milestone20_lane_b_hud_tests {
             GuiAction::Retreat,
             GuiAction::ProduceRetail("volksgrenadier_squad_mp"),
             GuiAction::DeploySwsHq(BuildingKind::Barracks),
-            GuiAction::ToggleKubelwagenCamo,
+            GuiAction::ToggleKubelwagenDetection,
             GuiAction::CommanderSlot(0),
             GuiAction::BuildStructure(BuildingKind::Barracks),
         ] {
@@ -32696,7 +32625,7 @@ mod milestone22_lane_a_gui_tests {
         assert_eq!(title, "Ambush Camouflage");
         assert!(
             body.starts_with(
-                "20 Mun | 30 s \u{2014} Camouflages squad while stationary in cover; +25% accuracy ambush first-strike bonus for 5 s."
+                "20 Mun | 30 s \u{2014} Camouflages squad in cover; +25% accuracy ambush first-strike bonus for 5 s."
             ),
             "{body}"
         );
@@ -33152,7 +33081,6 @@ mod m23_kit_card_tests {
             GuiAction::ToggleAmbulanceHeal,
             GuiAction::TogglePrioritizeVehicles,
             GuiAction::ArmRadioBeacon,
-            GuiAction::ToggleKubelwagenCamo,
             GuiAction::ToggleKubelwagenDetection,
             GuiAction::ToggleLuchsCamo,
             GuiAction::TripwireFlare,

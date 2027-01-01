@@ -58,11 +58,12 @@ impl M21State {
 impl SimWorld {
     /// Sight radius a squad sees with: garrisoned squads add [`GARRISON_SIGHT_BONUS_M`].
     pub fn effective_sight_radius(&self, sq: &Squad) -> f32 {
-        // SU-85 Focused Sight: all-round sight shrinks to the retail cone start radius; the
-        // cone itself is [`SimWorld::squad_focused_sight_cone`] (Milestone 26).
-        if self.m26.focused_sight.contains(&sq.id) {
-            return crate::combat::aim_and_sight_buffs::FOCUSED_SIGHT_INNER_RADIUS_M.min(sq.effective_vision_radius());
-        }
+        // Who sees through a cone sees only its start radius all round ([`Self::sight_cone`]).
+        self.sight_cone(sq).map_or_else(|| self.sight_circle(sq), |cone| cone.inner)
+    }
+
+    /// Sight radius of `sq` before any cone is cut from it.
+    pub(crate) fn sight_circle(&self, sq: &Squad) -> f32 {
         if sq.garrisoned_in.is_some() {
             sq.vision_radius + sq.m86.sight_add + GARRISON_SIGHT_BONUS_M
         } else {

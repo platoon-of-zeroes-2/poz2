@@ -69,15 +69,15 @@ mod attendants;
 use indirect::shell_flight::LobAim;
 use poz2_map::portable_math::PortableMath;
 pub use attendants::{
-    ATTENDANT_IDLE_OFFSET_M, ATTENDANT_MAX_HP, ATTENDANT_RESPAWN_SECS, ATTENDANT_SCAN_RADIUS_M,
+    ATTENDANT_IDLE_OFFSET_M, ATTENDANT_MAX_HP, ATTENDANT_RESPAWN_SECS,
     ATTENDANT_SPEED, ATTENDANTS_PER_SOURCE, AttendantKind, AttendantSource, BuildingAttendant,
-    MEDIC_HEAL_HP_PER_SEC, MEDIC_WORK_REACH_M, PIONEER_ENGINE_FIX_RATIO, PIONEER_REPAIR_HP_PER_SEC,
+    MEDIC_HEAL_HP_PER_SEC, MEDIC_WORK_REACH_M, PIONEER_ENGINE_FIX_RATIO,
     PIONEER_WORK_REACH_M,
 };
 mod base_tech;
 pub use base_tech::{
     HEAVY_ENGINEER_ARMOR_ADD, HEAVY_ENGINEER_REPAIR_MULT, IMPROVED_FORTIFICATION_COST,
-    IMPROVED_FORTIFICATION_HP_MULT, OKW_BATTLEGROUP_AURA_RADIUS_M, OKW_REPAIR_PIONEERS_HP_PER_SEC,
+    IMPROVED_FORTIFICATION_HP_MULT,
     PANZER_COMMANDER_SIGHT_MULT, PENAL_MOBILIZE_XP_MULT, SPOTTING_SCOPE_SIGHT_MULT,
     VEHICLE_SMOKE_RECHARGE_SECS,
 };
@@ -85,6 +85,9 @@ pub mod commander;
 pub mod custom_factions;
 pub mod scenario_script;
 mod retail_mechanics;
+pub mod requirements;
+#[cfg(test)]
+mod requirements_tests;
 pub mod squad_kits;
 pub mod ui_text;
 pub use abilities::target_weak_point::TARGET_WEAK_POINT_COST_MUN;
@@ -108,11 +111,11 @@ pub use commanders::support_aircraft::{
     SMOKE_RUN_MAX_LENGTH_M, SMOKE_RUN_RADIUS_M, SMOKE_RUN_SMOKE_SECS,
 };
 pub use construction::minefields::{
-    smine_position, smine_square_center, MinefieldLayout, MinefieldSquare, LAND_MINE_BLAST_RADIUS_M, LAND_MINE_DAMAGE, MINE_ARM_SECS, SMINE_BLAST_RADIUS_M, SMINE_DAMAGE, SMINE_FIELD_BUILD_SECS,
+    smine_position, smine_square_center, MinefieldLayout, MinefieldSquare, SMINE_FIELD_BUILD_SECS,
     SMINE_FIELD_COST_MUN, SMINE_FIELD_HP,
     SMINE_FIELD_SQUARES, SMINE_MINES_PER_SQUARE, SMINE_SQUARE_BUILD_SECS, SMINE_SQUARE_COST_MUN,
-    SMINE_SQUARE_SPACING_M, SMINE_SUPPRESSION, SMINE_TRIGGER_M, TELLER_MINE_BUILD_SECS,
-    TELLER_MINE_COST_MUN, TELLER_MINE_DAMAGE, TELLER_MINE_ENGINE_SNARE_SECS, TELLER_MINE_HP,
+    SMINE_SQUARE_SPACING_M, SMINE_TRIGGER_M, TELLER_MINE_BUILD_SECS,
+    TELLER_MINE_COST_MUN, TELLER_MINE_ENGINE_SNARE_SECS, TELLER_MINE_HP,
     TELLER_MINE_TRIGGER_M,
 };
 pub use construction::resource_caches::{
@@ -126,8 +129,7 @@ pub use indirect::base_artillery::{
     BaseShellKind, BritishBaseGun,
 };
 pub use squads::ambush_camouflage::{
-    ambush_camo_squad, AMBUSH_ACCURACY_MULT, AMBUSH_BONUS_SECS, AMBUSH_CAMO_COST_MUN,
-    AMBUSH_CAMO_INSTALL_SECS, AMBUSH_DAMAGE_MULT, AMBUSH_OUT_OF_COMBAT_SECS,
+    ambush_camo_squad, AMBUSH_CAMO_COST_MUN, AMBUSH_CAMO_INSTALL_SECS,
 };
 pub use squads::jaeger_command_squad::{
     is_jaeger_command_squad, jaeger_command_blueprint, jaeger_g43_weapon,
@@ -151,8 +153,8 @@ pub use abilities::squad_kit_card::{
 };
 pub use construction::retail_constructions::{
     ability_mine_ebp, construction_runtime, offline_retail_constructions, retail_builder_sbps,
-    ConstructionCategory, ConstructionRuntime, M20_M6_MINE, MINE_TREADS_DESTROYED_TICKER,
-    MineTrigger, MineVehicleCritical, PlacedRetailConstruction, RIEGEL_43_MINE,
+    ConstructionCategory, ConstructionRuntime, HEAVY_AT_MINE, MINE_TREADS_DESTROYED_TICKER,
+    MineTrigger, MineVehicleCritical, PlacedRetailConstruction,
     RetailConstructionRow, RetailConstructionSpec, RetailConstructionTable, RetailConstructionView,
     RetailMineProfile,
 };
@@ -303,10 +305,10 @@ pub use movement_rules::{
     HQ_SECTOR_FALLBACK_RADIUS_M, LIGHT_VEHICLE_LANE_HALF_WIDTH_M, LIGHT_VEHICLE_SIDESTEP_MIN_SPEED,
     LIGHT_VEHICLE_SIDESTEP_SPEED, RETREAT_STUCK_PROGRESS_M, RETREAT_STUCK_SECS, fan_out_slot,
 };
-pub use okw_scouting::{KUBELWAGEN_CONTACT_RADIUS_M, KUBELWAGEN_DETECTION_VET, MinimapContact, RAK_CAMO};
+pub use okw_scouting::{KUBELWAGEN_DETECTION_VET, MinimapContact};
 pub use okw_vehicles::{
     KUBELWAGEN_BASE_DETECTION_M, KUBELWAGEN_DETECTION_BONUS_M,
-    LUCHS_CAMO_OUT_OF_COMBAT_SECS, OKW_TOGGLE_SPEED_MULT,
+    OKW_TOGGLE_SPEED_MULT,
 };
 pub use retail_mechanics::{
     BaseDefenseKind, BuildingRubble, FLEEING_CREW_MAX_SECS, FLEEING_CREW_SPEED, FOW_LINGER_SECS,
@@ -316,7 +318,7 @@ pub use retail_mechanics::{
     PARADROP_HMG_SQUAD, PARADROP_PLANE_SECS, PARADROP_RELEASE_PROGRESS, ParadropWeapon,
     RADIO_BEACON_BUILD_SECS, RADIO_BEACON_DETECTION_RADIUS_M, RADIO_BEACON_HP,
     RADIO_BEACON_PLANT_RANGE_M, RADIO_BEACON_RECHARGE_SECS, RADIO_BEACON_REINFORCE_RADIUS_M,
-    RADIO_BEACON_SIGHT_RADIUS_M, RadioBeacon, is_airborne_squad, is_pathfinder, is_usf_officer,
+    RadioBeacon, is_airborne_squad, is_pathfinder, is_usf_officer,
     okw_base_flak_profile,
 };
 pub use worksite::{
@@ -349,10 +351,12 @@ pub use ice::{
 pub mod doctrine;
 pub mod doctrine_table;
 pub mod duel_sim;
+pub mod field_manual;
 pub mod mod_overrides;
 pub mod pathing;
 pub mod protocol;
 pub mod stats;
+pub mod stats_export;
 pub mod stats_hash;
 pub mod tactical_lab;
 
@@ -2227,7 +2231,7 @@ pub struct Squad {
     /// Where the retreat-progress window started.
     #[serde(default)]
     pub retreat_anchor: Option<(f32, f32)>,
-    /// OKW Kübelwagen / Luchs stationary camouflage is switched on
+    /// OKW Luchs: its camouflage is switched on
     /// ([`SimCommand::ToggleVehicleCamo`]).
     #[serde(default)]
     pub vehicle_camo: bool,
@@ -3769,8 +3773,7 @@ impl SimWorld {
         self.height_at(x, z) + self.crater_depth_offset_at(x, z)
     }
 
-    /// The best cover at `(wx, wz)`: standing cover ([`Self::standing_cover_at`]) or the crater
-    /// there.
+    /// The best cover at `(wx, wz)`: what rises above the ground or the crater there.
     pub fn cover_at(&self, wx: f32, wz: f32) -> CoverLevel {
         let standing = self.standing_cover_at(wx, wz);
         if standing == CoverLevel::Heavy {
@@ -3780,7 +3783,7 @@ impl SimWorld {
     }
 
     /// Cover that rises above the ground: the map's own and tank wrecks, without the craters.
-    pub(crate) fn standing_cover_at(&self, wx: f32, wz: f32) -> CoverLevel {
+    fn standing_cover_at(&self, wx: f32, wz: f32) -> CoverLevel {
         let base =
             match self
                 .map
@@ -4276,7 +4279,7 @@ impl SimWorld {
 
     fn cover_neighbors(&self, x: f32, z: f32) -> CoverNeighbors {
         let mut objects = Vec::new();
-        for obj in &self.map.cover.objects {
+        for obj in self.map.cover.objects.iter().filter(|o| o.level > 0) {
             let dx = obj.x - x;
             let dz = obj.z - z;
             let reach = 12.0 + obj.half_len + obj.half_depth;
@@ -5604,8 +5607,6 @@ impl SimWorld {
         };
         let mut sq = sq;
         sq.prioritize_vehicles = sq.prioritize_vehicles_by_default();
-        // Retail: the Kübelwagen's in-cover camouflage is on from the moment it rolls out.
-        sq.vehicle_camo = sq.is_kubelwagen();
         sq.hops_walls = self.m60_may_hop(&sq);
         // Squads that spawn with handheld weapons (Guards' two PTRS-41) carry them as slot
         // weapons beside their rifles.
@@ -5962,12 +5963,14 @@ impl SimWorld {
             }
             let max_r = if target.stealthed {
                 // Retail `sight_ext/detect_camouflage` (Milestone 50).
-                visibility::camouflage::camo_detection_reach(seer, target)
+                self.camo_detection_reach(seer, target)
             } else {
                 self.effective_sight_radius(seer)
             };
             let in_sight = if target.stealthed {
+                // Who looks through a cone finds nobody where his side sees nothing.
                 dist_sq(seer.x, seer.z, tx, tz) <= max_r * max_r
+                    && self.sight_cone(seer).is_none_or(|_| self.is_point_visible_to_team(viewer_team, tx, tz))
             } else {
                 self.squad_sight_reaches(seer, tx, tz)
             };
@@ -5991,11 +5994,11 @@ impl SimWorld {
                 continue;
             }
             let hq_r = if target.stealthed {
-                visibility::camouflage::squad_camo_profile(target)
+                self.camo_profile(target)
                     .map_or(0.0, |c| c.detection_radius)
                     .max(visibility::camouflage::BASE_CAMO_DETECTION_M)
             } else {
-                HQ_VISION_M
+                self.hq_sight_m(p.id)
             };
             if dist_sq(p.hq_x, p.hq_z, tx, tz) <= hq_r * hq_r
                 && !self.line_blocked_by_smoke(p.hq_x, p.hq_z, tx, tz)
@@ -6004,7 +6007,7 @@ impl SimWorld {
                 return true;
             }
         }
-        // Linger bubbles and radio beacons lift the fog too (camouflage still hides), but
+        // Linger bubbles lift the fog too (camouflage still hides), but
         // not across an intact heavy hedgerow. So do the team's buildings, points, caches,
         // emplacements, aircraft and flares (Milestone 35): whatever stands in fog the
         // renderer shows revealed is seen.
@@ -6076,7 +6079,7 @@ impl SimWorld {
             sq.x = ex;
             sq.z = ez;
             sq.facing_yaw = yaw;
-            sq.turret_yaw = yaw;
+            sq.turret_yaw = wrap_angle(yaw + vehicle_arcs::main_gun_rest_yaw(sq));
             sq.waypoints = if path.is_empty() {
                 vec![(dest_x, dest_z)]
             } else {
@@ -6819,7 +6822,7 @@ impl SimWorld {
         {
             let yaw = facing.unwrap_or_else(|| (x - sq.x).patan2(z - sq.z));
             sq.facing_yaw = yaw;
-            sq.turret_yaw = yaw;
+            sq.turret_yaw = wrap_angle(yaw + vehicle_arcs::main_gun_rest_yaw(sq));
             return;
         }
         {
@@ -9032,65 +9035,38 @@ impl SimWorld {
                 sq.firing_reveal_ticks -= 1;
             }
         }
-        self.step_cover_camouflage();
-        self.step_vehicle_camo();
+        self.step_squad_camouflage();
     }
 
-    /// US Forces WC54 ambulance healing aura: damaged friendly infantry near a live ambulance
-    /// with its heal area on, or near a dismounted US medic squad, heal ~4 HP/sec per model
-    /// when out of combat. Base medics (Soviet Field Infirmary, OKW
-    /// Battlegroup Field Medics, Wehrmacht Medical Bunker) heal through their walking
-    /// attendants instead (`attendants.rs`).
+    /// The WC54 ambulance with its heal area on and the dismounted US medics mend the infantry
+    /// around them, 4 hit points a second a man, and the medics of a Wehrmacht Medical Bunker
+    /// as their aura says. What base medics (Soviet Field Infirmary, OKW Battlegroup Field
+    /// Medics, that bunker) do by hand is in `attendants.rs`.
     fn step_field_medics(&mut self) {
-        // (team, x, z, radius) of each live ambulance with its heal area on, and of each
-        // dismounted US medic squad (`medic_auto_heal`, 20 m).
-        let medic_hqs: Vec<(TeamId, f32, f32, f32)> = self
+        use crate::abilities::heal_auras::{HealZone, AMBULANCE, MEDICS, US_MEDICS};
+        let mut zones: Vec<HealZone> = self
             .squads
             .values()
             .filter(|s| s.models > 0 && s.boarded_in.is_none())
             .filter_map(|s| {
-                if is_ambulance(s) && ambulance_heals_now(s) {
-                    Some((s.team, s.x, s.z, AMBULANCE_HEAL_RADIUS_M))
+                let (aura, radius) = if is_ambulance(s) && ambulance_heals_now(s) {
+                    (AMBULANCE, AMBULANCE_HEAL_RADIUS_M)
                 } else if s.retail_squad == US_MEDIC_SQUAD && !s.retreating {
-                    Some((s.team, s.x, s.z, US_MEDIC_HEAL_RADIUS_M))
+                    (US_MEDICS, US_MEDIC_HEAL_RADIUS_M)
                 } else {
-                    None
-                }
+                    return None;
+                };
+                Some(HealZone { team: s.team, x: s.x, z: s.z, radius, rate: 4.0, aura: self.heal_aura(aura) })
             })
             .collect();
-        if medic_hqs.is_empty() {
-            return;
-        }
-        let tick = self.tick;
-        let out_of_combat_ticks = u64::from(SIM_TICK_HZ) * 4;
-        let heal_per_tick = 4.0 * SIM_DT;
-        for sq in self.squads.values_mut() {
-            if !sq.role.is_infantry() || sq.models == 0 {
-                continue;
-            }
-            let in_combat = sq
-                .last_combat_tick
-                .is_some_and(|t| tick.saturating_sub(t) < out_of_combat_ticks);
-            if in_combat {
-                continue;
-            }
-            let near_hq = medic_hqs
-                .iter()
-                .any(|&(team, hx, hz, r)| team == sq.team && dist_sq(sq.x, sq.z, hx, hz) <= r * r);
-            if !near_hq {
-                continue;
-            }
-            let mut healed = false;
-            for hp in &mut sq.model_hps {
-                if *hp < sq.hp_per_model {
-                    *hp = (*hp + heal_per_tick).min(sq.hp_per_model);
-                    healed = true;
-                }
-            }
-            if healed {
-                sq.current_model_hp = sq.model_hps.last().copied().unwrap_or(sq.hp_per_model);
-            }
-        }
+        let aura = self.heal_aura(MEDICS);
+        let rate = aura.regen * crate::abilities::ability_orders::REGEN_PER_SEC;
+        zones.extend(
+            (self.attendants.iter())
+                .filter(|a| a.alive && a.aura_m > 0.0)
+                .map(|a| HealZone { team: a.team, x: a.x, z: a.z, radius: a.aura_m, rate, aura }),
+        );
+        self.heal_in_zones(&zones);
     }
 
     /// Whether the WC54 ambulance `squad_id` is healing right now: alive, crewed, its heal
@@ -9264,6 +9240,8 @@ impl SimWorld {
                 sq.focus_target = None;
             }
         }
+        let empty: Vec<SquadId> = self.squads.values().filter(|s| s.abandoned_vehicle).map(|s| s.id).collect();
+        empty.into_iter().for_each(|id| self.end_camo_order(id));
         let walkers: Vec<(SquadId, SquadId, PlayerId)> = self
             .squads
             .values()
@@ -9461,7 +9439,7 @@ impl SimWorld {
 
     /// Hazard Removal Package engineers clear enemy mines and cut enemy wire near them.
     /// Minesweepers disarm enemy mines and cut wire (Milestone 44: over
-    /// [`MINE_SWEEP_SECS`] while standing or walking slowly, see [`m44`]).
+    /// its `defuse_seconds` while standing or walking slowly, see [`m44`]).
     fn step_minesweepers(&mut self) {
         self.m44_step_minesweepers();
     }
@@ -10877,7 +10855,6 @@ impl SimWorld {
         self.step_capture_points();
         self.step_stealth();
         self.step_ambush_camo();
-        self.step_rak_nets();
         self.step_combat();
         self.return_idle_turrets();
         self.fire_at_attendants();
@@ -13092,6 +13069,7 @@ impl SimWorld {
             })
             .collect();
         let sim_tick = self.tick;
+        let camo_paces = self.camo_paces();
         // Walk-on call-ins are driven in from beyond the edge by `step_walk_ons`.
         // Where each stood before that: its men walk in with it.
         let walking_on: BTreeMap<SquadId, (f32, f32)> = self
@@ -13217,10 +13195,7 @@ impl SimWorld {
                     speed_mult *= 0.78;
                 }
                 speed_mult *= sq.okw_toggle_speed_mult();
-                if sq.stealthed && combat::captured_weapons::is_raketenwerfer(sq) {
-                    // `rakten_camouflage_mp`: no gun moves under its net.
-                    speed_mult = 0.0;
-                }
+                speed_mult *= camo_paces.get(&sq.id).copied().unwrap_or(1.0);
                 // Milestone 49: a medium crusher slows after running a soldier over.
                 speed_mult *= vehicles::vehicle_crushing::crush_speed_mult(&self.m49.crush_slow, sq.id);
                 // Milestone 50: white phosphorus slows the soldiers in its burn.
@@ -16344,15 +16319,10 @@ impl SimWorld {
             a_vet.cooldown_mult *= state_fire.cooldown;
             a_vet.reload_mult *= state_fire.reload;
             a_vet.scatter_mult *= state_fire.scatter;
-            // Ambush camouflage: the first volley out of hiding opens the ambush window.
-            self.note_ambush_shot(attacker_id);
-            let (ambush_acc, mut ambush_dmg) = self.ambush_strike_mults(attacker_id);
-            let rak_strike = self.rak_first_strike(&attacker);
-            if rak_strike {
-                ambush_dmg *= okw_scouting::RAK_STRIKE_DAMAGE_MULT;
-            }
-            // Retail `camouflage_ext` revert with its escalation (Milestone 50).
-            let camo_revert_ticks = self.m50_camo_break_ticks(attacker_id);
+            // The first volley out of hiding opens its first strike.
+            self.note_first_strike(attacker_id);
+            let strike = self.first_strike(attacker_id, &attacker.weapon.weapon_stem);
+            a_vet.reload_mult *= strike.reload;
             // Milestone 52: the soldiers whose own clocks are up fire this tick, each with
             // his own retail cycle spread; `(model index, rounds in his clip before)`.
             let soldier_volley: Option<Vec<(u32, u32)>> = if per_soldier_ready.is_some() {
@@ -16391,16 +16361,6 @@ impl SimWorld {
             if let Some(a_mut) = self.squads.get_mut(&attacker_id) {
                 a_mut.last_combat_tick = Some(self.tick);
                 a_mut.firing_reveal_ticks = FIRING_REVEAL_TICKS;
-                if visibility::cover_camouflage::cover_camo(a_mut).is_some()
-                    || combat::captured_weapons::is_raketenwerfer(a_mut)
-                    || (a_mut.role.is_vehicle() && (a_mut.is_luchs() || a_mut.is_kubelwagen()))
-                {
-                    // Firing breaks camouflage for the retail `revert_time` (snipers 6 s,
-                    // commandos 10 s, Kubelwagen 5 s, Luchs 15 s), escalating ×2 per break
-                    // within `combat_reset_time` up to `revert_max`.
-                    a_mut.stealthed = false;
-                    a_mut.stealth_reveal_ticks = camo_revert_ticks.unwrap_or(6 * SIM_TICK_HZ);
-                }
                 if let Some(volley) = &soldier_volley {
                     // Per-soldier clocks: the squad-wide clock shows the next soldier's.
                     let left = volley.last().map_or(1, |&(_, r)| {
@@ -16451,6 +16411,7 @@ impl SimWorld {
                         .max(0.15);
                 }
             }
+            self.camo_broken_by_fire(attacker_id);
             let next_aim_secs = self.launcher_cycle_left(attacker_id, slot);
             self.launcher_fired(attacker_id, slot, &attacker.weapon, next_aim_secs);
             // BUG-676: a tank gun's or AT gun's shell bursts on the wall of the first intact
@@ -16592,7 +16553,7 @@ impl SimWorld {
                 * t_vet.received_accuracy_mult
                 * vet_moving_acc
                 * ambush_bonus
-                * ambush_acc
+                * strike.accuracy
                 * cover_acc_mult
                 * moving_mult
                 * retreat_mult
@@ -16614,11 +16575,8 @@ impl SimWorld {
                 * a_vet.penetration_mult
                 * ambush_bonus
                 * tank_pen
-                + if rak_strike {
-                    okw_scouting::RAK_STRIKE_PENETRATION
-                } else {
-                    0.0
-                };
+                * strike.penetration
+                + if strike.pierces { visibility::squad_camouflage::PIERCES_ALL * 100.0 } else { 0.0 };
             // Vehicles use the retail 180° rear half-space. `dot >= 0` is front armor.
             // Milestone 74 (BUG-398): the role says what is a vehicle, never its armor: a
             // Kübelwagen's plate is 3.0 in front and 1.9 behind, thinner than 10.
@@ -16662,7 +16620,7 @@ impl SimWorld {
                             vehicle: tid,
                             from: (attacker.x, attacker.z),
                             pen,
-                            damage: w.damage * cover_dmg_mult * ambush_dmg,
+                            damage: w.damage * cover_dmg_mult * strike.damage,
                             deflected: chip * cover_dmg_mult,
                         },
                     );
@@ -16788,7 +16746,7 @@ impl SimWorld {
                             * vs_inf_dmg
                             * t_vet.received_damage_mult
                             * cover_dmg_mult
-                            * ambush_dmg
+                            * strike.damage
                             * target_supp_dmg;
                         total_dmg += d;
                         round_hits.push((shot_i, d));
@@ -17597,6 +17555,16 @@ impl SimWorld {
                     )
                 })
                 .collect();
+            // What a fallen building still shows its team (`reveal_area_on_death_time`).
+            let views: Vec<_> = self
+                .buildings
+                .iter()
+                .filter(|b| destroyed.iter().any(|d| d.0 == b.id))
+                .filter_map(|b| self.standing_building_card(b).map(|c| (b.team, b.x, b.z, c.sight_m, c.after_death_secs)))
+                .collect();
+            for (team, x, z, sight, secs) in views {
+                self.keep_view(team, x, z, sight, secs);
+            }
             self.buildings.retain(|b| !non_hq_dead.contains(&b.id));
             for (bid, x, z, yaw, radius, faction, kind) in gone {
                 self.m26.building_paid.remove(&bid);
@@ -17794,7 +17762,8 @@ impl SimWorld {
                 p.popcap_used = p.popcap_used.saturating_sub(sq.popcap);
                 p.squads_lost += 1;
                 // Its team keeps sight of where it fell for a moment.
-                self.add_fow_linger(sq.team, sq.x, sq.z, sq.vision_radius.max(8.0));
+                let (sight, secs) = (self.effective_sight_radius(&sq).max(8.0), self.sight_after_death(&sq));
+                self.keep_view(sq.team, sq.x, sq.z, sight, secs);
                 if combat::fleeing_crew::crew_serves_gun(&sq) && sq.garrisoned_in.is_none() {
                     let drop_id = self.next_fx_id;
                     self.next_fx_id += 1;
@@ -19999,8 +19968,12 @@ impl SimWorld {
                     && d.kind == FieldDefenseKind::LandMine
                     && d.build_progress >= 0.999
                     && !self.is_retail_mine(d.id)
+                    && self.mine_armed(d.id, 0)
                     && self.squads.values().any(|s| {
-                        s.team != d.team && s.models > 0 && dist_sq(s.x, s.z, d.x, d.z) <= 2.6 * 2.6
+                        s.team != d.team
+                            && s.models > 0
+                            && dist_sq(s.x, s.z, d.x, d.z) <= 2.6 * 2.6
+                            && Self::retail_mine_trips(self.mine_profile(d).trigger, s)
                     })
             })
             .map(|d| d.id)
@@ -20011,42 +19984,21 @@ impl SimWorld {
     }
 
     fn detonate_mine(&mut self, id: u32) {
-        let Some((x, z, owner, label)) = self
-            .field_defenses
-            .iter_mut()
-            .find(|d| d.id == id && !d.destroyed)
-            .map(|mine| {
-                let info = (
-                    mine.x,
-                    mine.z,
-                    mine.owner,
-                    mine.kind.display_name(mine.faction).to_string(),
-                );
-                mine.destroyed = true;
-                mine.hp = 0.0;
-                info
-            })
-        else {
+        let Some(d) = self.field_defenses.iter().find(|d| d.id == id && !d.destroyed) else {
             return;
         };
-        let source = DamageSource::labeled(owner, label, SquadRole::Pioneer, false);
-        let hits: Vec<(SquadId, bool)> = self
-            .squads
-            .values()
-            .filter(|s| s.models > 0 && dist_sq(s.x, s.z, x, z) <= 4.5 * 4.5)
-            .map(|s| (s.id, s.role.is_vehicle()))
-            .collect();
-        let mut dead = Vec::new();
+        let (x, z) = (d.x, d.z);
+        let label = d.kind.display_name(d.faction).to_string();
+        let blast = construction::mine_profile::MineBlast {
+            mine: self.mine_profile(d).clone(),
+            at: (x, z),
+            team: Some(d.team),
+            source: DamageSource::labeled(d.owner, label, SquadRole::Pioneer, false),
+        };
+        self.spend_mine(id);
         let mut crits: Vec<(f32, f32, &'static str)> = Vec::new();
-        for (sid, vehicle) in hits {
-            let ratio_before = self.squads.get(&sid).map(|s| s.hp_ratio()).unwrap_or(1.0);
-            let wiped = if vehicle {
-                self.hurt_and_record(sid, LAND_MINE_DAMAGE, &source)
-            } else {
-                let blast = &construction::minefields::LAND_MINE_BLAST;
-                self.blast_and_record(sid, x, z, LAND_MINE_BLAST_RADIUS_M, LAND_MINE_DAMAGE, blast, &source)
-            };
-            if vehicle && let Some(sq) = self.squads.get_mut(&sid) {
+        for (sid, ratio_before) in self.blow_mine(&blast) {
+            if let Some(sq) = self.squads.get_mut(&sid) {
                 let snare = (25.0 * SIM_TICK_HZ as f32).round() as u32;
                 sq.engine_damaged_ticks = sq.engine_damaged_ticks.max(snare);
                 // A mine always damages the engine; a hull already below 30% loses it.
@@ -20058,11 +20010,7 @@ impl SimWorld {
                     crits.push((sq.x, sq.z, "ENGINE DESTROYED!"));
                 }
             }
-            if wiped {
-                dead.push(sid);
-            }
         }
-        self.cleanup_dead_squads(dead);
         for (cx, cz, text) in crits {
             self.push_ticker(cx, cz, text, TickerKind::Critical);
         }
@@ -20349,9 +20297,11 @@ impl SimWorld {
                     });
                 }
                 FieldDefenseKind::SeventeenPounder => {
-                    // Long 76.2mm anti-tank gun: 65 m reach, armor first.
+                    // Long 76.2mm anti-tank gun: 65 m reach, armor first. The piercing round
+                    // needs no clear line.
+                    let flat = !self.seventeen_pounder_pierces(self.field_defenses[i].id);
                     let Some((tid, tx, tz, vehicle)) =
-                        self.nearest_enemy(team, x, z, 65.0, 0.0, true, true)
+                        self.nearest_enemy(team, x, z, 65.0, 0.0, true, flat)
                     else {
                         continue;
                     };
@@ -22769,11 +22719,13 @@ fn slot_weapon_carriers(sq: &Squad) -> u32 {
     sq.slot_weapons.iter().map(|s| s.carriers).sum()
 }
 
-/// Enemy mines within this distance of a sweeper are cleared (one every [`MINE_SWEEP_SECS`]).
+/// Enemy mines within this distance of a sweeper are cleared (how long that
+/// takes is the mine's own `defuse_seconds`).
 pub const MINE_SWEEP_RADIUS: f32 = 9.0;
 /// Enemy barbed wire within this distance of a sweeper is cut.
 pub const WIRE_CUT_RADIUS: f32 = 4.0;
-pub const MINE_SWEEP_SECS: f32 = 2.5;
+/// A sweeper cuts one wire in this long (sim choice: retail cuts it by demolition).
+pub const WIRE_CUT_SECS: f32 = 2.5;
 pub const MINE_SWEEPER_REPAIR_MULT: f32 = 1.25;
 
 /// ZiS-3 Light Artillery Barrage: seconds between shells (`zis3_at_gun_he_shots_mp` reload).
@@ -26185,6 +26137,10 @@ mod gameplay_tests {
                 .any(|d| d.kind == FieldDefenseKind::LandMine && d.build_progress >= 1.0)
         }));
         place(&mut world, pioneer, -70.0, 0.0);
+        // Laid, and armed 2.5 s later.
+        for _ in 0..(3 * SIM_TICK_HZ) {
+            world.step();
+        }
         let victim = world.spawn_squad(1, SquadRole::LineInfantry).unwrap();
         place(&mut world, victim, 30.0, 12.0);
         let hp_before = world.squads[&victim].total_hp();
@@ -26237,6 +26193,9 @@ mod gameplay_tests {
             })
         }));
         place(&mut world, pioneer, -70.0, 10.0);
+        for _ in 0..(3 * SIM_TICK_HZ) {
+            world.step();
+        }
         place(&mut world, mined_tank, 48.0, 12.0);
         let tank_hp = world.squads[&mined_tank].total_hp();
         world.step();
@@ -32498,6 +32457,7 @@ mod milestone11_wave2_tests {
                     "attrib/commander_ability/german/commander/passive/breakthrough_equipment.rgd"
                         .into(),
                 );
+                w.players[0].command_points = 20;
                 w.apply_commands(
                     0,
                     &[SimCommand::PurchaseSquadKitUpgrade {
@@ -35393,7 +35353,7 @@ mod milestone16_upgrades_and_commanders_tests {
     //! commander-granted squad upgrades, checked against the sim and (when the game is
     //! installed) against the archive's `.rgd` files.
     use super::*;
-    use crate::base_tech::{IMPROVED_FORTIFICATION_COST, OKW_BATTLEGROUP_AURA_RADIUS_M};
+    use crate::base_tech::IMPROVED_FORTIFICATION_COST;
 
     fn world2(f0: Faction, f1: Faction) -> SimWorld {
         let mut w = SimWorld::from_map_with_setup(
@@ -35581,8 +35541,8 @@ mod milestone16_upgrades_and_commanders_tests {
         assert!(w.has_building_tech(0, tech));
         let near = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
         let far = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
-        put(&mut w, near, OKW_BATTLEGROUP_AURA_RADIUS_M - 6.0, 0.0);
-        put(&mut w, far, 0.0, OKW_BATTLEGROUP_AURA_RADIUS_M + 12.0);
+        put(&mut w, near, 16.0, 0.0);
+        put(&mut w, far, 0.0, 34.0);
         hurt(&mut w, near, 0.4);
         hurt(&mut w, far, 0.4);
         let (n0, f0) = (w.squads[&near].total_hp(), w.squads[&far].total_hp());
@@ -36374,7 +36334,7 @@ mod milestone16_attendants_tests {
         let src = AttendantSource::FieldDefense(bunker);
         w.step();
         let medics = of(&w, src);
-        assert_eq!(medics.len(), crate::attendants::BUNKER_MEDICS);
+        assert_eq!(medics.len(), 3);
         assert!(
             medics
                 .iter()
@@ -36424,7 +36384,7 @@ mod milestone16_attendants_tests {
         let medics = of(&w, AttendantSource::Building(bg));
         let pioneers = of(&w, AttendantSource::Building(mech));
         assert_eq!(medics.len(), 2);
-        assert_eq!(pioneers.len(), 2);
+        assert_eq!(pioneers.len(), 3);
         assert!(medics.iter().all(|a| a.kind == AttendantKind::Medic));
         assert!(
             pioneers
@@ -36451,12 +36411,12 @@ mod milestone16_attendants_tests {
                 .all(|p| p.working && p.target_squad == Some(tank))
         );
         let t1 = w.squads[&tank].total_hp();
-        assert!(t1 > t0 + 30.0, "repaired: {t0} -> {t1}");
+        assert!(t1 > t0 + 15.0, "repaired: {t0} -> {t1}");
         assert!(
             (w.squads[&inf].total_hp() - i0).abs() < 0.01,
             "pioneers leave infantry alone"
         );
-        step_secs(&mut w, 30.0);
+        step_secs(&mut w, 60.0);
         let sq = &w.squads[&tank];
         assert!(
             sq.hp_ratio() > 0.99 && !sq.engine_damaged,
@@ -36506,10 +36466,7 @@ mod milestone16_attendants_tests {
             dead.iter()
                 .all(|m| m.respawn_secs == ATTENDANT_RESPAWN_SECS)
         );
-        assert_eq!(
-            w.last_attendant_deaths.len(),
-            crate::attendants::BUNKER_MEDICS
-        );
+        assert_eq!(w.last_attendant_deaths.len(), 3);
         // The shell hurt the squad too; give it a clean slate out of combat.
         hurt(&mut w, gren, 0.3);
         w.squads.get_mut(&gren).unwrap().last_combat_tick = None;
@@ -36593,7 +36550,7 @@ mod milestone16_attendants_tests {
         add_building(&mut w, 0, BuildingKind::SupportDepot, 0.0, 0.0);
         grant_tech(&mut w, BuildingTech::OkwRepairPioneers);
         w.sync_attendants();
-        assert_eq!(w.attendants.len(), 2);
+        assert_eq!(w.attendants.len(), 3);
         let h0 = w.state_hash();
         w.attendants[1].hp -= 1.0;
         assert_ne!(w.state_hash(), h0, "attendants are part of the state hash");
@@ -38287,7 +38244,7 @@ mod milestone18_wave2_tests {
     // ---- 9. Radio beacons and fog linger ----
 
     #[test]
-    fn pathfinder_radio_beacon_sees_hides_and_reinforces_airborne() {
+    fn pathfinder_radio_beacon_finds_hides_and_reinforces_airborne() {
         let mut w = world2(Faction::UsForces, Faction::Wehrmacht);
         let pf = spawn_as(
             &mut w,
@@ -38318,12 +38275,13 @@ mod milestone18_wave2_tests {
         assert!(w.radio_beacon_recharge_secs(pf) > 0.0 && w.radio_beacon_recharge_secs(pf) < 15.0);
         let bid = w.radio_beacons[0].id;
         put(&mut w, pf, 100.0, -100.0);
-        // Sight: an enemy 30 m away shows through the beacon alone.
+        // An enemy 30 m away is a dot on the minimap, and nobody's target.
         let gren = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
         put(&mut w, gren, 0.0, 61.0);
         w.squads.get_mut(&gren).unwrap().hold_fire = true;
         w.step();
-        assert!(w.is_squad_visible_to_team(gren, 0), "35 m beacon sight");
+        assert!(!w.is_squad_visible_to_team(gren, 0), "a beacon lifts no fog");
+        assert_eq!(w.minimap_contacts(0).len(), 1, "35 m");
         assert!(
             !w.radio_beacon_visible_to_team(bid, 1),
             "camouflaged at 30 m"
@@ -38372,13 +38330,15 @@ mod milestone18_wave2_tests {
         put(&mut w, gren, 10.0, 0.0);
         w.squads.get_mut(&gren).unwrap().hold_fire = true;
         assert!(w.is_squad_visible_to_team(gren, 0));
-        // The scout dies: its team keeps sight there for 3.8 s.
+        // The scout dies: its team keeps sight there for 6 s (`reveal_area_on_death_time`).
         w.squads.get_mut(&scout).unwrap().models = 0;
         w.cleanup_dead_squads(vec![scout]);
         assert!(w.fow_lingers.iter().any(|l| l.team == 0 && l.x == 0.0));
         assert!(w.is_squad_visible_to_team(gren, 0), "lingering sight");
-        steps(&mut w, FOW_LINGER_SECS + 0.25);
-        assert!(!w.is_squad_visible_to_team(gren, 0), "gone after 3.8 s");
+        steps(&mut w, 5.5);
+        assert!(w.is_squad_visible_to_team(gren, 0), "still seen after 5.5 s");
+        steps(&mut w, 0.75);
+        assert!(!w.is_squad_visible_to_team(gren, 0), "gone after 6 s");
         // A moving squad leaves a trail.
         let runner = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
         put(&mut w, runner, 0.0, -60.0);
@@ -38514,7 +38474,7 @@ mod milestone18_wave2_tests {
         );
         assert_eq!(
             num(beacon, &["sight_ext", "extended_sight_radius"]),
-            RADIO_BEACON_SIGHT_RADIUS_M
+            ArmyStatsDb::defaults().structure_cards["airborne_beacon_mp"].extended.unwrap().radius_m
         );
         assert_eq!(
             num(beacon, &["cost_ext", "time_cost", "time_seconds"]),

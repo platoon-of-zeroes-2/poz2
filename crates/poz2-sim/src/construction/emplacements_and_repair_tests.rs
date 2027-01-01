@@ -111,6 +111,31 @@ fn engineer_repair_runs_at_the_retail_per_soldier_rate() {
     }
 }
 
+/// The rate is the squad's own ability's, whatever army it fights for.
+#[test]
+fn a_squad_repairs_by_its_own_ability() {
+    use crate::abilities::squad_kit_tests::{duel, kit_squad};
+    for (army, sbps, vet, fitted, per_man) in [
+        // The Soviet ability in American hands: +1.0 at veterancy 2, not +0.5.
+        (Faction::UsForces, "assault_engineer_squad_mp", 2, None, 2.6),
+        (Faction::British, "tommy_squad_mp", 0, None, 2.0),
+        (Faction::British, "tommy_squad_mp", 2, None, 3.0),
+        (Faction::British, "sapper_squad_recovery_mp", 0, None, 1.85),
+        (Faction::Wehrmacht, "pioneer_squad_mp", 0, Some("pioneer_breakthrough_package_mp"), 1.9),
+        (Faction::Wehrmacht, "pioneer_squad_mp", 2, Some("pioneer_minesweeper_mp"), 2.9),
+        (Faction::Soviet, "conscript_squad_mp", 3, None, 1.06),
+    ] {
+        let mut w = duel(army, Faction::Okw);
+        let id = kit_squad(&mut w, 0, SquadRole::Pioneer, sbps, 0.0, 0.0);
+        w.squads.get_mut(&id).unwrap().vet_level = vet;
+        if let Some(up) = fitted {
+            w.m23.squads.entry(id).or_default().installed_kit_upgrades.insert(up.to_string());
+        }
+        let rate = w.engineer_repair_rate(&w.squads[&id]) / w.squads[&id].models as f32;
+        assert!((rate - per_man).abs() < 1e-3, "{sbps} at rank {vet} with {fitted:?}: {rate}");
+    }
+}
+
 /// BUG-243: four Soviet Combat Engineers weld 6.4 HP/s into a tank, ten seconds' worth
 /// within a tick of 64 HP.
 #[test]
@@ -426,7 +451,7 @@ fn british_emplacements_stay_in_friendly_territory() {
 // ---- BUG-228: Forward Assembly upgrades ----------------------------------------------------
 
 /// A finished Forward Assembly of player 0 at `(x, z)`.
-fn forward_assembly(w: &mut SimWorld, x: f32, z: f32) -> u32 {
+pub(crate) fn forward_assembly(w: &mut SimWorld, x: f32, z: f32) -> u32 {
     w.players[0].unlocked_platoon_post = true;
     let sap = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
     put(w, sap, x, z + 4.0);
@@ -528,13 +553,17 @@ fn forward_assembly_retreat_point_takes_30_seconds() {
     let (fx, fz) = (hx * 0.2, hz * 0.2);
     let fa = forward_assembly(&mut w, fx, fz);
     let mp = w.players[0].resources.manpower;
-    w.apply_commands(
-        0,
-        &[SimCommand::UpgradeForwardAssembly {
-            defense_id: fa,
-            upgrade: ForwardAssemblyUpgrade::RetreatPoint,
-        }],
-    );
+    let order = [SimCommand::UpgradeForwardAssembly {
+        defense_id: fa,
+        upgrade: ForwardAssemblyUpgrade::RetreatPoint,
+    }];
+    // `fwd_hq_retreat_mp` asks for the Company Command Post: refused and not paid without it.
+    w.players[0].unlocked_company_post = false;
+    w.apply_commands(0, &order);
+    assert_eq!(w.players[0].resources.manpower, mp);
+    assert!(w.forward_assembly_status(fa).upgrade.is_none());
+    w.players[0].unlocked_company_post = true;
+    w.apply_commands(0, &order);
     assert!(
         (mp - w.players[0].resources.manpower - 200.0).abs() < 0.01,
         "200 MP"

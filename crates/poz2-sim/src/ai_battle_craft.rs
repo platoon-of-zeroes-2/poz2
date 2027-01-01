@@ -6,7 +6,6 @@
 //! [`crate::ai_infiltration`], [`crate::ai_salvage_crew`] and [`crate::ai_forward_ground`].
 
 use crate::squad_kits::AbilityArchetype;
-use crate::visibility::cover_camouflage::cover_camo;
 use crate::{PlayerId, SimWorld, SquadId, SquadRole, SquadUpgrade, dist_sq};
 
 /// Wire this near (m) to a squad that can cut it is told to it.
@@ -83,7 +82,7 @@ impl SimWorld {
         CraftView {
             infiltrators: own()
                 .filter(|s| s.role.is_infantry() && !s.role.is_team_weapon())
-                .filter(|s| s.role != SquadRole::Sniper && cover_camo(s).is_some())
+                .filter(|s| s.role != SquadRole::Sniper && self.camo_habit(s).is_some_and(|(a, _)| a.requires.is_empty()))
                 .map(|s| Infiltrator {
                     squad: s.id,
                     vet: s.vet_level,

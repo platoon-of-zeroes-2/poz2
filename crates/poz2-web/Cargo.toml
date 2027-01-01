@@ -12,7 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }
-clap = { workspace = true }
+clap = { workspace = true, features = ["env"] }
+poz2-sim = { workspace = true }
 poz2-version = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -34,5 +35,6 @@ rustls-graviola = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time"] }
 
 [dev-dependencies]
+poz2-vfs = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

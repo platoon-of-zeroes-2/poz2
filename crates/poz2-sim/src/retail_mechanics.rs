@@ -77,8 +77,6 @@ pub const RADIO_BEACON_RECHARGE_SECS: f32 = 15.0;
 pub const RADIO_BEACON_PLANT_RANGE_M: f32 = 2.0;
 /// Camouflage `detection_radius` (m): enemies closer than this see the beacon.
 pub const RADIO_BEACON_DETECTION_RADIUS_M: f32 = 15.0;
-/// Extended sight radius the beacon gives its team (m).
-pub const RADIO_BEACON_SIGHT_RADIUS_M: f32 = 35.0;
 /// `paradrop_beacon_reinforce_aura_mp` radius (m): own airborne infantry reinforce here.
 pub const RADIO_BEACON_REINFORCE_RADIUS_M: f32 = 35.0;
 
@@ -915,6 +913,13 @@ impl SimWorld {
             .map(|d| (d.id, d.x, d.z, d.yaw, d.faction, d.kind))
             .collect();
         for (id, x, z, yaw, faction, kind) in wrecked {
+            let view = self.field_defenses.iter().find(|d| d.id == id).and_then(|d| {
+                let card = self.defense_card(d)?;
+                Some((d.team, card.sight_m, card.after_death_secs))
+            });
+            if let Some((team, sight, secs)) = view {
+                self.keep_view(team, x, z, sight, secs);
+            }
             let radius = if kind == FieldDefenseKind::Bunker {
                 EMPLACEMENT_RUBBLE_RADIUS_M + 0.6
             } else {
@@ -1218,6 +1223,12 @@ impl SimWorld {
 
     /// Lift fog for `team` around `(x, z)` for [`FOW_LINGER_SECS`].
     pub fn add_fow_linger(&mut self, team: TeamId, x: f32, z: f32, radius: f32) {
+        self.keep_view(team, x, z, radius, FOW_LINGER_SECS);
+    }
+
+    /// Lift fog for `team` around `(x, z)` for `secs`: what the fallen still show
+    /// (`reveal_area_on_death_time`).
+    pub(crate) fn keep_view(&mut self, team: TeamId, x: f32, z: f32, radius: f32, secs: f32) {
         if radius <= 0.0 {
             return;
         }
@@ -1229,7 +1240,7 @@ impl SimWorld {
             x,
             z,
             radius,
-            remaining_secs: FOW_LINGER_SECS,
+            remaining_secs: secs,
         });
     }
 
@@ -1248,23 +1259,17 @@ impl SimWorld {
         }
     }
 
-    /// Whether a linger bubble or a working radio beacon of `team` lifts the fog at
+    /// Whether a linger bubble of `team` lifts the fog at
     /// `(x, z)`. Camouflaged targets are not revealed this way.
     pub fn retail_reveal_at(&self, team: TeamId, x: f32, z: f32) -> bool {
         self.fow_lingers
             .iter()
             .any(|l| l.team == team && dist_sq(l.x, l.z, x, z) <= l.radius * l.radius)
-            || self.radio_beacons.iter().any(|b| {
-                b.team == team
-                    && b.is_built()
-                    && dist_sq(b.x, b.z, x, z)
-                        <= RADIO_BEACON_SIGHT_RADIUS_M * RADIO_BEACON_SIGHT_RADIUS_M
-            })
     }
 
     /// Whether `team` sees the ground at `(x, z)`: its squads' sight, its HQs, recon
-    /// reveals, linger bubbles and radio beacons.
-    /// Ground sight (squads, HQs, linger bubbles, beacons) stops at hedges, groves, tall
+    /// reveals and linger bubbles.
+    /// Ground sight (squads, HQs, linger bubbles) stops at hedges, groves, tall
     /// walls and houses ([`SimWorld::terrain_blocks_sight`], BUG-286); recon from the air
     /// does not.
     ///
@@ -1279,7 +1284,7 @@ impl SimWorld {
         squads
             || self.players.iter().any(|p| {
                 p.team == team
-                    && dist_sq(p.hq_x, p.hq_z, x, z) <= crate::HQ_VISION_M * crate::HQ_VISION_M
+                    && dist_sq(p.hq_x, p.hq_z, x, z) <= self.hq_sight_m(p.id).powi(2)
                     && !self.line_blocked_by_smoke(p.hq_x, p.hq_z, x, z)
                     && !self.terrain_blocks_sight(p.hq_x, p.hq_z, x, z)
             })
@@ -1292,19 +1297,13 @@ impl SimWorld {
             || self.static_vision_reaches(team, x, z)
     }
 
-    /// [`Self::retail_reveal_at`] for ground sight: a linger bubble or radio beacon only
+    /// [`Self::retail_reveal_at`] for ground sight: a linger bubble only
     /// reveals `(x, z)` when no intact heavy hedgerow stands between it and the point.
     pub fn retail_reveal_with_los(&self, team: TeamId, x: f32, z: f32) -> bool {
         self.fow_lingers.iter().any(|l| {
             l.team == team
                 && dist_sq(l.x, l.z, x, z) <= l.radius * l.radius
                 && !self.terrain_blocks_sight(l.x, l.z, x, z)
-        }) || self.radio_beacons.iter().any(|b| {
-            b.team == team
-                && b.is_built()
-                && dist_sq(b.x, b.z, x, z)
-                    <= RADIO_BEACON_SIGHT_RADIUS_M * RADIO_BEACON_SIGHT_RADIUS_M
-                && !self.terrain_blocks_sight(b.x, b.z, x, z)
         })
     }
 
@@ -1325,7 +1324,7 @@ impl SimWorld {
                     && s.garrisoned_in.is_none()
                     && s.cur_speed >= FOW_TRAIL_MIN_SPEED
             })
-            .map(|s| (s.team, s.x, s.z, s.vision_radius))
+            .map(|s| (s.team, s.x, s.z, self.effective_sight_radius(s)))
             .collect();
         for (team, x, z, r) in trail {
             self.add_fow_linger(team, x, z, r);

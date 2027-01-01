@@ -459,7 +459,7 @@ fn card_fault(l: &Live, row: &DoctrineAbility) -> Option<String> {
         E::Structure(_) | E::Mines { .. } => has("world.works"),
         E::MarkTarget => has("foe tank.buffs") && has("world.reveals"),
         E::Buff(_) => match key {
-            "spy_network" | "tank_detection" => has("world.reveals"),
+            "spy_network" | "tank_detection" => has("world.dots"),
             "manpower_blitz" | "munition_blitz" => has("stores.cards"),
             _ => has(".buffs") && o.diff.len() > 3,
         },

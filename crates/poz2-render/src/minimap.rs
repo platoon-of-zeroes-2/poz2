@@ -1467,8 +1467,7 @@ const BLIP_SWEEP_SECS: f32 = 1.1;
 /// Radar amber-red: neither the red of an enemy in sight nor the orange of a fire fight.
 const BLIP_RGB: [u8; 3] = [255, 84, 40];
 
-/// Where the Vet 1 Kubelwagens of `player` in Detection Mode report enemy infantry that he
-/// cannot see. Those in sight have their own dot already. Only he gets the reports, not his
+/// Where what `player` has with an extended sight at work reports enemies that he cannot see. Those in sight have their own dot already. Only he gets the reports, not his
 /// allies, as in the simulation.
 fn radar_blips(world: &SimWorld, player: poz2_sim::PlayerId, visible_ids: &HashSet<u32>) -> Vec<(f32, f32)> {
     let contacts = world.minimap_contacts(player);
