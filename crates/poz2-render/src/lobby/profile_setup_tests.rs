@@ -27,6 +27,7 @@ fn linked(display: &str, steam: &str) -> LinkStatus {
         display_name: Some(display.into()),
         steam_name: Some(steam.into()),
         coh2_imported_rank: Some(14),
+        account_key: None,
     }
 }
 

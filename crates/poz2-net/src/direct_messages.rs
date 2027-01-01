@@ -348,6 +348,58 @@ impl DirectMessageStore {
         }
     }
 
+    /// Every player in `moved` (old key to new) goes by another key now: what they wrote and were
+    /// sent under the old one joins what is under the new, in the order it was written. What was
+    /// unread under either stays unread.
+    pub(crate) fn merge(&mut self, moved: &BTreeMap<String, String>) {
+        let old = |pair: &[String; 2]| pair.iter().any(|key| moved.contains_key(key));
+        let pairs: Vec<[String; 2]> = self.conversations.keys().filter(|pair| old(pair)).cloned().collect();
+        for players in pairs {
+            let Some(from) = self.conversations.remove(&players) else { continue };
+            self.unsaved = true;
+            for message in &from.messages {
+                self.uncount(&from.players[message.from]);
+            }
+            let now = players.each_ref().map(|key| moved.get(key).unwrap_or(key).clone());
+            if now[0] == now[1] {
+                // Notes from one computer to the other, by a player who is one person now.
+                continue;
+            }
+            let (pair, first) = pair(&now[0], &now[1]);
+            let into = self.conversations.entry(pair.clone()).or_insert_with(|| Conversation {
+                players: pair,
+                read: [0; 2],
+                messages: VecDeque::new(),
+            });
+            for message in &into.messages {
+                self.stored -= 1;
+                if let Some(count) = self.written.get_mut(&into.players[message.from]) {
+                    *count -= 1;
+                }
+            }
+            let turned = Conversation {
+                players: into.players.clone(),
+                read: if first == 0 { from.read } else { [from.read[1], from.read[0]] },
+                messages: from.messages.into_iter().map(|m| StoredMessage { from: m.from ^ first, ..m }).collect(),
+            };
+            let read = [0, 1].map(|me| {
+                let unread = |c: &Conversation| c.messages.iter().filter(|m| m.from != me && m.id > c.read[me]).map(|m| m.id).min();
+                let oldest = unread(into).into_iter().chain(unread(&turned)).min();
+                oldest.map_or(into.read[me].max(turned.read[me]), |id| id - 1)
+            });
+            let mut all: Vec<StoredMessage> = into.messages.drain(..).chain(turned.messages).collect();
+            all.sort_by_key(|message| message.id);
+            let extra = all.len().saturating_sub(DIRECT_MESSAGES_KEPT);
+            into.messages = all.into_iter().skip(extra).collect();
+            into.read = read;
+            for message in &into.messages {
+                self.stored += 1;
+                *self.written.entry(into.players[message.from].clone()).or_default() += 1;
+            }
+            self.written.retain(|_, count| *count > 0);
+        }
+    }
+
     /// A copy of the book to write out, if it has changed since the last one.
     pub(crate) fn take_unsaved(&mut self) -> Option<UnsavedMessages> {
         let path = self.path.clone().filter(|_| self.unsaved)?;
@@ -411,6 +463,43 @@ mod tests {
 
     fn texts(book: &DirectMessageStore, me: &str, friend: &str) -> Vec<String> {
         book.conversation(me, friend, String::new(), usize::MAX).messages.into_iter().map(|m| m.text).collect()
+    }
+
+    #[test]
+    fn two_keys_of_one_player_have_one_conversation_with_each_friend() {
+        for (pc, laptop) in [("pc", "a laptop"), ("a pc", "zz laptop")] {
+            let mut book = DirectMessageStore::in_memory();
+            say(&mut book, "bob", pc, "one");
+            let two = say(&mut book, pc, "bob", "two");
+            book.mark_read(pc, "bob", two);
+            book.mark_read("bob", pc, two);
+            say(&mut book, "bob", laptop, "three");
+            say(&mut book, laptop, "bob", "four");
+            say(&mut book, "bob", pc, "five");
+            say(&mut book, laptop, "cid", "only here");
+            say(&mut book, laptop, pc, "a note to myself");
+            say(&mut book, "bob", "cid", "not mine");
+            let moved = BTreeMap::from([(laptop.to_string(), pc.to_string())]);
+            book.merge(&moved);
+            assert_eq!(texts(&book, pc, "bob"), ["one", "two", "three", "four", "five"]);
+            assert_eq!(book.conversation(pc, "bob", String::new(), 9).messages.iter().map(|m| m.outgoing).collect::<Vec<_>>(), [
+                false, true, false, true, false
+            ]);
+            assert_eq!((book.unread(pc, "bob"), book.unread("bob", pc)), (2, 1));
+            assert_eq!((texts(&book, pc, "cid"), texts(&book, "bob", "cid")), (vec!["only here".into()], vec!["not mine".into()]));
+            assert_eq!((book.stored, book.written.values().sum::<usize>(), book.conversations.len()), (7, 7, 3));
+            assert!(!book.written.contains_key(laptop));
+            // Again: nothing to do, and no more messages than a conversation holds.
+            book.merge(&moved);
+            assert_eq!(book.stored, 7);
+            for i in 0..DIRECT_MESSAGES_KEPT {
+                say(&mut book, laptop, "bob", &format!("more {i}"));
+            }
+            book.merge(&moved);
+            let all = texts(&book, pc, "bob");
+            assert_eq!((all.len(), all.last().unwrap().as_str()), (DIRECT_MESSAGES_KEPT, "more 49"));
+            assert_eq!(book.stored, DIRECT_MESSAGES_KEPT + 2);
+        }
     }
 
     #[test]

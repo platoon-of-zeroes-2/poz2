@@ -65,6 +65,7 @@ mod map_picker;
 pub(crate) mod loadout_cards;
 pub(crate) mod loadout_drag;
 pub(crate) mod loadout_slots;
+pub(crate) mod devices;
 pub(crate) mod own_tag;
 pub(crate) mod profile_setup;
 pub(crate) mod seat_names;
@@ -743,6 +744,9 @@ pub struct UserProfileStore {
     /// PT-39: the first launch's Profile Setup was answered.
     #[serde(default)]
     pub profile_setup_dismissed: bool,
+    /// Issue #177: the account this computer was added to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<devices::SharedAccount>,
 }
 
 impl Default for UserProfileStore {
@@ -761,6 +765,7 @@ impl Default for UserProfileStore {
             player_name: None,
             steam_name: None,
             profile_setup_dismissed: false,
+            account: None,
         }
     }
 }
@@ -3070,6 +3075,8 @@ pub struct LobbyState {
     text_buffer: String,
     /// The old name in [`Self::text_buffer`] is selected: the first letter typed replaces it.
     text_selected: bool,
+    /// A device code the player has just entered.
+    code_entered: Option<String>,
     /// Show community, mod and test maps in the map browser as well as the official ones.
     pub show_community_maps: bool,
     /// Show only maps in the official automatch lineup (`MapCatalogEntry::is_automatch`).
@@ -3273,6 +3280,8 @@ enum TextEditTarget {
     ReplayName,
     /// PT-39: the name other players see.
     Player,
+    /// Issue #177: the code of another computer.
+    DeviceCode,
 }
 
 impl LobbyState {
@@ -3527,6 +3536,7 @@ impl LobbyState {
             text_edit: None,
             text_buffer: String::new(),
             text_selected: false,
+            code_entered: None,
             show_community_maps: false,
             show_automatch_maps: false,
             fixed_seed: false,
@@ -4635,8 +4645,11 @@ pub fn handle_lobby_ui_and_network(
             }
         }
     } else if lobby.open && lobby.text_edit.is_some() {
+        // Ctrl+V pastes a device code and types no V into it.
+        let chord = lobby.typing_device_code()
+            && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
         for ev in char_ev.read() {
-            if ev.state.is_pressed() && lobby.text_edit.is_some() {
+            if ev.state.is_pressed() && lobby.text_edit.is_some() && !chord {
                 type_text_edit(&mut lobby, ev);
             }
         }
@@ -5951,7 +5964,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
     let keep_text_edit = match state.text_edit {
         Some(TextEditTarget::ProfileName) => matches!(button, LobbyButton::ProfileSaveAs),
         Some(TextEditTarget::ReplayName) => matches!(button, LobbyButton::ReplayRename),
-        Some(TextEditTarget::Player) => false,
+        Some(TextEditTarget::Player | TextEditTarget::DeviceCode) => false,
         None => true,
     };
     if !keep_text_edit {
@@ -6282,6 +6295,7 @@ fn commit_text_edit(state: &mut LobbyState) {
         TextEditTarget::Player => {
             state.set_player_name(&name);
         }
+        TextEditTarget::DeviceCode => state.code_entered = Some(name),
         TextEditTarget::ReplayName => {
             let Some(entry) = selected_replay(state).cloned() else {
                 return;
@@ -6320,7 +6334,11 @@ fn type_text_edit(state: &mut LobbyState, ev: &bevy::input::keyboard::KeyboardIn
         if std::mem::take(&mut state.text_selected) {
             state.text_buffer.clear();
         }
-        push_name_text(&mut state.text_buffer, text);
+        if state.typing_device_code() {
+            devices::push_code_text(&mut state.text_buffer, text);
+        } else {
+            push_name_text(&mut state.text_buffer, text);
+        }
     }
 }
 
@@ -8120,7 +8138,7 @@ impl LobbyState {
             size: self.ranked.size,
             mode: self.ranked.mode,
             data_dir: None,
-            pubkey_hex: self.pubkey_hex(),
+            pubkey_hex: self.player_key(),
             room_id: None,
         });
         self.ranked.status = format!("Connecting to poz2-server at {addr}...");
@@ -8137,7 +8155,7 @@ impl LobbyState {
             size: self.ranked.size,
             mode: self.ranked.mode,
             data_dir: self_host_data_dir(),
-            pubkey_hex: self.pubkey_hex(),
+            pubkey_hex: self.player_key(),
             room_id: None,
         });
         self.ranked.status = format!("Self-hosting an poz2-server on {SELF_HOST_BIND_ADDR}.");

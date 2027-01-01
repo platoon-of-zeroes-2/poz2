@@ -2246,3 +2246,24 @@ Every value below is read from the installed game; none is copied here. The offl
 **Not in retail, on purpose**
 
 - Panzergrenadiers, and Volksgrenadiers and Obersoldaten with their assault rifles, follow the stance of standard infantry (the maintainer's decision, 2027-01-01). Volksgrenadiers with StG 44 no longer close in under Smart close-in, for the player or the AI. Panzergrenadiers still do when they are given that stance, and on an attack-move (BUG-170): that rule goes by the bands of the weapon.
+
+### Stage 8: one player on several computers (#177)
+
+| Asked for | What was built | Its test |
+| --- | --- | --- |
+| A second computer joins a Steam account instead of replacing the first | The account stays under the key that was linked first, so its player ID, tag and ladder rows never change. Further keys are lines in its `linked_devices`. `poz2-server` takes whoever proves one of them for that player, from several connections at once. | `poz2-net/tests/multi_device.rs`; `a_second_computer_joins_the_account_and_the_first_one_stays`. |
+| Friends, messages and rating are the account's | What a key had before it joined moves to the account: friends and messages are merged, unread ones stay unread, and its ladder rows count for the account. | `an_added_computer_is_the_same_player_with_everything_both_had`, `messages_survive_a_crash_half_way_through_the_move`. |
+| Remove a lost computer | The `/link` page lists the computers after a Steam sign-in and removes one. The last one stays. Whoever is connected with a removed key is signed out at once; it comes back only through Steam. | `an_owner_sees_their_computers_and_removes_one`, `a_removed_computer_is_out_at_once_and_the_rest_stay`. |
+| A code for players without Steam | Options, Profile makes a code of 12 characters. It encrypts the key, the name, the loadouts and the map vetoes; the server keeps what it cannot read for five minutes and gives it out once. The other computer keeps its old key as `player_identity.key.bak`. | `device_pairing.rs`, `the_server_never_has_the_key_or_the_code`, `a_code_makes_the_laptop_the_same_player`. |
+
+**With older builds and files**
+
+- `identities.json` of earlier versions reads as before. Nobody has to link again; a key that an earlier version switched off comes back with one sign-in and joins the account.
+- Clients of v0.99.0 to v0.99.3 play on as they did. The server tells them about accounts and codes in messages they skip.
+- A server from before this stage has no device codes, and the game says so.
+
+**On purpose**
+
+- Only a link the game itself opened can add a computer to an account there is already. Public keys are known to everybody who was ever in a match with their owner, so a pasted one proves nothing.
+- A device code copies the key. Both computers then have one key, and neither can be removed without the other. Players with Steam are told that linking is the better way.
+- Loadouts and vetoes travel with a code only. Two linked computers keep their own.

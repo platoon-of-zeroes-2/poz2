@@ -427,7 +427,8 @@ impl RelicClient for Online {
 /// A sign-in that has gone to Steam and not come back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
-    pub pubkey_hex: String,
+    /// The key to link; `None` for somebody who only wants to see their computers.
+    pub pubkey_hex: Option<String>,
     pub name: Option<String>,
     /// Go by the Steam name rather than by `name`.
     pub use_steam_name: bool,
@@ -457,6 +458,36 @@ impl PendingSignIns {
     pub fn take(&self, state: &str, now: Instant) -> Option<Pending> {
         let (since, pending) = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(state)?;
         (now.duration_since(since) < STATE_TTL).then_some(pending)
+    }
+}
+
+/// Leave to change one Steam account's list of computers, given to the page that Steam has just sent
+/// somebody back to. The page sends it along with what it asks for; it is good once, for
+/// [`PASS_TTL`]. Nobody else can know it, so a form on another site cannot use it either.
+#[derive(Default)]
+pub struct DevicePasses(Mutex<HashMap<String, (Instant, String)>>);
+
+/// How long the page with the computers can be used.
+pub const PASS_TTL: Duration = Duration::from_secs(15 * 60);
+
+impl DevicePasses {
+    /// `None` when too many are out.
+    pub fn issue(&self, steam_id: &str, now: Instant) -> Result<Option<String>, String> {
+        let pass = new_state()?;
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // One page per account: an older one that is still open somewhere is of no use any more.
+        map.retain(|_, (since, owner)| now.duration_since(*since) < PASS_TTL && owner != steam_id);
+        if map.len() >= MAX_PENDING {
+            return Ok(None);
+        }
+        map.insert(pass.clone(), (now, steam_id.to_string()));
+        Ok(Some(pass))
+    }
+
+    /// The Steam account the pass is for.
+    pub fn take(&self, pass: &str, now: Instant) -> Option<String> {
+        let (since, steam_id) = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(pass)?;
+        (now.duration_since(since) < PASS_TTL).then_some(steam_id)
     }
 }
 
@@ -491,6 +522,17 @@ mod tests {
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec()
+    }
+
+    #[test]
+    fn a_pass_is_good_once_for_a_while_and_for_its_account() {
+        let (passes, now) = (DevicePasses::default(), Instant::now());
+        let first = passes.issue("ann", now).unwrap().unwrap();
+        let second = passes.issue("ann", now).unwrap().unwrap();
+        let bo = passes.issue("bo", now).unwrap().unwrap();
+        assert_eq!((passes.take(&first, now), passes.take("", now)), (None, None), "a newer page replaces it");
+        assert_eq!((passes.take(&second, now).as_deref(), passes.take(&second, now)), (Some("ann"), None));
+        assert_eq!(passes.take(&bo, now + PASS_TTL), None);
     }
 
     #[test]
@@ -549,7 +591,7 @@ mod tests {
 
     #[test]
     fn states_work_once_expire_and_are_bounded() {
-        let pending = Pending { pubkey_hex: "k".into(), name: None, use_steam_name: false, key_proven: false, return_to: BACK.into() };
+        let pending = Pending { pubkey_hex: Some("k".into()), name: None, use_steam_name: false, key_proven: false, return_to: BACK.into() };
         let all = PendingSignIns::default();
         let t0 = Instant::now();
         assert!(all.insert("a".into(), pending.clone(), t0));

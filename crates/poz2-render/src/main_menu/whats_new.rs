@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.99.3";
+const RELEASE: &str = "v0.99.4";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Instant Unit Duel Simulator", "Fight any two units 20 times in Encyclopedia Compare, from 5m to 50m or closing in."),
-    ("Standard & Advanced Tabs", "A unit's own abilities in Standard; pickups, garrison, moving & auras in Advanced."),
-    ("Exact War Room AI Ranks", "Lock any AI rank from 1 to 20, or a range like 18-20, alongside the four brackets."),
-    ("StG 44 Medium-Range Stance", "Panzergrenadiers, Volks & Obers StG squads hold range; Sturmpioneers & SMGs close in."),
-    ("Every Theme & Standalone", "The duel simulator and tabs work in all 3 UI themes and with --encyclopedia."),
+    ("Play on Multiple Computers", "Link Steam on a second PC to add it to your account, with the same #XXXX tag & Elo."),
+    ("One-Time Device Pairing Codes", "No Steam? An encrypted code moves your account, loadouts & vetoes to another PC."),
+    ("Manage & Revoke Devices", "See your linked PCs in Options > Profile and remove a lost one on poz2.org/link."),
+    ("Shared Friends, DMs & Queues", "Linked PCs share friends, DMs & presence; a new search replaces the older one."),
+    ("Seamless Upgrade & Backup", "Your account carries over as it is, and pairing by code backs up the PC's old key."),
 ];
 
 /// One button of the link strip.

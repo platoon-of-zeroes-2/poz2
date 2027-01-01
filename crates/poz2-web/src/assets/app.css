@@ -367,6 +367,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .link-proven { color: var(--olive-ink); background: rgba(125, 154, 85, 0.16); }
 .link-proven::before { content: "\2713\00a0\00a0"; }
 
+.devices { list-style: none; margin: 16px 0 0; padding: 0; }
+.device { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 24px; padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.device strong { color: var(--ink); }
+.device .tag { margin-left: 10px; }
+.device-facts { font-size: 15px; color: var(--muted); }
+.device-remove summary { cursor: pointer; color: var(--crimson-ink); text-decoration: underline; }
+.device-remove form { margin-top: 10px; }
+
 /* Homepage: the hero runs edge to edge, everything else keeps the page's column */
 .home {
   max-width: none;

@@ -3326,7 +3326,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             name: args.session_name.clone(),
             failover_listen: Some("0.0.0.0:0".to_string()),
             stats_hash: lobby_state.stats_hash.clone(),
-            pubkey_hex: lobby_state.pubkey_hex(),
+            pubkey_hex: lobby_state.player_key(),
             ..poz2_net::PeerConfig::default()
         };
         match poz2_net::GamePeer::connect(addr, cfg) {

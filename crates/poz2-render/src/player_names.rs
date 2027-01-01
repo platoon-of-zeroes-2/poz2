@@ -216,7 +216,7 @@ pub(crate) fn clip_name(name: &str, max: usize) -> String {
 /// their plain name, or that with the tag of their own key. Others who share the name come with a
 /// tag of their own.
 pub(crate) fn is_own_name(name: &str, lobby: &LobbyState) -> bool {
-    let own_tag = |tag: &str| lobby.pubkey_hex().is_some_and(|key| tag_is_of(tag, &key));
+    let own_tag = |tag: &str| lobby.player_key().is_some_and(|key| tag_is_of(tag, &key));
     same_name(name, &lobby.player_name)
         || split_tag(name).is_some_and(|(bare, tag)| same_name(bare, &lobby.player_name) && own_tag(&tag))
 }

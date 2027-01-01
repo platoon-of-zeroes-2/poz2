@@ -1,6 +1,6 @@
 //! The player's own `Name#1234`, for telling friends whom to add.
 //!
-//! Several players may have the same display name; the four digits come from the player's key and
+//! Several players may have the same display name; the four digits come from the player's key (of their account, [`LobbyState::player_key`]) and
 //! say which of them is meant ([`poz2_net::discriminator_from_pubkey`]). The line stands at the
 //! head of the friends drawer and under the name in Options, Profile, with a quiet button that
 //! copies it. Without a key, or a name of one's own, there is nobody to tell apart and no line.
@@ -25,7 +25,7 @@ pub(crate) fn own_tag(lobby: &LobbyState) -> Option<(String, String)> {
     if lobby.has_default_name() {
         return None;
     }
-    let tag = poz2_net::discriminator_from_pubkey(&lobby.pubkey_hex()?)?;
+    let tag = poz2_net::discriminator_from_pubkey(&lobby.player_key()?)?;
     Some((lobby.player_name.trim().to_string(), tag))
 }
 

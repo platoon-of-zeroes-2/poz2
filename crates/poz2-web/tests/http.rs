@@ -1478,6 +1478,15 @@ mod linking {
         res
     }
 
+    /// The whole way with a link the game on computer `n` made, in the browser of that computer.
+    async fn link_from_game(site: &Site, n: u8, name: &str, steam_id: &str) -> Answer {
+        let (seed, pubkey) = key_pair(n);
+        let ts = now();
+        let sig = poz2_version::sign_link_proof(&seed, ts);
+        let (cookie, back) = start_with(&site.app, &format!("pubkey={pubkey}&name={}&ts={ts}&sig={sig}", encode(name))).await;
+        ask(&site.app, &returned(&back, steam_id, "good"), &[("cookie", &cookie), ("user-agent", "Mozilla/5.0 (X11; Linux x86_64)")]).await
+    }
+
     fn file(root: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(root.join("identities.json")).unwrap()).unwrap()
     }
@@ -1509,7 +1518,7 @@ mod linking {
         assert!(fresh.contains(">Sign in through Steam</a>") && !fresh.contains("Sign in as"));
         let bad = ask(&site.app, "/link?pubkey=%3Cscript%3E", &[]).await;
         assert_eq!(bad.status, StatusCode::BAD_REQUEST);
-        assert!(!bad.body.contains("<script") && !bad.body.contains("/auth/steam"));
+        assert!(!bad.body.contains("<script") && !bad.body.contains("/auth/steam?pubkey"));
     }
 
     #[tokio::test]
@@ -1536,7 +1545,7 @@ mod linking {
             serde_json::json!({
                 "pubkey_hex": key(1), "player_id": id, "display_name": "Ann", "steam_id": ANN, "steam_name": "Ann <3",
                 "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0, "country_code": "US",
-                "linked_at_epoch_secs": 0, "revoked": false,
+                "linked_at_epoch_secs": 0, "revoked": false, "link_unproven": true,
             })
         );
         assert!(std::fs::read_dir(&site.root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("tmp")));
@@ -1544,7 +1553,7 @@ mod linking {
         assert_eq!(
             json(&site.app, &format!("/api/identity/status?pubkey={}", key(1))).await,
             serde_json::json!({
-                "linked": true, "verified": true, "revoked": false, "player_id": id, "display_name": "Ann",
+                "linked": true, "verified": true, "revoked": false, "account_key": key(1), "player_id": id, "display_name": "Ann",
                 "discriminator": poz2_version::discriminator_from_pubkey(&key(1)),
                 "steam_linked": true, "steam_name": "Ann <3", "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0,
             })
@@ -1618,31 +1627,126 @@ mod linking {
         assert!(link(&site, &key(1), "Ann", ANN).await.body.contains("Rank 9"));
     }
 
-    #[tokio::test]
-    async fn a_lost_key_is_recovered_with_the_same_steam_account() {
-        let site = new_site();
-        *site.fake.relic.lock().unwrap() = standings("AnnOnSteam", 14);
-        link(&site, &key(1), "Ann", ANN).await;
-        *site.fake.relic_down.lock().unwrap() = true;
-        let res = link(&site, &key(2), "Player", ANN).await;
-        assert_eq!(res.status, StatusCode::OK);
-        assert!(res.body.contains("Identity recovered to your new key!") && res.body.contains("Rank 14"));
+    async fn status(site: &Site, pubkey: &str) -> Value {
+        json(&site.app, &format!("/api/identity/status?pubkey={pubkey}")).await
+    }
 
-        let file = file(&site.root);
-        let (old, new) = (&file["players"][key(1)], &file["players"][key(2)]);
-        assert_eq!((&old["revoked"], &new["revoked"]), (&true.into(), &false.into()));
-        for (field, value) in [
-            ("display_name", Value::from("Ann")),
-            ("steam_id", ANN.into()),
-            ("steam_name", "AnnOnSteam".into()),
-            ("coh2_imported_rank", 14.into()),
-            ("coh2_imported_elo", 1540.0.into()),
-        ] {
-            assert_eq!(new[field], value, "{field}");
+    #[tokio::test]
+    async fn a_second_computer_joins_the_account_and_the_first_one_stays() {
+        let site = new_site();
+        let (first, second) = (key_pair(1).1, key_pair(2).1);
+        *site.fake.relic.lock().unwrap() = standings("AnnOnSteam", 14);
+        link_from_game(&site, 1, "Ann", ANN).await;
+        let before = status(&site, &first).await;
+        *site.fake.relic_down.lock().unwrap() = true;
+        let res = link_from_game(&site, 2, "Player", ANN).await;
+        assert_eq!(res.status, StatusCode::OK);
+        for part in ["This computer is now linked", "Rank 14", "Your other computers keep working", "Linked computers", "First computer", "Linux PC", "This one"] {
+            assert!(res.body.contains(part), "{part}: {}", res.body);
         }
-        let old = json(&site.app, &format!("/api/identity/status?pubkey={}", key(1))).await;
-        assert_eq!((&old["linked"], &old["verified"], &old["revoked"]), (&false.into(), &false.into(), &true.into()));
-        assert_eq!(old["display_name"], Value::Null);
+        // Both are the same player: name, tag, rating, and verified.
+        assert_eq!((&before["account_key"], &before["display_name"], &before["verified"]), (&first.clone().into(), &"Ann".into(), &true.into()));
+        assert_eq!(status(&site, &first).await, before);
+        assert_eq!(status(&site, &second).await, before);
+        let file = file(&site.root);
+        assert_eq!((&file["players"][&first]["revoked"], &file["players"][&second]["revoked"]), (&false.into(), &true.into()));
+        let listed = file["players"][&first]["linked_devices"].as_array().unwrap();
+        assert_eq!(listed.iter().map(|d| d["pubkey_hex"].as_str().unwrap()).collect::<Vec<_>>(), [&first, &second]);
+    }
+
+    #[tokio::test]
+    async fn a_pasted_key_joins_no_account_that_there_is() {
+        let site = new_site();
+        link_from_game(&site, 1, "Ann", ANN).await;
+        let before = file(&site.root);
+        let res = link(&site, &key_pair(2).1, "Player", ANN).await;
+        assert_eq!(res.status, StatusCode::CONFLICT);
+        assert!(res.body.contains("Link Steam Account"), "{}", res.body);
+        assert_eq!(file(&site.root), before);
+    }
+
+    /// Send the form of the list of computers.
+    async fn remove(site: &Site, pass: &str, device: &str, from: &str) -> Answer {
+        let req = Request::post("/link/devices/remove")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", from)
+            .body(Body::from(format!("pass={pass}&device={device}")))
+            .unwrap();
+        let res = site.app.clone().oneshot(req).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        Answer { status, headers, body }
+    }
+
+    fn pass_in(html: &str) -> Option<String> {
+        Some(html.split("name=\"pass\" value=\"").nth(1)?.split('"').next()?.to_string())
+    }
+
+    /// Sign in to see the computers, without a key.
+    async fn manage(site: &Site, steam_id: &str) -> Answer {
+        let (cookie, back) = start_with(&site.app, "devices=1").await;
+        ask(&site.app, &returned(&back, steam_id, "good"), &[("cookie", &cookie)]).await
+    }
+
+    #[tokio::test]
+    async fn an_owner_sees_their_computers_and_removes_one() {
+        let site = new_site();
+        assert!(page(&site.app, "/link").await.contains("href=\"/auth/steam?devices=1\""));
+        assert_eq!(manage(&site, ANN).await.status, StatusCode::NOT_FOUND, "nobody yet");
+        assert!(!site.root.join("identities.json").exists());
+
+        link_from_game(&site, 1, "Ann", ANN).await;
+        link_from_game(&site, 3, "Bo", BO).await;
+        let alone = manage(&site, ANN).await;
+        assert!(alone.status == StatusCode::OK && pass_in(&alone.body).is_none(), "the only computer has no button");
+        link_from_game(&site, 2, "", ANN).await;
+        let id = |n: u8| poz2_web::identity::player_id(&key_pair(n).1).unwrap();
+        let list = manage(&site, ANN).await;
+        assert_eq!(list.headers[header::CACHE_CONTROL], "no-store");
+        assert!(list.body.contains(&id(1)) && list.body.contains(&id(2)) && !list.body.contains(&id(3)), "{}", list.body);
+        assert!(!list.body.contains(ANN) && !list.body.contains(&key_pair(1).1), "neither Steam ID nor key");
+
+        // Somebody else's form, a made-up pass, and another player's computer.
+        let before = file(&site.root);
+        let pass = pass_in(&list.body).unwrap();
+        for from in ["cross-site", "same-site", "none"] {
+            assert_eq!(remove(&site, &pass, &id(2), from).await.status, StatusCode::FORBIDDEN, "{from}");
+        }
+        for made_up in ["", "x", &"0".repeat(64)] {
+            assert_eq!(remove(&site, made_up, &id(2), "same-origin").await.status, StatusCode::BAD_REQUEST);
+        }
+        let res = remove(&site, &pass, &id(3), "same-origin").await;
+        assert_eq!(res.status, StatusCode::CONFLICT);
+        assert_eq!(file(&site.root), before);
+        // Each answer has a new pass, and the old one is used up.
+        assert_eq!(remove(&site, &pass, &id(2), "same-origin").await.status, StatusCode::BAD_REQUEST);
+        let res = remove(&site, &pass_in(&res.body).unwrap(), &id(2), "same-origin").await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        assert_eq!(res.headers[header::CONTENT_SECURITY_POLICY], CSP);
+        assert!(res.body.contains("Computer removed") && res.body.contains(&id(1)) && !res.body.contains(&id(2)) && pass_in(&res.body).is_none());
+
+        let gone = status(&site, &key_pair(2).1).await;
+        assert_eq!((&gone["linked"], &gone["verified"], &gone["revoked"], &gone["display_name"]), (&false.into(), &false.into(), &true.into(), &Value::Null));
+        assert_eq!(status(&site, &key_pair(1).1).await["verified"], true);
+        // Following the address of the form leads back to the page.
+        assert_eq!(ask(&site.app, "/link/devices/remove", &[]).await.headers[header::LOCATION], "/link");
+    }
+
+    #[tokio::test]
+    async fn the_last_computer_stays_however_it_is_asked_for() {
+        let site = new_site();
+        let id = |n: u8| poz2_web::identity::player_id(&key_pair(n).1).unwrap();
+        link_from_game(&site, 1, "Ann", ANN).await;
+        link_from_game(&site, 2, "", ANN).await;
+        let pass = pass_in(&manage(&site, ANN).await.body).unwrap();
+        // The other one goes while the page is open.
+        let mut all = file(&site.root);
+        all["players"][key_pair(1).1]["linked_devices"].as_array_mut().unwrap().pop();
+        std::fs::write(site.root.join("identities.json"), all.to_string()).unwrap();
+        let res = remove(&site, &pass, &id(1), "same-origin").await;
+        assert_eq!(res.status, StatusCode::CONFLICT);
+        assert!(res.body.contains("last computer"), "{}", res.body);
+        assert_eq!(status(&site, &key_pair(1).1).await["verified"], true);
     }
 
     #[tokio::test]
@@ -1912,19 +2016,27 @@ mod linking {
             "players": [{ "name": "Ann", "faction": "soviet", "team": 0, "old_elo": 1000.0, "new_elo": 1012.0 }],
         }]}));
         assert_eq!(profile(&site, "ann").await["ratings"][0]["wins"], 5, "nobody holds the name");
-        link(&site, &key(1), "Ann", ANN).await;
         // The clock of the sign-ins counts whole seconds, and equal ones go by the key.
-        link(&site, &key(2), "Ann", BO).await;
-        let first = profile(&site, &tag("Ann", 1)).await;
+        let mut keys = [1, 2].map(|n| (key_pair(n).1, n));
+        keys.sort();
+        let tag = |at: usize| poz2_version::format_tag("Ann", &keys[at].0);
+        link_from_game(&site, keys[0].1, "Ann", ANN).await;
+        link_from_game(&site, keys[1].1, "Ann", BO).await;
+        let first = profile(&site, &tag(0)).await;
         assert_eq!((&first["ratings"][0]["wins"], first["matches"].as_array().unwrap().len()), (&5.into(), 1));
-        let second = profile(&site, &tag("Ann", 2)).await;
+        let second = profile(&site, &tag(1)).await;
         assert_eq!((&second["ratings"], &second["matches"]), (&serde_json::json!([]), &serde_json::json!([])));
 
-        // The first one moves to a new key: the rows come along, whichever key is in them.
-        write(&site, "ladder.json", &serde_json::json!({ "entries": { "ann|soviet|1v1": row("Ann", "soviet", 1300.0, 5, Some(&key(1))) } }));
-        link(&site, &key(4), "Ann", ANN).await;
-        assert_eq!(profile(&site, &tag("Ann", 4)).await["ratings"][0]["wins"], 5);
-        assert_eq!(profile(&site, &tag("Ann", 1)).await["ratings"], serde_json::json!([]), "the old key is nobody's");
+        // The first one plays on two computers: one row, whichever key is in it.
+        link_from_game(&site, 4, "Ann", ANN).await;
+        for n in [keys[0].1, 4] {
+            let rows = serde_json::json!({ "entries": { "ann|soviet|1v1": row("Ann", "soviet", 1300.0, 5, Some(&key_pair(n).1)) } });
+            write(&site, "ladder.json", &rows);
+            let ann = profile(&site, &tag(0)).await;
+            assert_eq!((&ann["ratings"][0]["wins"], &ann["player_id"]), (&5.into(), &first["player_id"]), "{n}");
+            let by_key = json(&site.app, &format!("/api/ladder/player?pubkey={}", key_pair(n).1)).await;
+            assert_eq!((&by_key["ratings"][0]["wins"], &by_key["player_id"]), (&5.into(), &first["player_id"]), "{n}");
+        }
     }
 
     #[tokio::test]
@@ -2142,26 +2254,26 @@ mod linking {
         let site = new_site();
         // The standings come, the history does not.
         *site.fake.relic.lock().unwrap() = parse_standings(RELIC_STAT, ANN).unwrap();
-        let res = link(&site, &key(1), "Ann", ANN).await;
+        let res = link_from_game(&site, 1, "Ann", ANN).await;
         assert_eq!(res.status, StatusCode::OK);
         assert!(res.body.contains("5 CoH2 boards, 0 recent CoH2 matches") && res.body.contains("did not answer completely"), "{}", res.body);
         // Relic turned the history down, as it does for an endpoint it has retired.
         *site.fake.history.lock().unwrap() = Some(br#"{"result":{"code":12, "message":"ENDPOINT_IS_DEPRECATED"}}"#.to_vec());
-        assert_eq!(link(&site, &key(1), "Ann", ANN).await.status, StatusCode::OK);
+        assert_eq!(link_from_game(&site, 1, "Ann", ANN).await.status, StatusCode::OK);
         // Linking again brings it in.
         *site.fake.history.lock().unwrap() = Some(RELIC_HISTORY.to_vec());
-        assert!(link(&site, &key(1), "Ann", ANN).await.body.contains("5 CoH2 boards, 4 recent CoH2 matches"));
+        assert!(link_from_game(&site, 1, "Ann", ANN).await.body.contains("5 CoH2 boards, 4 recent CoH2 matches"));
         let before = json(&site.app, "/api/ladder/player?name=Ann").await;
 
-        // Nothing answers while a lost key is replaced: the record moves along.
+        // Nothing answers while a second computer joins: the record stays as it is.
         *site.fake.relic_down.lock().unwrap() = true;
-        let res = link(&site, &key(2), "Player", ANN).await;
-        assert!(res.body.contains("Identity recovered") && res.body.contains("5 CoH2 boards, 4 recent CoH2 matches"), "{}", res.body);
+        let res = link_from_game(&site, 2, "Player", ANN).await;
+        assert!(res.body.contains("This computer is now linked") && res.body.contains("5 CoH2 boards, 4 recent CoH2 matches"), "{}", res.body);
         let after = json(&site.app, "/api/ladder/player?name=Ann").await;
         assert_eq!((&after["display_name"], &after["player"]["coh2_imported_elo"]), (&before["display_name"], &before["player"]["coh2_imported_elo"]));
         assert_eq!((&after["coh2_boards"], &after["coh2_recent_matches"]), (&before["coh2_boards"], &before["coh2_recent_matches"]));
-        assert_ne!(after["player_id"], before["player_id"], "a new key is a new ID, and a new tag");
-        assert_eq!(json(&site.app, "/api/ladder").await["rows"].as_array().unwrap().len(), 1, "not the replaced key too");
+        assert_eq!(after["player_id"], before["player_id"], "and so do the ID and the tag");
+        assert_eq!(json(&site.app, "/api/ladder").await["rows"].as_array().unwrap().len(), 1, "not the added key too");
     }
 
     #[tokio::test]

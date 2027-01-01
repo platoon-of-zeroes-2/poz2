@@ -70,7 +70,7 @@ impl LobbyState {
     }
 
     /// The player typed this name themselves.
-    fn has_own_name(&self) -> bool {
+    pub(super) fn has_own_name(&self) -> bool {
         self.profiles.player_name.as_deref().is_some_and(|name| !is_default_name(name))
     }
 
@@ -115,7 +115,7 @@ impl LobbyState {
 
     /// Put `name` on the player and on their seat. A guest's seat belongs to the host, who
     /// hears the new name when the guest joins the next time.
-    fn wear_name(&mut self, name: &str) {
+    pub(super) fn wear_name(&mut self, name: &str) {
         self.player_name = name.to_string();
         if matches!(self.net, NetMode::Client { .. }) {
             return;
@@ -153,6 +153,15 @@ impl LobbyState {
             camera_face_battlefield: self.profiles.camera_face_battlefield,
             worn: self.player_name.clone(),
         });
+    }
+
+    /// The name became another one for good while the Options window is open: that is what it
+    /// puts back from now on.
+    pub(super) fn rebase_profile(&mut self) {
+        if let Some(before) = self.profile_before.take() {
+            self.profile_before =
+                Some(ProfileBefore { player_name: self.profiles.player_name.clone(), worn: self.player_name.clone(), ..before });
+        }
     }
 
     /// What belongs in the file.
@@ -217,6 +226,9 @@ pub(crate) struct LinkStatus {
     pub steam_name: Option<String>,
     #[serde(default)]
     pub coh2_imported_rank: Option<u8>,
+    /// The key of the account this computer is of; its own, unless it was added to another's.
+    #[serde(default)]
+    pub account_key: Option<String>,
 }
 
 impl LinkStatus {
@@ -245,6 +257,12 @@ impl LinkWatch {
         let now = Instant::now();
         let url = format!("{origin}/api/identity/status?pubkey={pubkey_hex}");
         Self { url, next: now, until: now + how_long, answer: None }
+    }
+
+    /// Asks nobody, and keeps others from asking: for the tour.
+    pub(super) fn quiet() -> Self {
+        let never = Instant::now() + Duration::from_secs(86_400);
+        Self { url: String::new(), next: never, until: never, answer: None }
     }
 
     /// The newest answer, and whether there is more to come.
@@ -300,6 +318,12 @@ fn watch_link(online: &mut OnlineState, lobby: &LobbyState, origin: Option<&str>
     }
 }
 
+/// Ask the site once what it knows about this player.
+pub(super) fn look_up_link(online: &mut OnlineState, lobby: &LobbyState) {
+    let origin = online.site.origin();
+    watch_link(online, lobby, origin.as_deref(), Duration::ZERO);
+}
+
 /// *Link Steam*, wherever it is pressed.
 pub(super) fn open_link_page(online: &mut OnlineState, lobby: &LobbyState) {
     let origin = community_origin();
@@ -309,6 +333,9 @@ pub(super) fn open_link_page(online: &mut OnlineState, lobby: &LobbyState) {
 
 /// The site answered.
 fn link_answer(online: &mut OnlineState, lobby: &mut LobbyState, status: LinkStatus) {
+    if let Some(key) = &status.account_key {
+        lobby.learn_account(key);
+    }
     if status.steam_linked {
         let news = online.link_status.as_ref().is_none_or(|before| !before.steam_linked);
         if news {
@@ -318,7 +345,9 @@ fn link_answer(online: &mut OnlineState, lobby: &mut LobbyState, status: LinkSta
             }
         }
         online.site.ask_own(lobby);
-        if let Some(name) = status.name() {
+        if let Some(name) = status.name()
+            && !lobby.take_account_name(name)
+        {
             let typed_nothing = lobby.typing_name() && is_default_name(&lobby.text_buffer);
             if lobby.use_steam_name(name) && typed_nothing {
                 lobby.type_name();
@@ -430,7 +459,7 @@ pub(crate) fn spawn_profile_setup(mut commands: Commands) {
                 button(p, (ProfileButton::Name, host), "", (ProfileText::Name, host), full, 46.0, 20.0, ROW_BG, BRASS);
                 text(p, "", 14.0, BRASS, None, (ProfileText::Note, host));
                 text(p, "STEAM (RECOMMENDED)", 17.0, BRASS, None, ());
-                let why = "Imports your CoH2 rank, reserves your name and gets your profile back on another computer.";
+                let why = "Imports your CoH2 rank, reserves your name and lets you play on several computers.";
                 text(p, why, 14.0, PAPER, None, ());
                 button(p, (ProfileButton::LinkSteam, host), LINK_CAPTION, (), full, 46.0, 18.0, ROW_BG, BRASS);
                 text(p, "", 14.0, MUTED, None, (ProfileText::Link, host));
@@ -447,13 +476,16 @@ pub(crate) fn spawn_profile_setup(mut commands: Commands) {
 }
 
 /// The Profile tab of the Options window: the name, the Steam link and what it is worth, and
-/// `rows`, the switches that go with them.
+/// `rows`, the switches that go with them; beside it the player's computers
+/// ([`super::devices`]).
 pub(crate) fn spawn_options_profile(page: &mut ChildSpawnerCommands<'_>, rows: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
     let host = ProfileHost::Options;
     let full = Val::Percent(100.0);
     page.spawn(Node {
         flex_direction: FlexDirection::Column,
-        flex_basis: Val::Px(560.0),
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
         row_gap: Val::Px(8.0),
         ..default()
     })
@@ -471,6 +503,7 @@ pub(crate) fn spawn_options_profile(page: &mut ChildSpawnerCommands<'_>, rows: i
         p.spawn(Node { height: Val::Px(6.0), ..default() });
         rows(p);
     });
+    super::devices::spawn_devices(page);
 }
 
 /// Clicks, the first launch's question and what the community site answers. Typing goes
@@ -494,8 +527,7 @@ pub(crate) fn drive_profile_setup(
     let looks_it_up = options_open && !setup.options_seen && unlinked && online.link_watch.is_none();
     if looks_it_up || lobby.open && time_to_ask(&setup, online, now) {
         setup.ask_again = Some(now + AGAIN_FAILED);
-        let origin = online.site.origin();
-        watch_link(online, lobby, origin.as_deref(), Duration::ZERO);
+        look_up_link(online, lobby);
     }
     if !options_open && setup.options_seen && !setup.open && lobby.typing_name() {
         // Closing the window or leaving the tab keeps what was typed.

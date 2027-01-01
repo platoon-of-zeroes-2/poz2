@@ -9,8 +9,16 @@
 //! would tell it from the player who does.
 //!
 //! The book is `identities.json` in the server's data folder ([`IdentityStore`]). `poz2-web`
-//! writes the same file when somebody links Steam or moves their name to a new key, so the
-//! store rereads it whenever it changed on disk, and always before it writes.
+//! writes the same file when somebody links Steam, or adds or removes one of their computers, so
+//! the store rereads it whenever it changed on disk, and always before it writes.
+//!
+//! A player with a Steam account may play from several computers, each with a key of its own. The
+//! **account** is the key that was linked first: its record, its player ID and its tag stay, and
+//! [`IdentityRecord::linked_devices`] names the keys that may sign in to it
+//! ([`IdentityStore::account_of`]). Everything else on the server (ladder, friends, messages,
+//! parties) goes by the account's key. An added key also leaves a withdrawn record of its own
+//! behind, with the same Steam account: what it had before finds its way to the account by that
+//! ([`IdentityStore::successor_of`]), and a server from before shared accounts turns it away.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,7 +49,7 @@ const MAX_IDENTITIES: usize = 200_000;
 const AUTH_DOMAIN: &[u8] = b"poz2-player-auth-v1\0";
 
 /// `N` bytes from the operating system's random source.
-fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
+pub(crate) fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
     let mut bytes = [0u8; N];
     getrandom::getrandom(&mut bytes).map_err(|err| anyhow!("no system randomness ({err})"))?;
     Ok(bytes)
@@ -91,6 +99,34 @@ pub fn verify_challenge(pubkey_hex: &str, nonce_hex: &str, display_name: &str, s
         return false;
     };
     key.verify_strict(&auth_message(nonce_hex, display_name), &Signature::from_bytes(&signature)).is_ok()
+}
+
+/// Write `bytes` to a new file that only its owner can read. `false` when there is one already.
+fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<bool> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(err) => return Err(err).with_context(|| format!("write {}", path.display())),
+    };
+    file.write_all(bytes).and_then(|()| file.sync_all()).with_context(|| format!("write {}", path.display()))?;
+    Ok(true)
+}
+
+/// Keep the key file `old`, which was at `path`, as `player_identity.key.bak`, or `.bak2` and so on
+/// where that is taken.
+fn back_up(path: &Path, old: &[u8]) -> anyhow::Result<PathBuf> {
+    for n in 1..1_000 {
+        let end = if n == 1 { "bak".to_string() } else { format!("bak{n}") };
+        let backup = path.with_extension(format!("key.{end}"));
+        if write_private(&backup, old)? {
+            return Ok(backup);
+        }
+    }
+    bail!("{} has too many old copies", path.display())
 }
 
 /// A player's own key. The secret is never printed.
@@ -156,22 +192,42 @@ impl PlayerIdentity {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         }
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        write_private(path, Zeroizing::new(self.secret_hex().to_string() + "\n").as_bytes())
+    }
+
+    /// The secret key as its file has it, for [`crate::device_pairing`] to encrypt.
+    pub(crate) fn secret_hex(&self) -> Zeroizing<String> {
+        Zeroizing::new(hex(&*Zeroizing::new(self.key.to_bytes())))
+    }
+
+    pub(crate) fn from_secret_hex(text: &str) -> Option<Self> {
+        let seed = Zeroizing::new(from_hex::<32>(text)?);
+        Some(Self { key: SigningKey::from_bytes(&seed) })
+    }
+
+    /// Make this the key of the installation whose data folder is `dir`. The file that was there is
+    /// kept beside it under a name of its own, which is returned; an older copy is never written
+    /// over. Nothing changes when this is the key already.
+    pub fn install_in(&self, dir: &Path) -> anyhow::Result<Option<PathBuf>> {
+        let path = dir.join(IDENTITY_KEY_FILE);
+        if Self::load(&path).ok().flatten().is_some_and(|old| old.pubkey_hex() == self.pubkey_hex()) {
+            return Ok(None);
         }
-        let mut file = match options.open(path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(false),
-            Err(err) => return Err(err).with_context(|| format!("write {}", path.display())),
+        let old = match fs::read(&path) {
+            Ok(old) => Some(Zeroizing::new(old)),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
         };
-        let seed = Zeroizing::new(self.key.to_bytes());
-        let text = Zeroizing::new(hex(&*seed) + "\n");
-        file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).with_context(|| format!("write {}", path.display()))?;
-        Ok(true)
+        let backup = old.map(|old| back_up(&path, &old)).transpose()?;
+        let fresh = dir.join(format!("{IDENTITY_KEY_FILE}.{}.tmp", hex(&random_bytes::<4>()?)));
+        if !self.save_new(&fresh)? {
+            bail!("{} is in the way", fresh.display());
+        }
+        if let Err(err) = fs::rename(&fresh, &path) {
+            let _ = fs::remove_file(&fresh);
+            return Err(err).with_context(|| format!("replace {}", path.display()));
+        }
+        Ok(backup)
     }
 
     /// The public key, 64 hex digits.
@@ -194,6 +250,28 @@ impl PlayerIdentity {
     pub fn sign_link_proof(&self, unix_secs: u64) -> String {
         poz2_version::sign_link_proof(&Zeroizing::new(self.key.to_bytes()), unix_secs)
     }
+}
+
+/// Writes of [`LinkedDevice::last_seen_unix`] are at least this far apart: it is there to tell an
+/// old computer from one in use, not to log every visit.
+const SEEN_EVERY_SECS: u64 = 60 * 60;
+
+/// One computer that may sign in to an account.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LinkedDevice {
+    pub pubkey_hex: String,
+    /// What to call it in a list (`Windows PC`).
+    #[serde(default)]
+    pub label: String,
+    /// In seconds since 1970; 0 when nobody knows.
+    #[serde(default)]
+    pub added_unix: u64,
+    /// The last sign-in to the matchmaker, to the hour; 0 before the first.
+    #[serde(default)]
+    pub last_seen_unix: u64,
+    /// Fields written by newer versions.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// One player in the book.
@@ -220,12 +298,25 @@ pub struct IdentityRecord {
     /// The key was replaced by a newer one and is good for nothing any more.
     #[serde(default)]
     pub revoked: bool,
+    /// The computers that may sign in as this player. Empty until a second one is added, and then
+    /// the player's own key is the only one; otherwise exactly these, whether or not that key is
+    /// among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_devices: Vec<LinkedDevice>,
     /// Fields written by newer versions or `poz2-web` that this build preserves untouched.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl IdentityRecord {
+    /// The keys that may sign in as this player.
+    pub fn device_keys(&self) -> Vec<String> {
+        let listed = self.linked_devices.iter().map(|device| &device.pubkey_hex);
+        let own = self.linked_devices.is_empty().then_some(&self.pubkey_hex);
+        let keys = own.into_iter().chain(listed).filter(|_| !self.revoked);
+        keys.map(|key| key.trim().to_ascii_lowercase()).collect()
+    }
+
     pub fn steam_linked(&self) -> bool {
         self.steam_id.is_some()
     }
@@ -326,6 +417,14 @@ fn stamp(path: &Path) -> anyhow::Result<Option<Stamp>> {
     }
 }
 
+/// What somebody hears whose key is good for nothing any more.
+pub(crate) const KEY_WITHDRAWN: &str =
+    "This player key was replaced by a newer one or removed from its account. Link Steam again to use this installation.";
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
 /// How names are compared: without case and outer blanks.
 pub(crate) fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
@@ -338,9 +437,14 @@ pub struct IdentityStore {
     players: BTreeMap<String, IdentityRecord>,
     /// Who holds a name: [`name_key`] to public keys, in the order of [`IdentityStore::holders_of`].
     names: BTreeMap<String, Vec<String>>,
+    /// The account every listed computer belongs to: [`IdentityRecord::linked_devices`] the other
+    /// way round.
+    devices: BTreeMap<String, String>,
     /// Fields of the file itself that this build does not know.
     extra: BTreeMap<String, serde_json::Value>,
     stamp: Option<Stamp>,
+    /// How often the file was read, see [`IdentityStore::revision`].
+    revision: u64,
 }
 
 impl IdentityStore {
@@ -391,12 +495,24 @@ impl IdentityStore {
             }
         };
         self.stamp = now;
+        self.revision += 1;
         self.index();
         Ok(true)
     }
 
     fn index(&mut self) {
         self.names.clear();
+        self.devices.clear();
+        for (account, record) in self.players.iter().filter(|(_, record)| !record.revoked) {
+            for device in &record.linked_devices {
+                // A key that plays on its own account belongs to nobody else's.
+                let key = device.pubkey_hex.trim().to_ascii_lowercase();
+                let own = key != *account && self.players.get(&key).is_some_and(|other| !other.revoked);
+                if !own {
+                    self.devices.entry(key).or_insert_with(|| account.clone());
+                }
+            }
+        }
         for (key, record) in self.players.iter().filter(|(_, record)| !record.revoked) {
             let name = name_key(record.claimed_name());
             if !name.is_empty() {
@@ -414,6 +530,44 @@ impl IdentityStore {
 
     pub fn get(&self, pubkey_hex: &str) -> Option<&IdentityRecord> {
         self.players.get(&pubkey_hex.trim().to_ascii_lowercase())
+    }
+
+    /// The player whoever proves `pubkey_hex` signs in as: the account the key was added to, else
+    /// the key's own. `None` for a key nobody knows, and for one that was replaced or removed.
+    pub fn account_of(&self, pubkey_hex: &str) -> Option<&IdentityRecord> {
+        self.players.get(self.account_key_of(pubkey_hex)?)
+    }
+
+    /// The key of [`Self::account_of`].
+    pub fn account_key_of(&self, pubkey_hex: &str) -> Option<&str> {
+        let key = pubkey_hex.trim().to_ascii_lowercase();
+        let account = self.devices.get_key_value(&key).map(|(_, account)| account);
+        let own = || self.players.get_key_value(&key).filter(|(_, r)| !r.revoked && r.linked_devices.is_empty());
+        account.or_else(|| own().map(|(key, _)| key)).map(String::as_str)
+    }
+
+    /// Changes whenever somebody else wrote the file: only `poz2-web` moves keys.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Every key whose player goes by another one now, and that one: added computers, and keys a
+    /// newer one of the same Steam account took over from. What is kept under the first belongs to
+    /// the second.
+    pub fn moved_keys(&self) -> BTreeMap<String, String> {
+        let mut by_steam: BTreeMap<&str, &str> = BTreeMap::new();
+        for (key, record) in self.players.iter().filter(|(_, record)| !record.revoked) {
+            if let Some(steam) = record.steam_id.as_deref() {
+                by_steam.entry(steam).or_insert(key);
+            }
+        }
+        let withdrawn = self.players.iter().filter(|(_, record)| record.revoked).filter_map(|(key, record)| {
+            let account = by_steam.get(record.steam_id.as_deref()?)?;
+            Some((key.clone(), (*account).to_string()))
+        });
+        let mut moved: BTreeMap<String, String> = withdrawn.collect();
+        moved.extend(self.devices.iter().filter(|(key, account)| key != account).map(|(k, a)| (k.clone(), a.clone())));
+        moved
     }
 
     /// The verified players who hold `name`: those with a Steam account first, whoever linked it
@@ -440,9 +594,13 @@ impl IdentityStore {
         self.holders_of(text).collect()
     }
 
-    /// The active key of the player whose key `pubkey_hex` was replaced by a newer one: that of the
-    /// same Steam account. `None` for a key that is still good.
+    /// The account's key of the player whose key `pubkey_hex` is another one: it was added to the
+    /// account, or replaced by a newer key of the same Steam account. `None` for an account's own.
     pub fn successor_of(&self, pubkey_hex: &str) -> Option<&str> {
+        let key = pubkey_hex.trim().to_ascii_lowercase();
+        if let Some(account) = self.devices.get(&key) {
+            return Some(account.as_str()).filter(|account| *account != key);
+        }
         let old = self.get(pubkey_hex).filter(|record| record.revoked)?;
         let account = old.steam_id.as_ref()?;
         let mut active = self.players.iter().filter(|(_, record)| !record.revoked && record.steam_id.as_ref() == Some(account));
@@ -464,8 +622,8 @@ impl IdentityStore {
         ))
     }
 
-    /// Give `display_name` to the holder of `pubkey_hex`, who proved the key, and save. It does not
-    /// matter who else holds it. The outer error is trouble with the file, the inner one what to
+    /// Give `display_name` to the player who proved `pubkey_hex`, and save. The record returned is
+    /// that of their account ([`Self::account_of`]). It does not matter who else holds the name. The outer error is trouble with the file, the inner one what to
     /// tell the player.
     pub fn claim(
         &mut self,
@@ -475,12 +633,16 @@ impl IdentityStore {
     ) -> anyhow::Result<Result<IdentityRecord, String>> {
         let _lock = self.path.as_deref().map(IdentityLock::acquire).transpose()?;
         self.refresh()?;
-        let Some((key, player_id)) = normalize_pubkey(pubkey_hex).zip(player_id_of(pubkey_hex)) else {
+        let Some(device) = normalize_pubkey(pubkey_hex) else {
+            return Ok(Err("That is not a player key.".into()));
+        };
+        let key = self.devices.get(&device).unwrap_or(&device).clone();
+        let Some(player_id) = player_id_of(&key) else {
             return Ok(Err("That is not a player key.".into()));
         };
         let old = self.players.get(&key).cloned();
-        if old.as_ref().is_some_and(|record| record.revoked) {
-            return Ok(Err("This player key was replaced by a newer one. Link Steam again to use this installation.".into()));
+        if old.is_some() && self.account_of(&device).is_none() {
+            return Ok(Err(KEY_WITHDRAWN.into()));
         }
         if display_name.trim().is_empty() {
             return Ok(Err("Pick a player name first.".into()));
@@ -499,6 +661,11 @@ impl IdentityStore {
         record.display_name = display_name.trim().to_string();
         if let Some(country) = country_code {
             record.country_code = Some(record.country_or(country).to_string());
+        }
+        let now = unix_now();
+        let listed = record.linked_devices.iter_mut().find(|listed| listed.pubkey_hex.eq_ignore_ascii_case(&device));
+        if let Some(listed) = listed.filter(|listed| now.saturating_sub(listed.last_seen_unix) >= SEEN_EVERY_SECS) {
+            listed.last_seen_unix = now;
         }
         if old.as_ref() != Some(&record) {
             self.players.insert(key.clone(), record.clone());
@@ -576,6 +743,119 @@ mod tests {
         fs::write(&path, "oops").unwrap();
         assert!(PlayerIdentity::load_or_create(&dir).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "oops", "a damaged key is not overwritten");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_key_from_another_computer_takes_over_and_the_old_one_is_kept() {
+        let dir = temp_dir("install");
+        let [old, new, newer] = [(); 3].map(|()| PlayerIdentity::generate().unwrap());
+        assert_eq!(new.install_in(&dir).unwrap(), None, "there was none");
+        assert_eq!(new.install_in(&dir).unwrap(), None, "it is the key already");
+        fs::remove_dir_all(&dir).unwrap();
+
+        old.save_new(&dir.join(IDENTITY_KEY_FILE)).unwrap();
+        let first = new.install_in(&dir).unwrap().unwrap();
+        let second = newer.install_in(&dir).unwrap().unwrap();
+        assert_eq!(first.file_name().unwrap(), "player_identity.key.bak");
+        let holds = |path: &Path| PlayerIdentity::load(path).unwrap().unwrap().pubkey_hex();
+        assert_eq!(holds(&dir.join(IDENTITY_KEY_FILE)), newer.pubkey_hex());
+        assert_eq!((holds(&first), holds(&second)), (old.pubkey_hex(), new.pubkey_hex()), "no copy is written over");
+        #[cfg(unix)]
+        for file in fs::read_dir(&dir).unwrap() {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(file.unwrap().metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // A damaged file is somebody's all the same.
+        fs::write(dir.join(IDENTITY_KEY_FILE), "oops").unwrap();
+        let third = old.install_in(&dir).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(third).unwrap(), "oops");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4, "no temporary file is left");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A book in which Ann has added `laptop` to the account of `pc`, as `poz2-web` writes it.
+    fn shared_account(pc: &str, laptop: &str) -> serde_json::Value {
+        let device = |key: &str, label: &str| serde_json::json!({ "pubkey_hex": key, "label": label, "added_unix": 5, "later": 1 });
+        serde_json::json!({ "schema": IDENTITIES_SCHEMA, "players": {
+            pc: { "pubkey_hex": pc, "player_id": player_id_of(pc), "display_name": "Ann", "steam_id": "1",
+                "coh2_imported_elo": 1280.0, "linked_devices": [device(pc, "Windows PC"), device(laptop, "Linux PC")] },
+            laptop: { "pubkey_hex": laptop, "player_id": player_id_of(laptop), "display_name": "Annie", "steam_id": "1", "revoked": true },
+        }})
+    }
+
+    #[test]
+    fn every_computer_of_an_account_is_the_same_player() {
+        let dir = temp_dir("devices");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(IDENTITIES_FILE);
+        let [pc, laptop, eve] = [(); 3].map(|()| PlayerIdentity::generate().unwrap().pubkey_hex());
+        fs::write(&path, shared_account(&pc, &laptop).to_string()).unwrap();
+        let mut book = IdentityStore::load_in(&dir).unwrap();
+
+        for key in [&pc, &laptop, &laptop.to_uppercase()] {
+            assert_eq!(book.account_of(key).unwrap().pubkey_hex, pc);
+            let record = book.claim(key, "Ann", None).unwrap().unwrap();
+            assert_eq!((&record.pubkey_hex, Some(&record.player_id)), (&pc, player_id_of(&pc).as_ref()), "one ID, and so one tag");
+            assert_eq!(record.coh2_imported_elo, Some(1280.0));
+        }
+        assert_eq!(book.holders_of("Ann").count(), 1);
+        assert_eq!((book.successor_of(&laptop), book.successor_of(&pc)), (Some(pc.as_str()), None));
+        assert_eq!(book.moved_keys(), BTreeMap::from([(laptop.clone(), pc.clone())]));
+        assert_eq!(book.get(&pc).unwrap().device_keys(), [pc.clone(), laptop.clone()]);
+
+        // The visit is noted, once an hour, and what a newer version wrote stays.
+        let seen = |book: &IdentityStore| book.get(&pc).unwrap().linked_devices.iter().map(|d| d.last_seen_unix).collect::<Vec<_>>();
+        assert!(seen(&book).iter().all(|at| *at > 5));
+        let written = fs::read_to_string(&path).unwrap();
+        book.claim(&laptop, "Ann", None).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
+        assert!(written.contains("\"later\": 1"));
+
+        // A name chosen on one is the name on both, and a stranger is a stranger.
+        book.claim(&laptop, "Anna", None).unwrap().unwrap();
+        assert_eq!(book.get(&pc).unwrap().display_name, "Anna");
+        assert!(book.account_of(&eve).is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_removed_computer_is_out_and_the_account_stays() {
+        let dir = temp_dir("removed");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(IDENTITIES_FILE);
+        let [pc, laptop] = [(); 2].map(|()| PlayerIdentity::generate().unwrap().pubkey_hex());
+        // The one that gave the account its ID is as good to remove as any other.
+        for (gone, left) in [(&laptop, &pc), (&pc, &laptop)] {
+            let mut file = shared_account(&pc, &laptop);
+            fs::write(&path, file.to_string()).unwrap();
+            let mut book = IdentityStore::load_in(&dir).unwrap();
+            book.claim(gone, "Ann", None).unwrap().unwrap();
+            let devices = file["players"][&pc]["linked_devices"].as_array_mut().unwrap();
+            devices.retain(|device| device["pubkey_hex"] != **gone);
+            fs::write(&path, file.to_string()).unwrap();
+            assert!(book.claim(gone, "Ann", None).unwrap().unwrap_err().contains("removed from its account"));
+            assert!(book.account_of(gone).is_none());
+            assert_eq!(book.claim(left, "Ann", None).unwrap().unwrap().player_id, player_id_of(&pc).unwrap());
+            assert_eq!(book.owner_of("Ann").unwrap().pubkey_hex, pc);
+            // What it played before is still the player's.
+            assert_eq!(book.successor_of(&laptop), Some(pc.as_str()));
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Whoever could write a stranger's key into a list must not take the stranger's account.
+    #[test]
+    fn a_key_with_an_account_of_its_own_belongs_to_nobody_else() {
+        let dir = temp_dir("own-account");
+        fs::create_dir_all(&dir).unwrap();
+        let [pc, bob] = [(); 2].map(|()| PlayerIdentity::generate().unwrap().pubkey_hex());
+        let mut file = shared_account(&pc, &bob);
+        file["players"][&bob]["revoked"] = false.into();
+        fs::write(dir.join(IDENTITIES_FILE), file.to_string()).unwrap();
+        let book = IdentityStore::load_in(&dir).unwrap();
+        assert_eq!(book.account_of(&bob).unwrap().pubkey_hex, bob);
+        assert_eq!((book.successor_of(&bob), book.moved_keys().len()), (None, 0));
         let _ = fs::remove_dir_all(dir);
     }
 

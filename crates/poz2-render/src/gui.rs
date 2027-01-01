@@ -22290,7 +22290,7 @@ const OPTIONS_ROW_PX: (f32, f32) = (26.0, 3.6);
 /// Rows in a column of the longest tab. Every tab is this high, so the window stays put when
 /// the player changes tabs; it fits the smallest window at the largest UI Scale.
 const OPTIONS_COLUMN_ROWS: usize = 14;
-const OPTIONS_PAGE_H_PX: f32 =
+pub(crate) const OPTIONS_PAGE_H_PX: f32 =
     OPTIONS_COLUMN_ROWS as f32 * (OPTIONS_ROW_PX.0 + OPTIONS_ROW_PX.1) - OPTIONS_ROW_PX.1;
 const OPTIONS_TAB_H_PX: f32 = 42.0;
 /// What sets an option: all of one width and with air between them, so they make a column.

@@ -155,10 +155,14 @@ pub enum UiShot {
     EncyclopediaDuel,
     EncyclopediaDuelParchment,
     EncyclopediaDuelGunmetal,
+    /// The profile with a device code on the screen in the other themes, and the field for one.
+    OptionsProfileParchment,
+    OptionsProfileGunmetal,
+    OptionsEnterDeviceCode,
 }
 
 impl UiShot {
-    pub const ALL: [UiShot; 90] = [
+    pub const ALL: [UiShot; 93] = [
         UiShot::Lobby,
         UiShot::MatchHud,
         UiShot::PauseMenu,
@@ -249,6 +253,9 @@ impl UiShot {
         UiShot::EncyclopediaDuel,
         UiShot::EncyclopediaDuelParchment,
         UiShot::EncyclopediaDuelGunmetal,
+        UiShot::OptionsProfileParchment,
+        UiShot::OptionsProfileGunmetal,
+        UiShot::OptionsEnterDeviceCode,
     ];
 
     /// Whether the pointer should rest on `action`'s tile in this shot.
@@ -354,6 +361,9 @@ impl UiShot {
             UiShot::EncyclopediaDuel => "88_encyclopedia_duel",
             UiShot::EncyclopediaDuelParchment => "89_encyclopedia_duel_parchment",
             UiShot::EncyclopediaDuelGunmetal => "90_encyclopedia_duel_gunmetal",
+            UiShot::OptionsProfileParchment => "91_options_profile_parchment",
+            UiShot::OptionsProfileGunmetal => "92_options_profile_gunmetal",
+            UiShot::OptionsEnterDeviceCode => "93_options_enter_device_code",
         }
     }
 
@@ -400,14 +410,20 @@ impl UiShot {
             | UiShot::LoadoutsSmoked
             | UiShot::LoadoutsBulletins
             | UiShot::OptionsUi
+            | UiShot::OptionsProfile
+            | UiShot::OptionsEnterDeviceCode
             | UiShot::CustomLobbyBook => Some(UiThemeId::SmokedMinimal),
             UiShot::WarRoomParchment
             | UiShot::EncyclopediaParchment
             | UiShot::EncyclopediaCompareParchment
             | UiShot::EncyclopediaDuelParchment
             | UiShot::CustomLobbyParchment
+            | UiShot::OptionsProfileParchment
             | UiShot::LoadoutsParchment => Some(UiThemeId::FieldManualParchment),
-            UiShot::WarRoomGunmetal | UiShot::EncyclopediaGunmetal | UiShot::EncyclopediaDuelGunmetal => Some(UiThemeId::ClassicGunmetal),
+            UiShot::WarRoomGunmetal
+            | UiShot::EncyclopediaGunmetal
+            | UiShot::EncyclopediaDuelGunmetal
+            | UiShot::OptionsProfileGunmetal => Some(UiThemeId::ClassicGunmetal),
             _ => None,
         }
     }
@@ -794,9 +810,17 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
                 crate::lobby::friends_ui::stage_namesakes_demo(&mut ui.online);
             }
         }
-        UiShot::OptionsProfile => {
+        UiShot::OptionsProfile
+        | UiShot::OptionsProfileParchment
+        | UiShot::OptionsProfileGunmetal
+        | UiShot::OptionsEnterDeviceCode => {
             lobby.open = true;
             crate::lobby::own_tag::stage_own_tag_demo(lobby);
+            let typing = shot == UiShot::OptionsEnterDeviceCode;
+            crate::lobby::devices::stage_devices_demo(&mut ui.online, !typing);
+            if typing {
+                crate::lobby::devices::stage_code_entry_demo(lobby);
+            }
             ui.options.open = true;
             ui.options.tab = OptionsTab::Profile;
         }

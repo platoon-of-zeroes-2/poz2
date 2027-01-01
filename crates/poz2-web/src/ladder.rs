@@ -484,6 +484,8 @@ impl Ladder {
         let file = self.ratings.read()?.unwrap_or_default();
         let known = self.known();
         let people = People::new(&file, &known);
+        // Whichever of their computers somebody asks from.
+        let ask = if let Ask::Key(key) = ask { Ask::Key(known.current_key(key)) } else { ask };
         let (id, viewer) = match ask {
             Ask::Key(key) if people.identity(key).is_none() => return Ok(Profile::default()),
             Ask::Key(key) => (key.to_string(), Some(key)),

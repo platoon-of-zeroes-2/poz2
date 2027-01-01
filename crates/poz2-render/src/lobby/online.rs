@@ -42,6 +42,7 @@ use poz2_net::{
 };
 use poz2_sim::AiLevel;
 
+use super::devices::Devices;
 use super::friends_ui;
 use super::host_mode::{self, HostMode, HostSwitch};
 use super::player_auth::{AuthState, PlayerAuth, is_social, starts_search};
@@ -304,6 +305,8 @@ pub struct OnlineState {
     pub matchmaker: String,
     /// The party, the leaderboards panel and the Watch Live list.
     pub social: SocialState,
+    /// The player's computers, and device codes.
+    pub(crate) devices: Devices,
 }
 
 impl Default for OnlineState {
@@ -389,6 +392,7 @@ impl Default for OnlineState {
             last_change: None,
             matchmaker: String::new(),
             social: SocialState::default(),
+            devices: Devices::default(),
         }
     }
 }
@@ -903,6 +907,20 @@ impl OnlineState {
         let rank = card.and_then(|c| c.coh2_imported_rank).or_else(|| site.and_then(|s| s.coh2_imported_rank));
         parts.extend(rank.map(|rank| format!("CoH2 Rank {rank}")));
         (parts.join("  |  "), GOOD)
+    }
+
+    /// The player at this computer is another one now: what is known is about the one before.
+    pub(super) fn forget_player(&mut self) {
+        self.stop_search();
+        self.devices.hung_up();
+        self.social.friends.forget();
+        forget_sent_cards(self);
+        self.my_card = None;
+        self.standings.clear();
+        self.last_change = None;
+        self.link_note.clear();
+        (self.link_status, self.link_watch) = (None, None);
+        self.site.forget_own();
     }
 
     /// The matchmaker connection is being made.
@@ -1573,6 +1591,7 @@ pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &mut LobbyState) {
     online.am_client = None;
     online.auth = PlayerAuth::default();
     online.social.friends.forget();
+    online.devices.hung_up();
     forget_sent_cards(online);
     online.am_ping_ms = None;
     online.am_ping_sent = None;
@@ -1740,7 +1759,7 @@ pub(crate) fn wanted_search(online: &OnlineState, lobby: &LobbyState) -> Automat
             vetoes: online.vetoes_of(online.am_mode).to_vec(),
             client_version: poz2_version::wire_version(),
             stats_hash: lobby.stats_hash.clone(),
-            pubkey_hex: lobby.pubkey_hex(),
+            pubkey_hex: lobby.player_key(),
             vs_ai: online.am_vs_ai,
             ai_difficulty: online.am_ai_levels.stand_in(),
             ..Default::default()
@@ -1819,6 +1838,7 @@ pub fn toggle_veto(online: &mut OnlineState, map: &str) {
 
 /// Handle one matchmaker message.
 pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: DirectoryMsg) {
+    let Some(msg) = super::devices::apply_message(online, lobby, msg) else { return };
     match msg {
         // A confirmation that crossed a Cancel on the way starts nothing.
         DirectoryMsg::Queued(_) if online.am_since.is_none() && !online.requeue_expected => {}
@@ -2095,7 +2115,7 @@ pub(crate) fn request_session(
         size: size.unwrap_or(lobby.ranked.size),
         mode: lobby.ranked.mode,
         data_dir: None,
-        pubkey_hex: lobby.pubkey_hex(),
+        pubkey_hex: lobby.player_key(),
         room_id,
     });
 }
@@ -2180,6 +2200,7 @@ pub(super) fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
     if online.am_client.as_ref().is_some_and(|c| !c.is_connected()) {
         online.am_client = None;
         online.auth = PlayerAuth::default();
+        online.devices.hung_up();
         online.queue_pulse.clear();
         forget_sent_cards(online);
         online.requeue_expected = false;

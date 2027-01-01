@@ -224,6 +224,48 @@ impl FriendStore {
         Ok(Ok(()))
     }
 
+    /// Every player in `moved` (old key to new) goes by another key now: what is kept under the old
+    /// one joins what is under the new. Nothing is lost, also when a list gets longer than
+    /// [`MAX_FRIENDS`] by it. Returns the players whose lists changed.
+    pub fn merge(&mut self, moved: &BTreeMap<String, String>) -> anyhow::Result<BTreeSet<String>> {
+        let is_old = |key: &String| moved.contains_key(key);
+        let touched = |record: &FriendRecord| {
+            record.friends.iter().any(is_old) || record.incoming.iter().any(|request| is_old(&request.from))
+        };
+        let now = |key: &str| moved.get(key).map_or(key, String::as_str).to_string();
+        let changed: BTreeSet<String> =
+            self.players.iter().filter(|(key, record)| is_old(key) || touched(record)).map(|(key, _)| now(key)).collect();
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        let mut players: BTreeMap<String, FriendRecord> = BTreeMap::new();
+        for (key, record) in &self.players {
+            let merged = players.entry(now(key)).or_default();
+            merged.friends.extend(record.friends.iter().map(|friend| now(friend)));
+            for request in &record.incoming {
+                let from = now(&request.from);
+                match merged.incoming.iter_mut().find(|known| known.from == from) {
+                    Some(known) => known.created_unix = known.created_unix.min(request.created_unix),
+                    None => merged.incoming.push(FriendRequest { from, ..request.clone() }),
+                }
+            }
+        }
+        for (key, record) in &mut players {
+            // Two computers of one player may have been friends.
+            record.friends.remove(key);
+            let friends = &record.friends;
+            record.incoming.retain(|request| request.from != *key && !friends.contains(&request.from));
+            record.incoming.sort_by_key(|request| request.created_unix);
+        }
+        players.retain(|_, record| !record.is_empty());
+        let before = std::mem::replace(&mut self.players, players);
+        if let Err(err) = self.save() {
+            self.players = before;
+            return Err(err);
+        }
+        Ok(changed)
+    }
+
     /// Change the records of two different players and save. Without a save there is no change.
     fn change(&mut self, keys: [&str; 2], edit: impl FnOnce([&mut FriendRecord; 2])) -> anyhow::Result<()> {
         let before = keys.map(|key| self.players.get(key).cloned().unwrap_or_default());
@@ -302,6 +344,36 @@ mod tests {
         book.respond("bob", "cid", false).unwrap().unwrap();
         assert!(!book.are_friends("bob", "cid") && book.requests_to("bob").is_empty());
         assert!(book.respond("bob", "cid", true).unwrap().is_err(), "it is no longer open");
+    }
+
+    #[test]
+    fn two_keys_of_one_player_have_one_list() {
+        let dir = temp_dir("merge");
+        let mut book = FriendStore::load_in(&dir).unwrap();
+        for (a, b) in [("pc", "bob"), ("laptop", "cid"), ("laptop", "bob"), ("pc", "laptop"), ("bob", "cid")] {
+            book.request(a, b, 1).unwrap().unwrap();
+            book.respond(b, a, true).unwrap().unwrap();
+        }
+        // Asked both, asked one whose other half is a friend, and asked by the laptop.
+        for (from, to, at) in [("dan", "pc", 9), ("dan", "laptop", 4), ("eve", "laptop", 6), ("laptop", "fay", 7), ("pc", "fay", 8)] {
+            book.request(from, to, at).unwrap().unwrap();
+        }
+        let moved = BTreeMap::from([("laptop".to_string(), "pc".to_string()), ("unused".into(), "pc".into())]);
+        let changed = book.merge(&moved).unwrap();
+        assert_eq!(changed.into_iter().collect::<Vec<_>>(), ["bob", "cid", "fay", "pc"]);
+        assert_eq!(friends(&book, "pc"), ["bob", "cid"]);
+        for friend in ["bob", "cid"] {
+            assert!(book.are_friends(friend, "pc") && !book.are_friends(friend, "laptop"));
+        }
+        let asked = |key: &str| book.requests_to(key).iter().map(|r| (r.from.clone(), r.created_unix)).collect::<Vec<_>>();
+        assert_eq!(asked("pc"), [("dan".to_string(), 4), ("eve".into(), 6)]);
+        assert_eq!(asked("fay"), [("pc".to_string(), 7)]);
+        assert!(!book.players.contains_key("laptop"));
+
+        let written = fs::read_to_string(dir.join(FRIENDS_FILE)).unwrap();
+        assert!(!written.contains("laptop") && book.merge(&moved).unwrap().is_empty(), "once is enough");
+        assert_eq!(FriendStore::load_in(&dir).unwrap().players, book.players);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

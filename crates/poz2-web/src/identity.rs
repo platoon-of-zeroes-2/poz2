@@ -1,15 +1,22 @@
 //! Which Steam account owns which player key, kept in `<ladder-dir>/identities.json`.
 //!
 //! A player is an Ed25519 public key made by the game client. Linking it to a Steam account
-//! shows the player as verified, and lets the owner move to a new key when the old one is lost:
-//! signing in with the same Steam account revokes the old key. `poz2-server` reads and writes
-//! the same file, so fields this side does not know are kept as they are.
+//! shows the player as verified, and lets the owner play from further computers, each with a key of
+//! its own: signing in with the same Steam account adds the computer to the **account**. That is the
+//! record of the key linked first. It stays, and with it the player ID, the tag and the rating;
+//! [`Identity::linked_devices`] names the keys that may play as it. A computer that is lost is taken
+//! off the list by signing in with Steam and removing it ([`Identities::remove_device`]).
+//! `poz2-server` reads and writes the same file, so fields this side does not know are kept as they
+//! are.
 //!
 //! A display name belongs to nobody alone. Any number of keys may have the same one, linked or
 //! not, and `Name#1234` ([`poz2_version::format_tag`]) tells them apart.
 //!
 //! Public keys are not secret, so a key that already belongs to one Steam account is never
-//! handed to another: anyone could otherwise relink a stranger's key.
+//! handed to another: anyone could otherwise relink a stranger's key. For the same reason a key
+//! joins an account only with a signature of its own ([`SignIn::key_proven`]): what it had goes to
+//! the account with it, its friends and messages too. A first link without a signature is good for
+//! the name and the CoH2 record, but no computer is added to it ([`Identity::link_unproven`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -35,6 +42,35 @@ fn schema() -> String {
 /// A missing field or a `null` reads as the default.
 fn or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
     Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+/// Computers on one account at most.
+pub const MAX_DEVICES: usize = 10;
+/// What a computer is called that nobody told us about.
+const SOME_COMPUTER: &str = "Computer";
+
+/// One computer that may play as an account.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LinkedDevice {
+    #[serde(default, deserialize_with = "or_default")]
+    pub pubkey_hex: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub label: String,
+    /// Seconds since 1970; 0 when nobody knows.
+    #[serde(default, deserialize_with = "or_default")]
+    pub added_unix: u64,
+    /// Written by `poz2-server`, to the hour; 0 before the first sign-in there.
+    #[serde(default, deserialize_with = "or_default")]
+    pub last_seen_unix: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl LinkedDevice {
+    /// What the pages call the computer's key: its own player ID.
+    pub fn id(&self) -> String {
+        player_id(&self.pubkey_hex).unwrap_or_default()
+    }
 }
 
 /// One player key. Empty optional fields are left out of the file.
@@ -64,9 +100,17 @@ pub struct Identity {
     pub coh2_recent_matches: Vec<Coh2Match>,
     #[serde(default, deserialize_with = "or_default")]
     pub linked_at_epoch_secs: u64,
-    /// The owner has moved to another key.
+    /// The key is no player of its own any more: it was added to an account, or is replaced.
     #[serde(default, deserialize_with = "or_default")]
     pub revoked: bool,
+    /// The computers that may play as this player. Empty until a second one is added, and then the
+    /// record's own key is the only one; otherwise exactly these (as `poz2-server` has it).
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub linked_devices: Vec<LinkedDevice>,
+    /// Whoever linked this key never showed that it is theirs. Left out for links from before this
+    /// was written down.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
+    pub link_unproven: bool,
     /// Fields this version does not know.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -88,6 +132,19 @@ impl Identity {
         let names = [self.display_name.as_str(), self.steam_name.as_deref().unwrap_or("")];
         let own = |name: &&str| !matches!(name_key(name), key if key.is_empty() || key == name_key(DEFAULT_NAME));
         names.into_iter().find(own).unwrap_or("")
+    }
+
+    /// The computers that may play as this player, the only one of a player without a list too.
+    pub fn devices(&self) -> Vec<LinkedDevice> {
+        if !self.linked_devices.is_empty() {
+            return self.linked_devices.clone();
+        }
+        vec![LinkedDevice {
+            pubkey_hex: self.pubkey_hex.clone(),
+            label: "First computer".into(),
+            added_unix: self.linked_at_epoch_secs,
+            ..LinkedDevice::default()
+        }]
     }
 
     /// The two-letter country, if it is one.
@@ -179,6 +236,10 @@ pub struct SignIn<'a> {
     /// The player wants to go by the Steam name; `name` is for when it is not known.
     pub use_steam_name: bool,
     pub steam_id: &'a str,
+    /// The game signed for the key, so whoever signs in has it.
+    pub key_proven: bool,
+    /// What to call the computer in a list.
+    pub device_label: Option<&'a str>,
     /// `None` when Relic did not answer or knows no such player.
     pub standings: Option<&'a Standings>,
     /// The latest CoH2 matches; empty when there are none or Relic did not answer.
@@ -188,16 +249,33 @@ pub struct SignIn<'a> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Linked {
+    /// The account.
     pub identity: Identity,
-    /// An older key of the same Steam account was revoked.
-    pub recovered: bool,
-    /// Another key in use has the same name, so people need the tag to tell the two apart.
+    /// The key was added to an account that there was already.
+    pub joined: bool,
+    /// Another player has the same name, so people need the tag to tell the two apart.
     pub name_shared: bool,
 }
 
-/// The key already belongs to another Steam account.
+/// Why a proven Steam sign-in does not link the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyTaken;
+pub enum LinkRefusal {
+    /// The key already belongs to another Steam account.
+    KeyTaken,
+    /// The Steam account has a player already, and nothing shows that the key is the visitor's.
+    Unproven,
+    /// The account has [`MAX_DEVICES`].
+    TooManyDevices,
+}
+
+/// Why a computer stays on the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoveRefusal {
+    /// There is no such computer on the account, or no account.
+    NotThere,
+    /// Without it nobody could play as the account.
+    LastOne,
+}
 
 impl Identities {
     /// The keys in use whose player goes by `name`: those with a Steam account first, whoever
@@ -211,83 +289,224 @@ impl Identities {
         holders.into_iter().map(|(key, _)| key.as_str()).collect()
     }
 
-    /// The key that took over from `pubkey_hex`, or itself while it is in use.
-    pub fn current_key<'a>(&'a self, pubkey_hex: &'a str) -> &'a str {
-        let Some(steam) = self.players.get(pubkey_hex).filter(|p| p.revoked).and_then(Identity::steam) else {
-            return pubkey_hex;
-        };
-        self.players.iter().find(|(_, p)| !p.revoked && p.steam() == Some(steam)).map_or(pubkey_hex, |(key, _)| key)
+    /// The account whose list has `pubkey_hex`, if it is in use. A key that is a player of its own is
+    /// on nobody else's.
+    fn listed_by(&self, pubkey_hex: &str) -> Option<(&str, &Identity)> {
+        let own = self.players.get(pubkey_hex).is_some_and(|p| !p.revoked);
+        let lists = |p: &Identity| p.linked_devices.iter().any(|device| device.pubkey_hex == pubkey_hex);
+        let mut accounts = self.players.iter().filter(|(key, p)| !p.revoked && lists(p) && (!own || *key == pubkey_hex));
+        accounts.next().map(|(key, p)| (key.as_str(), p))
     }
 
-    /// Give the key to the Steam account, taking over from that account's older key if any.
-    pub fn link(&mut self, by: &SignIn) -> Result<Linked, KeyTaken> {
-        let own = self.players.get(by.pubkey_hex).cloned().unwrap_or_default();
-        if own.steam().is_some_and(|id| id != by.steam_id) {
-            return Err(KeyTaken);
+    /// The player whoever holds `pubkey_hex` plays as: the account it was added to, else its own.
+    /// `None` for an unknown key and for one that was replaced or removed.
+    pub fn account_of(&self, pubkey_hex: &str) -> Option<&Identity> {
+        let own = || self.players.get(pubkey_hex).filter(|p| !p.revoked && p.linked_devices.is_empty());
+        self.listed_by(pubkey_hex).map(|(_, p)| p).or_else(own)
+    }
+
+    /// The key of the account that `pubkey_hex` belongs to or belonged to, or itself without one.
+    pub fn current_key<'a>(&'a self, pubkey_hex: &'a str) -> &'a str {
+        let own = self.players.get(pubkey_hex);
+        if own.is_some_and(|p| !p.revoked) {
+            return pubkey_hex;
         }
-        let id = player_id(by.pubkey_hex).unwrap_or_default();
-        let old = self
-            .players
-            .iter()
-            .filter(|(key, p)| *key != by.pubkey_hex && !p.revoked && p.steam() == Some(by.steam_id))
-            .max_by_key(|(_, p)| p.linked_at_epoch_secs)
-            .map(|(_, p)| p.clone());
-        let recovered = old.is_some();
-        let base = old.as_ref().unwrap_or(&own);
+        let listed = self.listed_by(pubkey_hex).map(|(account, _)| account);
+        listed.or_else(|| self.player_of(own?.steam()?)).unwrap_or(pubkey_hex)
+    }
 
-        // A recovery keeps the name the player chose, which their ratings go by; otherwise
-        // they may choose again. Whoever never chose one goes by their Steam name.
-        let held = clean_name(&base.display_name).filter(|n| chosen_name(n, &base.player_id) && chosen_name(n, &id));
-        let asked = by.name.and_then(clean_name).filter(|n| chosen_name(n, &id));
-        let persona = by.standings.and_then(|s| clean_name(s.alias.as_deref()?));
-        let steam_name = persona.or_else(|| base.steam_name.clone());
-        // Somebody may be called "Commander" on Steam; the name is still nobody's here.
-        let steam = steam_name.as_deref().and_then(clean_name).filter(|n| chosen_name(n, &id));
-        let wishes = match (recovered, by.use_steam_name) {
-            (true, true) => [held, steam, asked],
-            (true, false) => [held, asked, steam],
-            (false, true) => [steam, asked, held],
-            (false, false) => [asked, held, steam],
-        };
-        let display_name = wishes.into_iter().flatten().next().unwrap_or_else(|| fallback_name(&id));
+    /// The key of the account this Steam account has.
+    fn player_of(&self, steam_id: &str) -> Option<&str> {
+        let theirs = self.players.iter().filter(|(_, p)| !p.revoked && p.steam() == Some(steam_id));
+        theirs.max_by_key(|(_, p)| p.linked_at_epoch_secs).map(|(key, _)| key.as_str())
+    }
 
-        // The imported standing is a starting point, so the first import stays.
-        let rank = base.coh2_imported_rank.or_else(|| by.standings?.rank);
-        // The record is there to look at, so the newest counts; what cannot be had now stays.
-        let boards = by.standings.map_or(&base.coh2_boards, |s| &s.boards).clone();
-        let matches = if by.recent_matches.is_empty() { &base.coh2_recent_matches } else { by.recent_matches }.to_vec();
-        let identity = Identity {
-            pubkey_hex: by.pubkey_hex.to_string(),
-            player_id: id,
-            display_name,
-            steam_id: Some(by.steam_id.to_string()),
-            steam_name,
-            coh2_imported_rank: rank,
-            coh2_imported_elo: base.coh2_imported_elo.or_else(|| rank.map(elo_of_rank)),
-            // Steam's country counts first, then the one `poz2-server` knows from the address.
-            country_code: by
-                .standings
-                .and_then(|s| country(s.country.as_deref()?))
-                .or_else(|| base.country_code.clone())
-                .or_else(|| own.country_code.clone()),
-            coh2_boards: boards,
-            coh2_recent_matches: matches,
-            linked_at_epoch_secs: by.now_epoch_secs,
-            revoked: false,
-            extra: own.extra,
+    /// The account of a Steam account.
+    pub fn of_steam(&self, steam_id: &str) -> Option<&Identity> {
+        self.players.get(self.player_of(steam_id)?)
+    }
+
+    /// Link the key to the Steam account: as its player, or as one more computer of the player it
+    /// has already.
+    pub fn link(&mut self, by: &SignIn) -> Result<Linked, LinkRefusal> {
+        let mut own = self.players.get(by.pubkey_hex).cloned().unwrap_or_default();
+        if own.steam().is_some_and(|id| id != by.steam_id) {
+            // Whoever has the key outranks somebody who only knew it.
+            if !(own.link_unproven && by.key_proven) {
+                return Err(LinkRefusal::KeyTaken);
+            }
+            own.unlink();
+        }
+        let account = self.player_of(by.steam_id).filter(|key| *key != by.pubkey_hex).map(str::to_string);
+        if account.is_some() && !by.key_proven {
+            return Err(LinkRefusal::Unproven);
+        }
+        // Nobody showed that the other key is the visitor's: it goes back to whoever has it.
+        let account = account.filter(|key| {
+            let Some(other) = self.players.get_mut(key).filter(|p| p.link_unproven) else { return true };
+            other.unlink();
+            false
+        });
+        let (key, identity) = match &account {
+            Some(key) => (key.as_str(), self.with_device(&self.players[key], &own, by)?),
+            None => (by.pubkey_hex, self.renewed(&own, by)?),
         };
-        for (key, p) in &mut self.players {
-            if key != by.pubkey_hex && p.steam() == Some(by.steam_id) {
-                p.revoked = true;
-                // They have moved to the new key; a second copy only makes the file longer.
-                p.coh2_boards.clear();
-                p.coh2_recent_matches.clear();
+        for (other, p) in &mut self.players {
+            if other != key && p.steam() == Some(by.steam_id) {
+                p.withdraw(by.steam_id);
             }
         }
-        self.players.insert(by.pubkey_hex.to_string(), identity.clone());
-        let name_shared = self.holders_of(&identity.display_name).iter().any(|key| *key != by.pubkey_hex);
-        Ok(Linked { identity, recovered, name_shared })
+        if account.is_some() {
+            // `poz2-server` finds by this what the key had before, and one from before shared
+            // accounts turns the key away rather than make it a player of its own.
+            own.pubkey_hex = by.pubkey_hex.to_string();
+            own.player_id = player_id(by.pubkey_hex).unwrap_or_default();
+            own.withdraw(by.steam_id);
+            self.players.insert(by.pubkey_hex.to_string(), own);
+        }
+        self.players.insert(key.to_string(), identity.clone());
+        let name_shared = self.holders_of(&identity.display_name).iter().any(|holder| *holder != key);
+        Ok(Linked { identity, joined: account.is_some(), name_shared })
     }
+
+    /// The record `own` of the key itself, linked for the first time or again.
+    fn renewed(&self, own: &Identity, by: &SignIn) -> Result<Identity, LinkRefusal> {
+        let id = player_id(by.pubkey_hex).unwrap_or_default();
+        let (held, asked, steam, steam_name) = names(own, &id, by);
+        let wishes = if by.use_steam_name { [steam, asked, held] } else { [asked, held, steam] };
+        let again = own.verified();
+        let mut identity = Identity {
+            pubkey_hex: by.pubkey_hex.to_string(),
+            display_name: wishes.into_iter().flatten().next().unwrap_or_else(|| fallback_name(&id)),
+            player_id: id,
+            steam_id: Some(by.steam_id.to_string()),
+            steam_name,
+            linked_at_epoch_secs: by.now_epoch_secs,
+            revoked: false,
+            link_unproven: !by.key_proven && (!again || own.link_unproven),
+            ..own.clone()
+        };
+        // The computer may have been removed, and this brings it back.
+        if !identity.linked_devices.is_empty() {
+            if !by.key_proven && identity.linked_devices.iter().all(|device| device.pubkey_hex != by.pubkey_hex) {
+                return Err(LinkRefusal::Unproven);
+            }
+            add_device(&mut identity, by)?;
+        }
+        refresh_coh2(&mut identity, by);
+        Ok(identity)
+    }
+
+    /// `account` with the key of `by`, whose own record is `own`, as one more computer.
+    fn with_device(&self, account: &Identity, own: &Identity, by: &SignIn) -> Result<Identity, LinkRefusal> {
+        let mut identity = account.clone();
+        identity.linked_devices = account.devices();
+        add_device(&mut identity, by)?;
+        // The account keeps the name the player chose, which people know them by. Whoever never
+        // chose one goes by their Steam name.
+        let (held, asked, steam, steam_name) = names(account, &account.player_id, by);
+        let wishes = if by.use_steam_name { [held, steam, asked] } else { [held, asked, steam] };
+        identity.display_name = wishes.into_iter().flatten().next().unwrap_or_else(|| fallback_name(&account.player_id));
+        identity.steam_name = steam_name;
+        refresh_coh2(&mut identity, by);
+        identity.country_code = identity.country_code.or_else(|| own.country_code.clone());
+        Ok(identity)
+    }
+
+    /// Take the computer with this [`LinkedDevice::id`] off the account of `steam_id`. Returns the
+    /// account as it is then.
+    pub fn remove_device(&mut self, steam_id: &str, device_id: &str) -> Result<Identity, RemoveRefusal> {
+        let key = self.player_of(steam_id).map(str::to_string).ok_or(RemoveRefusal::NotThere)?;
+        let account = self.players.get_mut(&key).ok_or(RemoveRefusal::NotThere)?;
+        let mut devices = account.devices();
+        let at = devices.iter().position(|device| device.id() == device_id).ok_or(RemoveRefusal::NotThere)?;
+        if devices.len() < 2 {
+            return Err(RemoveRefusal::LastOne);
+        }
+        let gone = devices.remove(at);
+        account.linked_devices = devices;
+        let account = account.clone();
+        if gone.pubkey_hex != key {
+            let id = gone.id();
+            let own = self.players.entry(gone.pubkey_hex.clone()).or_default();
+            (own.pubkey_hex, own.player_id) = (gone.pubkey_hex, id);
+            own.withdraw(steam_id);
+        }
+        Ok(account)
+    }
+}
+
+impl Identity {
+    /// The key is no player of its own from now on, but one of the player with this Steam account.
+    fn withdraw(&mut self, steam_id: &str) {
+        self.revoked = true;
+        self.steam_id = Some(steam_id.to_string());
+        self.link_unproven = false;
+        self.linked_devices.clear();
+        // The account has them; a second copy only makes the file longer.
+        self.coh2_boards.clear();
+        self.coh2_recent_matches.clear();
+    }
+
+    /// The key never was of this Steam account: take out everything that came with it.
+    fn unlink(&mut self) {
+        *self = Self {
+            pubkey_hex: std::mem::take(&mut self.pubkey_hex),
+            player_id: std::mem::take(&mut self.player_id),
+            display_name: std::mem::take(&mut self.display_name),
+            extra: std::mem::take(&mut self.extra),
+            ..Self::default()
+        };
+    }
+}
+
+/// The names a player may go by: the one they chose before, the one the link asks for and the one on
+/// Steam, each only if somebody chose it; and how they are called on Steam.
+#[allow(clippy::type_complexity, reason = "four names, used in two places")]
+fn names(base: &Identity, id: &str, by: &SignIn) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let chosen = |name: &str| clean_name(name).filter(|n| chosen_name(n, id));
+    let persona = by.standings.and_then(|s| clean_name(s.alias.as_deref()?));
+    let steam_name = persona.or_else(|| base.steam_name.clone());
+    // Somebody may be called "Commander" on Steam; the name is still nobody's here.
+    let steam = steam_name.as_deref().and_then(chosen);
+    (chosen(&base.display_name), by.name.and_then(chosen), steam, steam_name)
+}
+
+/// Bring what CoH2 says about the player up to date.
+fn refresh_coh2(identity: &mut Identity, by: &SignIn) {
+    // The imported standing is a starting point, so the first import stays.
+    identity.coh2_imported_rank = identity.coh2_imported_rank.or_else(|| by.standings?.rank);
+    identity.coh2_imported_elo = identity.coh2_imported_elo.or_else(|| identity.coh2_imported_rank.map(elo_of_rank));
+    // The record is there to look at, so the newest counts; what cannot be had now stays.
+    if let Some(standings) = by.standings {
+        identity.coh2_boards.clone_from(&standings.boards);
+        // Steam's country counts first, then the one `poz2-server` knows from the address.
+        if let Some(country) = standings.country.as_deref().and_then(country) {
+            identity.country_code = Some(country);
+        }
+    }
+    if !by.recent_matches.is_empty() {
+        identity.coh2_recent_matches = by.recent_matches.to_vec();
+    }
+}
+
+/// Put the computer of `by` on the list, or its new name.
+fn add_device(account: &mut Identity, by: &SignIn) -> Result<(), LinkRefusal> {
+    let label = by.device_label.and_then(clean_name);
+    if let Some(known) = account.linked_devices.iter_mut().find(|device| device.pubkey_hex == by.pubkey_hex) {
+        known.label = label.unwrap_or_else(|| known.label.clone());
+        return Ok(());
+    }
+    if account.linked_devices.len() >= MAX_DEVICES {
+        return Err(LinkRefusal::TooManyDevices);
+    }
+    account.linked_devices.push(LinkedDevice {
+        pubkey_hex: by.pubkey_hex.to_string(),
+        label: label.unwrap_or_else(|| SOME_COMPUTER.into()),
+        added_unix: by.now_epoch_secs,
+        ..LinkedDevice::default()
+    });
+    Ok(())
 }
 
 /// `identities.json`, read again whenever it changes.
@@ -355,7 +574,17 @@ impl IdentityStore {
 
     /// Record a proven sign-in. A file that cannot be read, or is of a newer kind, is an
     /// error and stays as it is.
-    pub fn link(&self, by: &SignIn) -> io::Result<Result<Linked, KeyTaken>> {
+    pub fn link(&self, by: &SignIn) -> io::Result<Result<Linked, LinkRefusal>> {
+        self.change(|all| all.link(by))
+    }
+
+    /// [`Identities::remove_device`], written down.
+    pub fn remove_device(&self, steam_id: &str, device_id: &str) -> io::Result<Result<Identity, RemoveRefusal>> {
+        self.change(|all| all.remove_device(steam_id, device_id))
+    }
+
+    /// Change the file as it is now. A refusal leaves it alone.
+    fn change<T, E>(&self, edit: impl FnOnce(&mut Identities) -> Result<T, E>) -> io::Result<Result<T, E>> {
         let _one_at_a_time = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = IdentityLock::acquire(&self.path)?;
         let mut all: Identities = match std::fs::read(&self.path) {
@@ -366,12 +595,11 @@ impl IdentityStore {
         if all.schema != SCHEMA {
             return Err(io::Error::other(format!("{IDENTITIES_FILE} is not {SCHEMA}")));
         }
-        let linked = match all.link(by) {
-            Ok(linked) => linked,
-            Err(taken) => return Ok(Err(taken)),
-        };
-        write_atomic(&self.path, &serde_json::to_vec_pretty(&all).map_err(io::Error::other)?)?;
-        Ok(Ok(linked))
+        let changed = edit(&mut all);
+        if changed.is_ok() {
+            write_atomic(&self.path, &serde_json::to_vec_pretty(&all).map_err(io::Error::other)?)?;
+        }
+        Ok(changed)
     }
 }
 
@@ -387,7 +615,17 @@ mod tests {
     }
 
     fn sign_in<'a>(pubkey_hex: &'a str, name: Option<&'a str>, steam_id: &'a str, standings: Option<&'a Standings>) -> SignIn<'a> {
-        SignIn { pubkey_hex, name, use_steam_name: false, steam_id, standings, recent_matches: &[], now_epoch_secs: 1_798_300_000 }
+        SignIn {
+            pubkey_hex,
+            name,
+            use_steam_name: false,
+            steam_id,
+            key_proven: true,
+            device_label: None,
+            standings,
+            recent_matches: &[],
+            now_epoch_secs: 1_798_300_000,
+        }
     }
 
     fn standings(alias: &str, rank: u8) -> Standings {
@@ -417,12 +655,11 @@ mod tests {
         assert_eq!((&all.players[&a].coh2_boards, all.players[&a].coh2_recent_matches.as_slice()), (&second.boards, &history[..]));
         assert_eq!(all.players[&a].coh2_imported_rank, Some(14), "the starting rating stays");
 
-        // A lost key while Relic is down altogether.
-        let moved = all.link(&sign_in(&b, None, ANN, None)).unwrap();
-        assert!(moved.recovered);
-        assert_eq!((&moved.identity.coh2_boards, moved.identity.coh2_recent_matches.as_slice()), (&second.boards, &history[..]));
-        assert!(all.players[&a].revoked && all.players[&a].coh2_boards.is_empty() && all.players[&a].coh2_recent_matches.is_empty());
-        // And back to the old key.
+        // A second computer while Relic is down altogether.
+        let joined = all.link(&sign_in(&b, None, ANN, None)).unwrap();
+        assert!(joined.joined);
+        assert_eq!((&joined.identity.coh2_boards, joined.identity.coh2_recent_matches.as_slice()), (&second.boards, &history[..]));
+        assert!(all.players[&b].revoked && all.players[&b].coh2_boards.is_empty() && all.players[&b].coh2_recent_matches.is_empty());
         assert_eq!(all.link(&sign_in(&a, None, ANN, None)).unwrap().identity.coh2_boards, second.boards);
     }
 
@@ -457,28 +694,144 @@ mod tests {
     }
 
     #[test]
-    fn a_new_key_of_the_same_account_takes_over() {
+    fn a_second_computer_joins_the_account_and_changes_nothing_about_it() {
         let mut all = Identities::default();
         let ranked = standings("AnnOnSteam", 14);
         let first = all.link(&sign_in(&key(1), Some("Ann"), ANN, Some(&ranked))).unwrap();
-        assert!(!first.recovered);
-        assert_eq!((first.identity.coh2_imported_rank, first.identity.coh2_imported_elo), (Some(14), Some(1540.0)));
+        assert!(!first.joined && first.identity.linked_devices.is_empty(), "one computer needs no list");
 
         // Relic does not answer this time, and the new client sends a default name.
-        let (b, c) = (key(2), key(3));
-        let second = all.link(&sign_in(&b, Some("Player"), ANN, None)).unwrap();
-        assert!(second.recovered);
-        let now = &all.players[&b];
-        assert_eq!((now.display_name.as_str(), now.steam_name.as_deref()), ("Ann", Some("AnnOnSteam")));
-        assert_eq!((now.coh2_imported_rank, now.coh2_imported_elo, now.country()), (Some(14), Some(1540.0), Some("US".into())));
-        assert!(all.players[&key(1)].revoked && !all.players[&key(1)].verified() && now.verified());
+        let (first_key, second_key) = (key(1), key(2));
+        let later = SignIn { device_label: Some("Linux PC"), now_epoch_secs: 1_798_400_000, ..sign_in(&second_key, Some("Player"), ANN, None) };
+        // It has played a while on its own.
+        all.players.insert(key(2), Identity { display_name: "Annie".into(), country_code: Some("DE".into()), ..Identity::default() });
+        let second = all.link(&later).unwrap();
+        assert!(second.joined && !second.name_shared);
+        let account = &all.players[&key(1)];
+        assert_eq!(second.identity, *account);
+        assert_eq!(Identity { linked_devices: Vec::new(), ..account.clone() }, first.identity, "name, ID, rank and country stay");
+        let devices: Vec<_> = account.linked_devices.iter().map(|d| (d.pubkey_hex.clone(), d.label.as_str(), d.added_unix)).collect();
+        assert_eq!(devices, [(key(1), "First computer", 1_798_300_000), (key(2), "Linux PC", 1_798_400_000)]);
 
-        // The replaced key cannot be claimed by someone else, but its owner may return to it.
-        assert_eq!(all.link(&sign_in(&key(1), None, BO, None)), Err(KeyTaken));
-        assert!(all.link(&sign_in(&key(1), None, ANN, None)).unwrap().recovered);
-        assert!(all.link(&sign_in(&c, None, ANN, None)).unwrap().recovered);
-        let active: Vec<&str> = all.players.values().filter(|p| !p.revoked).map(|p| p.pubkey_hex.as_str()).collect();
-        assert_eq!(active, [c.as_str()], "one key per account");
+        // The key itself is no player any more, and everybody finds the account by it.
+        let added = &all.players[&key(2)];
+        assert!(added.revoked && !added.verified() && added.steam() == Some(ANN) && added.display_name == "Annie");
+        for n in [1, 2] {
+            assert_eq!(all.account_of(&key(n)).unwrap().player_id, first.identity.player_id);
+            assert_eq!(all.current_key(&key(n)), key(1));
+        }
+        assert_eq!((all.holders_of("Ann"), all.holders_of("Annie").len()), (vec![key(1).as_str()], 0));
+
+        // Signing in again on either adds nothing; a better label replaces the old one.
+        let again = SignIn { device_label: Some("Windows PC"), ..sign_in(&first_key, None, ANN, None) };
+        assert!(!all.link(&again).unwrap().joined);
+        assert!(all.link(&sign_in(&key(2), None, ANN, None)).unwrap().joined);
+        let labels: Vec<&str> = all.players[&key(1)].linked_devices.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["Windows PC", "Linux PC"]);
+        // Nobody else gets hold of either.
+        for n in [1, 2] {
+            assert_eq!(all.link(&sign_in(&key(n), None, BO, None)), Err(LinkRefusal::KeyTaken));
+        }
+    }
+
+    #[test]
+    fn a_computer_is_removed_and_comes_back_and_the_last_one_stays() {
+        let mut all = Identities::default();
+        let first = all.link(&sign_in(&key(1), Some("Ann"), ANN, None)).unwrap().identity;
+        let id = |n: u8| player_id(&key(n)).unwrap();
+        assert_eq!(all.remove_device(ANN, &id(1)), Err(RemoveRefusal::LastOne));
+        assert_eq!(all.remove_device(BO, &id(1)), Err(RemoveRefusal::NotThere));
+        all.link(&sign_in(&key(2), None, ANN, None)).unwrap();
+        all.link(&sign_in(&key(3), None, BO, None)).unwrap();
+        assert_eq!(all.remove_device(ANN, &id(3)), Err(RemoveRefusal::NotThere), "only one's own");
+
+        // The first computer goes; the account it gave its ID to does not.
+        let left = all.remove_device(ANN, &id(1)).unwrap();
+        assert_eq!((left.player_id.as_str(), left.devices().len()), (first.player_id.as_str(), 1));
+        assert!(all.account_of(&key(1)).is_none() && all.account_of(&key(2)).is_some_and(|p| p.player_id == first.player_id));
+        assert_eq!((all.current_key(&key(1)), all.current_key(&key(2))), (key(1).as_str(), key(1).as_str()), "its rating is the account's");
+        assert_eq!(all.remove_device(ANN, &id(2)), Err(RemoveRefusal::LastOne));
+        assert_eq!(all.remove_device(ANN, &id(1)), Err(RemoveRefusal::NotThere));
+        // Steam brings it back, and whoever has it has to be there.
+        assert_eq!(all.link(&SignIn { key_proven: false, ..sign_in(&key(1), None, ANN, None) }), Err(LinkRefusal::Unproven));
+        all.link(&sign_in(&key(1), None, ANN, None)).unwrap();
+        assert!(all.account_of(&key(1)).is_some());
+
+        let left = all.remove_device(ANN, &id(2)).unwrap();
+        assert_eq!(left.devices().iter().map(LinkedDevice::id).collect::<Vec<_>>(), [id(1)]);
+        assert!(all.account_of(&key(2)).is_none() && all.players[&key(2)].revoked);
+        assert_eq!(all.current_key(&key(2)), key(1), "what it played is still Ann's");
+        assert_eq!(all.link(&sign_in(&key(2), None, BO, None)), Err(LinkRefusal::KeyTaken));
+    }
+
+    #[test]
+    fn an_account_has_ten_computers_at_most() {
+        let mut all = Identities::default();
+        for n in 1..=MAX_DEVICES as u8 {
+            all.link(&sign_in(&key(n), None, ANN, None)).unwrap();
+        }
+        let before = all.clone();
+        assert_eq!(all.link(&sign_in(&key(99), None, ANN, None)), Err(LinkRefusal::TooManyDevices));
+        assert_eq!(all, before);
+        assert!(all.link(&sign_in(&key(5), None, ANN, None)).is_ok(), "one that is on the list is no new one");
+        all.remove_device(ANN, &player_id(&key(1)).unwrap()).unwrap();
+        all.link(&sign_in(&key(99), None, ANN, None)).unwrap();
+        assert_eq!(all.link(&sign_in(&key(1), None, ANN, None)), Err(LinkRefusal::TooManyDevices), "nor does the first one have a place");
+    }
+
+    /// Everybody who was ever in a match with somebody knows their key.
+    #[test]
+    fn nobody_gets_at_a_strangers_things_by_their_public_key() {
+        let unproven = |n: u8, steam_id: &'static str| (key(n), steam_id);
+        let link = |all: &mut Identities, (key, steam_id): (String, &str)| {
+            all.link(&SignIn { key_proven: false, ..sign_in(&key, None, steam_id, None) }).map(|linked| linked.joined)
+        };
+        // Bo has an account and would like to add Ann's key to it.
+        let mut all = Identities::default();
+        all.players.insert(key(1), Identity { pubkey_hex: key(1), display_name: "Ann".into(), ..Identity::default() });
+        all.link(&sign_in(&key(2), Some("Bo"), BO, None)).unwrap();
+        let before = all.clone();
+        assert_eq!(link(&mut all, unproven(1, BO)), Err(LinkRefusal::Unproven));
+        assert_eq!(all, before);
+
+        // Bo takes Ann's key first and then comes with one of their own.
+        let mut all = Identities::default();
+        all.players.insert(key(1), Identity { pubkey_hex: key(1), display_name: "Ann".into(), ..Identity::default() });
+        assert_eq!(link(&mut all, unproven(1, BO)), Ok(false));
+        assert!(all.players[&key(1)].link_unproven);
+        let bo = all.link(&sign_in(&key(2), Some("Bo"), BO, None)).unwrap();
+        assert!(!bo.joined && bo.identity.pubkey_hex == key(2) && bo.identity.display_name == "Bo");
+        let ann = &all.players[&key(1)];
+        assert!(!ann.revoked && ann.steam().is_none() && ann.display_name == "Ann", "Ann is who she was: {ann:?}");
+        assert_eq!(all.current_key(&key(1)), key(1));
+
+        // Or Ann comes, who has the key.
+        let mut all = Identities::default();
+        link(&mut all, unproven(1, BO)).unwrap();
+        assert_eq!(link(&mut all, unproven(1, ANN)), Err(LinkRefusal::KeyTaken));
+        let ann = all.link(&sign_in(&key(1), None, ANN, None)).unwrap().identity;
+        assert!(ann.steam() == Some(ANN) && !ann.link_unproven);
+        // Once proven it stays so, and nothing of it is in the file.
+        assert_eq!(link(&mut all, unproven(1, ANN)), Ok(false));
+        assert!(serde_json::to_value(&all).unwrap()["players"][key(1)].get("link_unproven").is_none());
+    }
+
+    /// As v0.99.3 left it: the newest key has the account, and the others were switched off.
+    #[test]
+    fn a_book_from_before_shared_accounts_needs_no_new_link() {
+        let old = serde_json::json!({ "schema": SCHEMA, "players": {
+            key(1): { "pubkey_hex": key(1), "display_name": "Ann", "steam_id": ANN, "linked_at_epoch_secs": 5, "revoked": true },
+            key(2): { "pubkey_hex": key(2), "player_id": player_id(&key(2)), "display_name": "Ann", "steam_id": ANN,
+                "linked_at_epoch_secs": 9, "revoked": false },
+        }});
+        let mut all: Identities = serde_json::from_value(old).unwrap();
+        assert!(all.account_of(&key(2)).unwrap().verified() && all.account_of(&key(1)).is_none());
+        assert_eq!(all.current_key(&key(1)), key(2));
+        // The computer that was switched off comes back with one sign-in, and the other one stays.
+        assert!(all.link(&sign_in(&key(1), None, ANN, None)).unwrap().joined);
+        for n in [1, 2] {
+            assert_eq!(all.account_of(&key(n)).unwrap().player_id, player_id(&key(2)).unwrap());
+        }
     }
 
     #[test]
@@ -536,7 +889,7 @@ mod tests {
         assert_eq!(linked(Some(&standings("Ann", 3))).as_deref(), Some("US"));
         assert_eq!(linked(Some(&Standings { country: None, ..standings("Ann", 3) })).as_deref(), Some("DE"));
         assert_eq!(linked(None).as_deref(), Some("DE"));
-        // A lost key whose account had no country: the new key's address says more than nothing.
+        // An account without a country: the address of the computer that joins says more than nothing.
         let mut all = known();
         all.link(&sign_in(&key(2), Some("Ann B"), ANN, None)).unwrap();
         assert_eq!(all.link(&sign_in(&key(1), None, ANN, None)).unwrap().identity.country().as_deref(), Some("DE"));
@@ -554,7 +907,7 @@ mod tests {
         assert_eq!(name_of(&key(1), None, false, Some(&persona)), "Ann", "a refresh renames nobody");
         assert_eq!(name_of(&key(1), Some("Ann"), true, Some(&persona)), "AnnOnSteam");
         assert_eq!(name_of(&key(1), Some("Ann"), false, Some(&persona)), "Ann");
-        assert_eq!(name_of(&key(2), Some("Anna"), true, Some(&persona)), "Ann", "a recovery keeps the name");
+        assert_eq!(name_of(&key(2), Some("Anna"), true, Some(&persona)), "Ann", "a second computer keeps the name");
         // Somebody else has the Steam name, which is no reason to go without.
         let (bo_key, taken) = (key(3), standings("ann", 3));
         let bo = SignIn { use_steam_name: true, ..sign_in(&bo_key, Some("Bo"), BO, Some(&taken)) };
@@ -567,7 +920,7 @@ mod tests {
         let mut all = Identities::default();
         all.link(&sign_in(&key(1), Some("Ann"), ANN, None)).unwrap();
         let before = all.clone();
-        assert_eq!(all.link(&sign_in(&key(1), Some("Bo"), BO, None)), Err(KeyTaken));
+        assert_eq!(all.link(&sign_in(&key(1), Some("Bo"), BO, None)), Err(LinkRefusal::KeyTaken));
         assert_eq!(all, before, "a refusal changes nothing");
 
         // Two Steam accounts, one name.
@@ -580,10 +933,11 @@ mod tests {
         // Whoever moves to another name leaves the other one alone with this.
         assert!(!all.link(&sign_in(&key(1), Some("Anna"), ANN, None)).unwrap().name_shared);
         assert!(!all.link(&sign_in(&key(2), Some("Ann"), BO, None)).unwrap().name_shared);
-        // A replaced key counts for nobody, not even for its owner's new one.
+        // An added key counts for nobody, not even for its owner's account.
         let ann = all.link(&sign_in(&key(3), None, ANN, None)).unwrap();
         assert_eq!((ann.identity.display_name.as_str(), ann.name_shared), ("Anna", false));
-        assert_eq!((all.current_key(&key(1)), all.current_key(&key(2))), (key(3).as_str(), key(2).as_str()));
+        assert_eq!((all.current_key(&key(1)), all.current_key(&key(2))), (key(1).as_str(), key(2).as_str()));
+        assert_eq!(all.current_key(&key(3)), key(1));
     }
 
     #[test]

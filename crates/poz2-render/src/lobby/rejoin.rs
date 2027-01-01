@@ -204,7 +204,7 @@ impl RejoinState {
                 let Some(seat) = self.session.clone() else { return };
                 self.status = format!("Rejoining {} on {}...", seat.mode, map_name(&lobby.catalog, &seat.map));
                 let (tx, rx) = std::sync::mpsc::channel();
-                let (stats_hash, pubkey_hex) = (lobby.stats_hash.clone(), lobby.pubkey_hex());
+                let (stats_hash, pubkey_hex) = (lobby.stats_hash.clone(), lobby.player_key());
                 let spawned = std::thread::Builder::new().name("poz2-rejoin".into()).spawn(move || {
                     let cfg = PeerConfig {
                         name: seat.player_name,

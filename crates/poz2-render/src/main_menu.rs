@@ -29,6 +29,7 @@ use crate::lobby::host_mode::{HostMode, drive_host_switch, press_host_switch, sh
 use crate::lobby::leave_prompt::{LeaveVia, ask_before_leaving, leave_risk};
 use crate::lobby::friends_ui::DOCK_H;
 use crate::lobby::online::{M78Button, M78Text, OnlineState, cancel_match, reveal_online_room, spawn_room_code};
+use crate::lobby::devices::{drive_devices, sync_devices_ui};
 use crate::lobby::profile_setup::{ProfileSetup, drive_profile_setup, spawn_profile_setup, sync_profile_ui};
 use crate::lobby::rejoin::{RejoinState, drive_rejoin, feed_held_events, remember_live_match};
 use crate::lobby::search_bar::{answer_call, make_room, press_bar_buttons, spawn_search_bar, sync_search_bar};
@@ -144,8 +145,7 @@ impl Plugin for MainMenuPlugin {
                     sync_countdown_bar,
                     sync_main_menu,
                     (show_host_switch, sync_search_bar).chain(),
-                    drive_profile_setup,
-                    sync_profile_ui,
+                    (drive_profile_setup, sync_profile_ui, drive_devices, sync_devices_ui).chain(),
                 )
                     .chain()
                     .after(handle_lobby_ui_and_network)

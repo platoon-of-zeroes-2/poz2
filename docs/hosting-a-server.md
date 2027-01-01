@@ -117,6 +117,13 @@ Whoever leaves without a word (power cut, sleep, lost network) is let go after t
 
 The `/var/lib/poz2` volume stores `elo.json`, `ladder.json`, `match_history.json`, `identities.json`, `friends.json`, `direct_messages.json`, and `replays/`. Updating the server is simply pulling the new image and restarting the container.
 
+### One Player on Several Computers
+
+- **With a Steam account.** A player who links the same Steam account on a second computer is one player on both: one name and tag, one rating, the same friends and messages. `identities.json` keeps the computers' public keys in the account's `linked_devices`. The player removes a lost computer on the `/link` page of the website (`poz2-web`), and the server lets go of it within a few seconds. Update `poz2-server` before or together with `poz2-web`: an older server turns an added computer away until it is updated.
+- **With a device code.** A player without Steam makes a code in **Options → Profile** and enters it on the other computer. Both must use the same server. It keeps the player's key for at most five minutes, encrypted, in memory only, and hands it out once. The code itself never reaches the server, so neither its operator nor its log can tell what it passed on. Wrong codes are limited per connection and per address.
+
+Files of earlier versions are read as they are, and nobody has to link again.
+
 ---
 
 ## Connecting Players to Your Server

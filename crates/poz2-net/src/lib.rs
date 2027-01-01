@@ -20,6 +20,7 @@ mod client;
 mod crowd;
 pub mod coh2_import;
 mod custom_rooms;
+pub mod device_pairing;
 mod direct_messages;
 pub mod default_server;
 pub mod directory;
@@ -61,20 +62,21 @@ pub use client::NetClient;
 pub use coh2_import::{Coh2Standings, parse_relic_personal_stat, rank_to_seed_elo};
 pub use custom_rooms::CustomRooms;
 pub use default_server::{DEFAULT_SERVER, default_server_addr};
+pub use device_pairing::{DEVICE_CODE_TTL, DeviceBundle, DeviceCode, DevicePairingRefusal, SealedBundle};
 pub use direct_messages::{
     DIRECT_MESSAGE_BURST, DIRECT_MESSAGE_WINDOW_MS, DIRECT_MESSAGES_FILE, DIRECT_MESSAGES_KEPT, DIRECT_MESSAGES_LISTED,
     DIRECT_MESSAGES_PREVIEW, DIRECT_MESSAGES_SCHEMA, DirectConversation, DirectMessage, DirectMessageRefusal,
     MAX_DIRECT_MESSAGE_CHARS,
 };
 pub use directory::{
-    BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
+    BrowserFilter, CommunityDirectory, CommunityServer, DeviceView, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
     ServerInfo, matchmaker_addr_for, normalize_matchmaker_addr, session_addr_on,
 };
 pub use friends::{
     FriendEntry, FriendRequestView, FriendStatus, FriendStore, MAX_FRIEND_REQUESTS, MAX_FRIENDS, RequestOutcome,
 };
 pub use geoip::GeoIp;
-pub use identity::{IdentityRecord, IdentityStore, PlayerIdentity};
+pub use identity::{IdentityRecord, IdentityStore, LinkedDevice, PlayerIdentity};
 pub use ladder::{
     DODGE_ELO_PENALTY, LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore,
     MAX_RANK_LEVEL, MatchHistory, MatchPlayer, MatchRecord, PlayerCard, Rated, RatedPlayer, TeamRecord, faction_is_allied,

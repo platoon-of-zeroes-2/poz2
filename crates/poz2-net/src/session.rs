@@ -190,6 +190,9 @@ pub struct ReservedSeat {
     /// The key the queued player proved. Only a [`NetMsg::Hello`] with the same one gets the
     /// seat; without one the name is enough.
     pub pubkey_hex: Option<String>,
+    /// Further keys of the same player, any of which gets the seat as well: a game sends the key of
+    /// the computer it runs on.
+    pub device_keys: Vec<String>,
     pub card: Option<PlayerCard>,
     /// The build they queued with; nobody joins on another one. Empty takes any.
     pub client_version: String,
@@ -349,6 +352,8 @@ struct Seat {
     stats_hash: String,
     /// See [`ReservedSeat::pubkey_hex`].
     pubkey_hex: Option<String>,
+    /// See [`ReservedSeat::device_keys`].
+    device_keys: Vec<String>,
     /// See [`ReservedSeat::client_version`].
     reserved_build: String,
 }
@@ -361,6 +366,14 @@ impl Seat {
     /// Someone (or the AI) is there to play this army.
     fn is_filled(&self) -> bool {
         self.is_ai() || self.view.status == SeatStatus::Connected
+    }
+
+    /// Whoever sends `pubkey_hex` may have this reserved seat: a seat without a key is anybody's.
+    fn is_held_for(&self, pubkey_hex: Option<&str>) -> bool {
+        let Some(own) = &self.pubkey_hex else { return true };
+        let sent = pubkey_hex.map(str::trim);
+        let fits = |held: &String| sent.is_some_and(|sent| sent.eq_ignore_ascii_case(held));
+        fits(own) || self.device_keys.iter().any(fits)
     }
 
     fn give_to_ai(&mut self, level: u8) {
@@ -406,6 +419,7 @@ impl Seat {
             synced_at: 0,
             stats_hash: String::new(),
             pubkey_hex: None,
+            device_keys: Vec::new(),
             reserved_build: String::new(),
         }
     }
@@ -678,6 +692,7 @@ impl SessionCore {
                     seat.view.faction_code = reserved.faction_code.clone();
                     seat.view.card = reserved.card.clone();
                     seat.pubkey_hex = reserved.pubkey_hex.clone();
+                    seat.device_keys.clone_from(&reserved.device_keys);
                     seat.reserved_build = reserved.client_version.clone();
                     if let Some(level) = reserved.ai_difficulty {
                         seat.give_to_ai(level);
@@ -805,6 +820,7 @@ impl SessionCore {
                     synced_at: 0,
                     stats_hash: String::new(),
                     pubkey_hex: None,
+                    device_keys: Vec::new(),
                     reserved_build: String::new(),
                 }
             })
@@ -1033,12 +1049,11 @@ impl SessionCore {
             return self.seats.iter().any(|seat| seat.token == token);
         }
         let name = clean_label(name, 32);
-        let theirs = |held: &str| pubkey_hex.is_some_and(|key| key.trim().eq_ignore_ascii_case(held));
         self.in_room()
             && self.seats.iter().any(|seat| {
                 seat.view.status == SeatStatus::Open
                     && seat.view.name.eq_ignore_ascii_case(&name)
-                    && seat.pubkey_hex.as_deref().is_none_or(theirs)
+                    && seat.is_held_for(pubkey_hex)
             })
     }
 
@@ -1614,8 +1629,7 @@ impl SessionCore {
             // Milestone 78: an automatch seat belongs to the queued player of that name, and to the
             // one with the right key where several have it.
             let named = |seat: &&Seat| seat.view.status == SeatStatus::Open && seat.view.name.eq_ignore_ascii_case(&name);
-            let theirs = |held: &String| pubkey_hex.as_ref().is_some_and(|key| key.trim().eq_ignore_ascii_case(held));
-            let fits = |seat: &Seat| named(&seat) && seat.pubkey_hex.as_ref().is_none_or(theirs);
+            let fits = |seat: &Seat| named(&seat) && seat.is_held_for(pubkey_hex.as_deref());
             let Some(index) = self.seats.iter().position(fits) else {
                 self.reject(
                     conn,

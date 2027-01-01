@@ -23,7 +23,11 @@ clap = { workspace = true }
 # musl server still builds without a C compiler.
 ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
 getrandom = "0.2"
-zeroize = "1.8"
+zeroize = { version = "1.8", features = ["serde"] }
+# Device codes (`device_pairing`), pure Rust as well. The server only links them: it never
+# derives a key or opens a bundle.
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 # Milestone 78: zero-port-forward P2P room codes (feature `p2p`). iroh is pure-Rust QUIC
 # with UDP hole punching and public relay fallback; tokio runs on one background thread per
 # endpoint. Its QUIC crypto is ring, which needs a C compiler, so the dedicated server

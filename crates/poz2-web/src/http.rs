@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::rejection::FormRejection;
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State,
 };
@@ -24,13 +25,14 @@ use serde_json::json;
 
 use crate::github::{self, IssueBoard, IssueSource};
 use crate::https;
-use crate::identity::{self, KeyTaken, Linked, SignIn, clean_name};
+use crate::identity::{self, Identity, LinkRefusal, Linked, RemoveRefusal, SignIn, clean_name};
 use crate::ladder::{self, Ask, Ladder, Mode};
 use crate::metrics::{self, ReleaseSource, WebMetrics};
 use crate::ratelimit::{Limits, RateLimiter, Refusal};
 use crate::stats::Report;
-use crate::steam::{self, Coh2Match, Pairs, Pending, PendingSignIns, RelicClient, STATE_TTL, SteamVerifier};
+use crate::steam::{self, Coh2Match, DevicePasses, Pairs, Pending, PendingSignIns, RelicClient, STATE_TTL, SteamVerifier};
 use crate::store::{NewFile, NewReport, Store};
+use crate::time::rfc3339;
 use crate::update::{self, Platform, UpdateConfig};
 use crate::validate::{
     self, ARMIES, CATEGORIES, MAX_FILES, MAX_IMAGE_BYTES, SEVERITIES, clean_text,
@@ -152,6 +154,7 @@ struct AppState {
     links: LinkConfig,
     linkers: Mutex<RateLimiter>,
     sign_ins: PendingSignIns,
+    passes: DevicePasses,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +249,7 @@ pub fn site_with_metrics(
         links,
         linkers: Mutex::new(RateLimiter::new(cfg.linking)),
         sign_ins: PendingSignIns::default(),
+        passes: DevicePasses::default(),
     });
     Router::new()
         .route("/", get(home))
@@ -274,6 +278,7 @@ pub fn site_with_metrics(
         .route("/api/matches", get(ladder_matches))
         .route("/link", get(link_page))
         .route("/link/start", get(steam_start))
+        .route("/link/devices/remove", post(remove_device).fallback(|| async { Redirect::to("/link") }))
         .route("/auth/steam", get(steam_start))
         .route("/auth/steam/callback", get(steam_callback))
         .route("/api/identity/status", get(identity_status))
@@ -998,17 +1003,18 @@ fn link_shell(status: StatusCode, panel: &str) -> Response {
 
 /// Why a sign-in did not work, and the way back to the start.
 fn link_problem(status: StatusCode, message: &str) -> Response {
-    link_shell(
-        status,
-        &format!(
-            r#"  <div class="page-head"><h1>Steam not linked</h1></div>
+    link_shell(status, &problem_panel("Steam not linked", message))
+}
+
+fn problem_panel(title: &str, message: &str) -> String {
+    format!(
+        r#"  <div class="page-head"><h1>{title}</h1></div>
   <section class="plate" aria-labelledby="problem-title">
     <h2 class="plate-title" id="problem-title"><span>What happened</span></h2>
     <p class="form-error" role="alert">{}</p>
     <div class="actions"><a class="btn btn-steel" href="/link">Start again</a></div>
   </section>"#,
-            escape_html(message)
-        ),
+        escape_html(message)
     )
 }
 
@@ -1062,6 +1068,17 @@ fn unproven_link(why: &str) -> Response {
     )
 }
 
+/// `=1` on `/auth/steam`: no key to link, the visitor wants to see their computers.
+const DEVICES_FIELD: &str = "devices";
+
+/// The way to the list of computers for somebody without the game at hand.
+const MANAGE_DEVICES: &str = r#"  <section class="plate" aria-labelledby="manage-title">
+    <h2 class="plate-title" id="manage-title"><span>Your computers</span></h2>
+    <p>Lost a computer, or sold one? Sign in with the Steam account you linked to see every computer that can play as you, and remove the ones you no longer use. This works in any browser and links nothing new.</p>
+    <div class="actions"><a class="btn btn-steel" href="/auth/steam?devices=1">Manage my computers</a></div>
+  </section>
+"#;
+
 /// What the pages say about a key that came with a proof.
 const KEY_PROVEN: &str = "    <p class=\"link-proven\" role=\"status\">Client key signature verified</p>\n";
 
@@ -1110,7 +1127,7 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
             r#"  <section class="plate" aria-labelledby="key-title">
     <h2 class="plate-title" id="key-title"><span>Your player key</span></h2>
     <dl class="facts">{name_row}<dt>Player ID</dt><dd><code>{id}</code> <span class="player-tag" title="These four digits come from the Player ID. They tell you apart from others of your name.">#{tag}</span></dd></dl>
-{proven}    <p class="link-warning"><strong>Only continue if this Player ID is the one your own game shows.</strong> Signing in ties your Steam account to this key and switches off any key you linked before. If somebody sent you this link, close the page.</p>
+{proven}    <p class="link-warning"><strong>Only continue if this Player ID is the one your own game shows.</strong> Signing in lets the computer with this key play as you, beside the ones you linked before. If somebody sent you this link, close the page.</p>
     <div class="actions">{buttons}</div>
   </section>
 "#
@@ -1154,6 +1171,7 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
 "#,
         escape_html(&typed)
     ));
+    panel.push_str(MANAGE_DEVICES);
     panel.push_str(LINK_ABOUT);
     let status = if problem.is_empty() { StatusCode::OK } else { StatusCode::BAD_REQUEST };
     link_shell(status, &panel)
@@ -1165,18 +1183,21 @@ async fn steam_start(State(st): State<Shared>, headers: HeaderMap, peer: Peer, u
         return not_found();
     }
     let query = query_pairs(&uri);
-    let Some(pubkey) = steam::single(&query, "pubkey").filter(|k| identity::valid_pubkey(k)) else {
+    let pubkey = steam::single(&query, "pubkey").filter(|k| identity::valid_pubkey(k));
+    let only_look = steam::single(&query, DEVICES_FIELD) == Some("1") && !query.iter().any(|(field, _)| field == "pubkey");
+    if pubkey.is_none() && !only_look {
         return link_problem(StatusCode::BAD_REQUEST, "The player key is missing or is not 64 lower-case hex characters.");
-    };
-    let proof = match key_proof(&query, pubkey) {
-        Ok(proof) => proof,
+    }
+    let proof = match pubkey.map(|pubkey| key_proof(&query, pubkey)).transpose() {
+        Ok(proof) => proof.flatten(),
         Err(why) => return unproven_link(&why),
     };
     let name = asked_name(&query);
     // Only our own page leads straight on. A link from anywhere else shows that page first, or
-    // one click on a stranger's link would hand the visitor's identity to the stranger's key.
+    // one click on a stranger's link would let the stranger's key play as the visitor.
     if headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin") {
-        return Redirect::to(&link_query("/link", pubkey, name.as_deref(), proof.as_ref())).into_response();
+        let page = pubkey.map(|pubkey| link_query("/link", pubkey, name.as_deref(), proof.as_ref()));
+        return Redirect::to(page.as_deref().unwrap_or("/link")).into_response();
     }
     let now = Instant::now();
     let ip = client_ip(&headers, peer.map(|p| p.0.0));
@@ -1193,7 +1214,7 @@ async fn steam_start(State(st): State<Shared>, headers: HeaderMap, peer: Peer, u
     let return_to = steam::return_to(&origin, &state);
     let to = steam::sign_in_url(&origin, &return_to);
     let use_steam_name = steam::single(&query, STEAM_NAME_FIELD) == Some("1");
-    let pending = Pending { pubkey_hex: pubkey.to_string(), name, use_steam_name, key_proven: proof.is_some(), return_to };
+    let pending = Pending { pubkey_hex: pubkey.map(str::to_string), name, use_steam_name, key_proven: proof.is_some(), return_to };
     if !st.sign_ins.insert(state.clone(), pending, now) {
         return link_problem(StatusCode::SERVICE_UNAVAILABLE, "Too many people are signing in right now. Try again in a few minutes.");
     }
@@ -1222,8 +1243,11 @@ enum SignInOutcome {
         linked: Box<Linked>,
         /// Relic did not answer everything, so the CoH2 record may be missing or old.
         relic_down: bool,
+        steam_id: String,
     },
-    KeyTaken,
+    /// Nothing was linked, because nothing was to be, or because the key was not taken. The account
+    /// the visitor has, if any.
+    NotLinked { why: Option<LinkRefusal>, account: Option<Box<Identity>>, steam_id: String },
     Refused,
     SteamDown(String),
 }
@@ -1252,12 +1276,21 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
     };
     let links = st.links.clone();
     let key_proven = pending.key_proven;
+    // A key that was pasted may be of any computer.
+    let device_label = headers.get(header::USER_AGENT).and_then(|agent| agent.to_str().ok()).filter(|_| key_proven).and_then(device_label);
+    let this_key = pending.pubkey_hex.clone();
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<SignInOutcome> {
         match links.steam.check_authentication(&steam::check_request(&query)) {
             Ok(true) => {}
             Ok(false) => return Ok(SignInOutcome::Refused),
             Err(e) => return Ok(SignInOutcome::SteamDown(e)),
         }
+        let account = |steam_id: &str| -> std::io::Result<Option<Box<Identity>>> {
+            Ok(ladder.identities().read()?.of_steam(steam_id).cloned().map(Box::new))
+        };
+        let Some(pubkey_hex) = &pending.pubkey_hex else {
+            return Ok(SignInOutcome::NotLinked { why: None, account: account(&steam_id)?, steam_id });
+        };
         let mut relic_down = false;
         let standings = links.relic.standings(&steam_id).unwrap_or_else(|e| {
             eprintln!("poz2-web: linking without CoH2 standings: {e}");
@@ -1273,25 +1306,55 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
             None => Vec::new(),
         };
         let sign_in = SignIn {
-            pubkey_hex: &pending.pubkey_hex,
+            pubkey_hex,
             name: pending.name.as_deref(),
             use_steam_name: pending.use_steam_name,
             steam_id: &steam_id,
+            key_proven,
+            device_label,
             standings: standings.as_ref(),
             recent_matches: &recent_matches,
             now_epoch_secs: unix_now(),
         };
         Ok(match ladder.identities().link(&sign_in)? {
-            Ok(linked) => SignInOutcome::Linked { linked: Box::new(linked), relic_down },
-            Err(KeyTaken) => SignInOutcome::KeyTaken,
+            Ok(linked) => SignInOutcome::Linked { linked: Box::new(linked), relic_down, steam_id },
+            Err(why) => SignInOutcome::NotLinked { why: Some(why), account: account(&steam_id)?, steam_id },
         })
     });
+    let this_device = this_key.as_deref();
     match done.await {
-        Ok(Ok(SignInOutcome::Linked { linked, relic_down })) => link_shell(StatusCode::OK, &linked_panel(&linked, relic_down, key_proven)),
-        Ok(Ok(SignInOutcome::KeyTaken)) => link_problem(
-            StatusCode::CONFLICT,
-            "This player key already belongs to another Steam account. Sign in with that account, or make a new key in the game.",
-        ),
+        Ok(Ok(SignInOutcome::Linked { linked, relic_down, steam_id })) => {
+            let panel = linked_panel(&linked, relic_down, key_proven);
+            link_shell(StatusCode::OK, &(panel + &devices_panel(&st, &steam_id, &linked.identity, this_device)))
+        }
+        Ok(Ok(SignInOutcome::NotLinked { why, account, steam_id })) => {
+            let devices = account.map(|account| devices_panel(&st, &steam_id, &account, None));
+            match (why, devices) {
+                // Whoever signs in with somebody else's key learns nothing but this.
+                (Some(LinkRefusal::KeyTaken), _) => link_problem(
+                    StatusCode::CONFLICT,
+                    "This player key already belongs to another Steam account. Sign in with that account, or make a new key in the game.",
+                ),
+                (Some(LinkRefusal::Unproven), _) => link_problem(
+                    StatusCode::CONFLICT,
+                    "Your Steam account is linked already, and this page cannot tell whether the player key you pasted is yours. On the computer you want to add, open Options in the game and click Link Steam Account: that link proves it.",
+                ),
+                (Some(LinkRefusal::TooManyDevices), devices) => {
+                    let why = format!(
+                        "Your account has {} computers, and that is the most it can have. Remove one and link this one again.",
+                        identity::MAX_DEVICES
+                    );
+                    link_shell(StatusCode::CONFLICT, &(problem_panel("This computer was not added", &why) + &devices.unwrap_or_default()))
+                }
+                (None, Some(devices)) => {
+                    link_shell(StatusCode::OK, &format!("  <div class=\"page-head\"><h1>Your computers</h1></div>\n{devices}"))
+                }
+                (None, None) => link_problem(
+                    StatusCode::NOT_FOUND,
+                    "No player is linked to this Steam account. Open Options in the game and click Link Steam Account.",
+                ),
+            }
+        }
         Ok(Ok(SignInOutcome::Refused)) => link_problem(StatusCode::FORBIDDEN, "Steam did not confirm this sign-in."),
         Ok(Ok(SignInOutcome::SteamDown(e))) => {
             eprintln!("poz2-web: Steam could not be asked: {e}");
@@ -1302,6 +1365,117 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
     }
 }
 
+/// What to call the computer a browser runs on. The game opens the page in the browser of its own
+/// computer.
+fn device_label(user_agent: &str) -> Option<&'static str> {
+    let kinds = [("Windows", "Windows PC"), ("Android", ""), ("iPhone", ""), ("iPad", ""), ("Macintosh", "Mac"), ("Linux", "Linux PC")];
+    let (_, label) = kinds.into_iter().find(|(part, _)| user_agent.contains(part))?;
+    Some(label).filter(|label| !label.is_empty())
+}
+
+/// The day of a time in seconds since 1970, or `unknown` for 0.
+fn day(unix: u64, unknown: &str) -> String {
+    if unix == 0 { unknown.to_string() } else { rfc3339(unix.cast_signed()).chars().take(10).collect() }
+}
+
+/// Every computer of `account`, each with a way to remove it, for the owner of the Steam account
+/// who has just signed in. `this_key` is the one just linked.
+fn devices_panel(st: &AppState, steam_id: &str, account: &Identity, this_key: Option<&str>) -> String {
+    let devices = account.devices();
+    let pass = st.passes.issue(steam_id, Instant::now()).unwrap_or_else(|e| {
+        eprintln!("poz2-web: computers cannot be removed: {e}");
+        None
+    });
+    let pass = pass.filter(|_| devices.len() > 1);
+    let rows: String = devices
+        .iter()
+        .map(|device| {
+            let id = escape_html(&device.id());
+            let this = if this_key == Some(device.pubkey_hex.as_str()) { " <span class=\"tag verified\">This one</span>" } else { "" };
+            // Two steps and no script: the button shows once the line is opened.
+            let remove = pass.as_ref().map_or_else(String::new, |pass| {
+                format!(
+                    r#"<details class="device-remove"><summary>Remove</summary><form action="/link/devices/remove" method="post"><input type="hidden" name="pass" value="{pass}"><input type="hidden" name="device" value="{id}"><button class="btn btn-steel" type="submit">Remove this computer</button></form></details>"#
+                )
+            });
+            format!(
+                "<li class=\"device\"><div><strong>{}</strong>{this}<br><span class=\"device-facts\">Key ID <code>{id}</code> &middot; added {} &middot; {}</span></div>{remove}</li>\n",
+                escape_html(&device.label),
+                day(device.added_unix, "before we kept count"),
+                if device.last_seen_unix == 0 { "not online yet".to_string() } else { format!("last online {}", day(device.last_seen_unix, "")) },
+            )
+        })
+        .collect();
+    let note = if devices.len() > 1 {
+        "Each of these can play as you: same name and tag, same rating, friends and messages. Remove a computer that you lost or sold. It can come back only by signing in with your Steam account."
+    } else {
+        "The only computer that can play as you, so it cannot be removed. To add another one, open Options in the game there and click Link Steam Account."
+    };
+    format!(
+        r#"
+  <section class="plate" aria-labelledby="devices-title">
+    <h2 class="plate-title" id="devices-title"><span>Linked computers</span></h2>
+    <p>{note}</p>
+    <ul class="devices">
+{rows}    </ul>
+  </section>"#
+    )
+}
+
+#[derive(Deserialize)]
+struct RemoveDevice {
+    #[serde(default)]
+    pass: String,
+    #[serde(default)]
+    device: String,
+}
+
+/// Take a computer off the account whose owner has just signed in.
+async fn remove_device(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    form: Result<axum::Form<RemoveDevice>, FormRejection>,
+) -> Response {
+    let Some(ladder) = st.ladder.clone() else {
+        return not_found();
+    };
+    const EXPIRED: &str = "This page is too old, or was used already. Sign in again to see your computers.";
+    let Ok(axum::Form(RemoveDevice { pass, device })) = form else {
+        return link_problem(StatusCode::BAD_REQUEST, EXPIRED);
+    };
+    // The pass is proof enough; this spares it when a browser says that it comes from elsewhere.
+    if headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin") {
+        return link_problem(StatusCode::FORBIDDEN, EXPIRED);
+    }
+    let Some(steam_id) = st.passes.take(&pass, Instant::now()) else {
+        return link_problem(StatusCode::BAD_REQUEST, EXPIRED);
+    };
+    let owner = steam_id.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        let removed = ladder.identities().remove_device(&owner, &device)?;
+        let account = ladder.identities().read()?.of_steam(&owner).cloned();
+        std::io::Result::Ok((removed, account))
+    });
+    let (removed, account) = match done.await {
+        Ok(Ok(done)) => done,
+        Ok(Err(e)) => return link_failure(e),
+        Err(e) => return link_failure(e),
+    };
+    let (status, head) = match removed {
+        Ok(_) => (
+            StatusCode::OK,
+            "  <div class=\"page-head\"><h1>Computer removed</h1></div>\n  <p class=\"link-proven\" role=\"status\">It can no longer play as you. Everything you played on it is still yours.</p>\n".to_string(),
+        ),
+        Err(RemoveRefusal::NotThere) => (StatusCode::CONFLICT, problem_panel("Nothing was removed", "That computer is not on your list any more.")),
+        Err(RemoveRefusal::LastOne) => (
+            StatusCode::CONFLICT,
+            problem_panel("Nothing was removed", "That is the last computer that can play as you. Link another one first, or nobody could."),
+        ),
+    };
+    let devices = account.map(|account| devices_panel(&st, &steam_id, &account, None)).unwrap_or_default();
+    link_shell(status, &(head + &devices))
+}
+
 /// `1 match`, `2 matches`.
 fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -1310,10 +1484,10 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 /// The confirmation.
 fn linked_panel(linked: &Linked, relic_down: bool, key_proven: bool) -> String {
     let who = &linked.identity;
-    let title = if linked.recovered { "Identity recovered to your new key!" } else { "Steam account linked" };
+    let title = if linked.joined { "This computer is now linked" } else { "Steam account linked" };
     let mut notes = String::from(if key_proven { KEY_PROVEN } else { "" });
-    if linked.recovered {
-        notes.push_str("    <p>Your name and CoH2 record have moved to this key. The key you used before no longer works, and the tag after your name is a new one.</p>\n");
+    if linked.joined {
+        notes.push_str("    <p>It plays as the account you have already: same name and tag, same rating, friends and messages. Your other computers keep working.</p>\n");
     }
     let tagged = poz2_version::format_tag(&who.display_name, &who.pubkey_hex);
     // What the ladder calls them, and how to ask it for them.
@@ -1359,15 +1533,17 @@ async fn identity_status(State(st): State<Shared>, headers: HeaderMap, peer: Pee
             return Err(error(StatusCode::BAD_REQUEST, "pubkey is 64 lower-case hex characters"));
         };
         let all = blocking(move || ladder.identities().read()).await?;
-        let known = all.players.get(pubkey);
-        let active = known.filter(|p| !p.revoked);
+        // Of a computer that was added to an account: the account's.
+        let active = all.account_of(pubkey);
+        let account_key = active.map(|p| p.pubkey_hex.as_str()).filter(|key| identity::valid_pubkey(key)).unwrap_or(pubkey);
         let verified = active.is_some_and(|p| p.verified());
         Ok(json_no_store(json!({
             "linked": active.is_some(),
             "verified": verified,
-            "revoked": known.is_some_and(|p| p.revoked),
-            "player_id": identity::player_id(pubkey),
-            "discriminator": poz2_version::discriminator_from_pubkey(pubkey),
+            "revoked": active.is_none() && all.players.contains_key(pubkey),
+            "account_key": account_key,
+            "player_id": identity::player_id(account_key),
+            "discriminator": poz2_version::discriminator_from_pubkey(account_key),
             "display_name": active.map(|p| &p.display_name),
             "steam_linked": verified,
             "steam_name": active.and_then(|p| p.steam_name.as_deref()),

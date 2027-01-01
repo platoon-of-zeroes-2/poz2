@@ -330,7 +330,7 @@ pub(crate) struct Own {
 
 impl Own {
     fn of(lobby: &LobbyState) -> Self {
-        let player_id = lobby.pubkey_hex().and_then(|key| player_id_from_pubkey(&key));
+        let player_id = lobby.player_key().and_then(|key| player_id_from_pubkey(&key));
         Self { name: lobby.player_name.trim().to_string(), player_id }
     }
 
@@ -478,6 +478,11 @@ impl SiteLadder {
         {
             self.own = Ask::get(career_of_key(&origin, &key));
         }
+    }
+
+    /// The player at this computer is another one now.
+    pub fn forget_own(&mut self) {
+        (self.own, self.career, self.me) = (None, None, Own::default());
     }
 
     /// What is known about the player called `name`.

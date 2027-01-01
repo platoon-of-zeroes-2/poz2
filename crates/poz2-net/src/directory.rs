@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::automatch::{
     AutomatchRequest, AutomatchSearch, ModeQueueCount, PartyProfile, PartyView, QueueStatus, SearchOptions, SearchStatus,
 };
+use crate::device_pairing::DevicePairingRefusal;
 use crate::direct_messages::{DirectConversation, DirectMessage, DirectMessageRefusal};
 use crate::draft::TeamSize;
 use crate::friends::{FriendEntry, FriendRequestView, FriendStatus};
@@ -42,6 +43,20 @@ pub const DIRECTORY_SCHEMA: &str = "poz2.directory.v1";
 
 /// Default session port of `poz2-server`.
 pub const DEFAULT_SESSION_PORT: u16 = 7777;
+
+/// One computer of the player's own account ([`DirectoryMsg::Account`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DeviceView {
+    pub label: String,
+    /// In seconds since 1970; 0 when nobody knows.
+    #[serde(default)]
+    pub added_unix: u64,
+    #[serde(default)]
+    pub last_seen_unix: u64,
+    /// It is the one this connection comes from.
+    #[serde(default)]
+    pub this_one: bool,
+}
 
 /// Whether a listed match can be joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,6 +466,37 @@ pub enum DirectoryMsg {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         client_version: String,
     },
+    /// S→C. What this server can do beyond v0.99.3, sent on connect: for messages that an older one
+    /// would hang up on ([`crate::device_pairing::DEVICE_PAIRING_FEATURE`]). Older clients do not
+    /// know it and pass it over, as they do the next one.
+    Features { features: Vec<String> },
+    /// S→C. Who the player is here, after an [`DirectoryMsg::AuthResult`] that verifies them and
+    /// whenever the list changes. A player with several computers is one account, with one key:
+    /// their friends, tag and ladder go by `account_key`, whichever key this connection proved.
+    Account {
+        account_key: String,
+        /// The player's computers; empty for a player with one.
+        #[serde(default)]
+        devices: Vec<DeviceView>,
+    },
+    /// C→S. Keep this encrypted [`crate::DeviceBundle`] until another computer asks for it, for
+    /// [`crate::DEVICE_CODE_TTL`] at most. Takes the place of an earlier one of the player. Send
+    /// this and the next two only to a server whose [`DirectoryMsg::Features`] has
+    /// [`crate::device_pairing::DEVICE_PAIRING_FEATURE`].
+    OfferDevicePairing { lookup_hex: String, sealed_hex: String },
+    /// C→S. Take the offered bundle back. There is no answer.
+    WithdrawDevicePairing,
+    /// C→S. Hand out the bundle under this token, once. Needs no player key: the new computer
+    /// may not have a name yet.
+    RedeemDevicePairing { lookup_hex: String },
+    /// S→C. The bundle is there for so long.
+    DevicePairingOffered { lookup_hex: String, expires_in_secs: u32 },
+    /// S→C. To the computer that offered the bundle: another one has it now.
+    DevicePairingTaken { lookup_hex: String },
+    /// S→C. The bundle the token stands for. The server has forgotten it.
+    DevicePairingBundle { lookup_hex: String, sealed_hex: String },
+    /// S→C. An offer or a token the server did not take.
+    DevicePairingRefused { reason: DevicePairingRefusal },
     /// S→C. `ok` when the name is the player's now; `message` says why not. `verified` when this
     /// connection has proved a key, now or before.
     AuthResult {

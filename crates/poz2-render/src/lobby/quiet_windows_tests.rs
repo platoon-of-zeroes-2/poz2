@@ -90,7 +90,7 @@ fn window_fits(app: &mut App, root: Entity, what: &str) -> Vec2 {
 }
 
 /// The window fits in every theme, at one size.
-fn fits_in_every_theme(app: &mut App, root: Entity, what: &str) -> Vec2 {
+pub(super) fn fits_in_every_theme(app: &mut App, root: Entity, what: &str) -> Vec2 {
     let sizes = UiThemeId::ALL.map(|id| {
         wear(app, id);
         window_fits(app, root, &format!("{what}, {id:?}"))

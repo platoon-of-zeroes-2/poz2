@@ -325,11 +325,11 @@ impl Windows<'_> {
         online.browser_open = left > 0;
     }
 
-    /// The player's name is a field of the lobby's, on the Profile tab.
+    /// The player's name and a device code are fields of the lobby's, on the Profile tab.
     fn step_options(&mut self) {
         let Some(options) = self.options.as_deref_mut() else { return };
         match self.lobby.as_deref_mut() {
-            Some(lobby) if lobby.text_edit == Some(TextEditTarget::Player) => cancel_text_edit(lobby),
+            Some(lobby) if matches!(lobby.text_edit, Some(TextEditTarget::Player | TextEditTarget::DeviceCode)) => cancel_text_edit(lobby),
             _ => options.step_back(),
         }
     }

@@ -25,6 +25,12 @@
 //!   other one is shown as `Name#1234` ([`poz2_version::format_tag`]). The receiver always reads
 //!   their own name without a tag: clients find themselves by it. Wherever a client names a
 //!   player, it may use the tagged form.
+//! - **Several computers.** Everything here goes by the key of the player's *account*. Whoever
+//!   proves the key of a computer that `poz2-web` added to it is that player
+//!   ([`IdentityStore::account_of`]), from several connections at once if they like. A connection
+//!   whose computer is added or removed while it is open changes with it.
+//! - **Device codes.** A player takes their key to another computer encrypted; this server keeps it
+//!   for five minutes, hands it out once and cannot read it ([`crate::device_pairing`]).
 //! - **Parties.** Friends find each other with a party code and queue as one ([`PartyBook`]).
 //!   Whoever disconnects leaves the party and takes it out of the queue.
 //!   A party may search for both sides at once ([`PartyBook::set_both_sides`]); it plays on the
@@ -68,17 +74,19 @@ use crate::automatch::{
 };
 use crate::chat::{CHAT_TOO_FAST, ChatLimiter};
 use crate::crowd::{Allowance, Crowd, Place, Throttle, counted_address, hold_back};
+use crate::device_pairing::{DEVICE_CODE_TTL, DEVICE_PAIRING_FEATURE, DevicePairingRefusal, PairingRelay, SealedBundle};
 use crate::direct_messages::{
     DIRECT_MESSAGE_BURST, DIRECT_MESSAGE_WINDOW_MS, DIRECT_MESSAGES_KEPT, DirectMessage, DirectMessageRefusal,
     DirectMessageStore, clean_direct_message,
 };
-use crate::directory::{DirectoryMsg, MatchKind, MatchListing, ServerInfo};
+use crate::directory::{DeviceView, DirectoryMsg, MatchKind, MatchListing, ServerInfo};
 use crate::elo::PrivateEloStore;
 use crate::draft::TeamSize;
 use crate::friends::{FriendEntry, FriendRequestView, FriendStatus, FriendStore, RequestOutcome};
 use crate::geoip::GeoIp;
 use crate::identity::{
-    IdentityRecord, IdentityStore, PlayerIdentity, name_key, new_challenge, normalize_pubkey, player_id_of, verify_challenge,
+    IdentityRecord, IdentityStore, KEY_WITHDRAWN, LinkedDevice, PlayerIdentity, name_key, new_challenge, normalize_pubkey,
+    player_id_of, verify_challenge,
 };
 use crate::ladder::{
     LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore, MatchHistory, MatchPlayer,
@@ -217,8 +225,12 @@ struct Visitor {
     /// The challenge that is open, good for one answer.
     nonce: Option<String>,
     attempts: u8,
-    /// The key this client proved.
+    /// Who this client is: the key of the account whose key it proved.
     pubkey: Option<String>,
+    /// The key it proved, which is that of its computer.
+    device: Option<String>,
+    /// The [`DirectoryMsg::Account`] it was sent last.
+    account: Option<(String, Vec<DeviceView>)>,
     /// The queue counts this client was last sent. `None` until it asks for them.
     pulse: Option<Vec<ModeQueueCount>>,
     /// Codes of the parties this client was asked into and has not answered.
@@ -264,6 +276,10 @@ struct State {
     presence: BTreeMap<String, FriendStatus>,
     /// The latest trouble with `identities.json`, so that it is logged once.
     identity_trouble: Option<String>,
+    /// [`IdentityStore::revision`] when friends and messages were last brought in line with it.
+    merged: Option<u64>,
+    /// Encrypted player keys on their way from one computer to another.
+    pairing: PairingRelay,
     /// Players ([`Rated::id`]) whose next search comes first, and until when.
     let_down: BTreeMap<String, u64>,
     conns: BTreeMap<u64, Visitor>,
@@ -501,6 +517,7 @@ impl State {
             Ok(changed) => {
                 if changed {
                     self.settle();
+                    self.recognise_players();
                 }
                 None
             }
@@ -517,6 +534,108 @@ impl State {
         if let Err(err) = self.ladder.settle(&self.identities, &mut self.history) {
             self.log.push(format!("ladder not saved after a change to the player identities: {err:#}"));
         }
+        let revision = self.identities.revision();
+        if self.merged == Some(revision) {
+            return;
+        }
+        // The friends and messages of a computer that was added to an account are the account's.
+        let moved = self.identities.moved_keys();
+        match self.friends.merge(&moved) {
+            Ok(changed) => {
+                self.messages.merge(&moved);
+                self.merged = Some(revision);
+                self.tell_friends(&changed.iter().map(String::as_str).collect::<Vec<_>>());
+                for key in changed.iter().filter(|key| !self.conns_of(key).is_empty()) {
+                    self.send_to_key(key, &self.latest_messages(key));
+                }
+            }
+            Err(err) => self.log.push(format!("friends not saved after a change to the player identities: {err:#}")),
+        }
+    }
+
+    /// `poz2-web` added a computer to an account, or took one away, while it was connected: whoever
+    /// is here under the key it concerns is somebody else now, or nobody.
+    fn recognise_players(&mut self) {
+        let who = |visitor: &Visitor| {
+            let device = visitor.device.as_deref()?;
+            let account = self.identities.account_key_of(device);
+            // Nobody in the book: a proven key that has no name yet.
+            let now = account.or_else(|| self.identities.get(device).is_none().then_some(device));
+            (now != visitor.pubkey.as_deref()).then(|| now.map(str::to_string))
+        };
+        let news: Vec<(u64, Option<String>)> =
+            self.conns.iter().filter_map(|(conn, visitor)| Some((*conn, who(visitor)?))).collect();
+        for (conn, now) in news {
+            // Search and party are in the name of the player it was.
+            self.leave_party(conn);
+            if self.queue.cancel(conn) {
+                self.send(conn, DirectoryMsg::QueueLeft);
+                let message = "This computer's player account has changed. Search again.".into();
+                self.send(conn, DirectoryMsg::Error { message });
+            }
+            let signed_in = now.is_some();
+            if let Some(visitor) = self.conns.get_mut(&conn) {
+                visitor.pubkey = now;
+                visitor.messages_of = None;
+                visitor.account = None;
+            }
+            let record = self.pubkey_of(conn).and_then(|key| self.identities.get(&key)).cloned().unwrap_or_default();
+            let message = if signed_in { format!("Signed in as {}.", record.claimed_name()) } else { KEY_WITHDRAWN.into() };
+            self.send_auth_result(conn, signed_in, message, record);
+            self.greet_with_messages(conn);
+        }
+        let conns: Vec<u64> = self.conns.keys().copied().collect();
+        conns.into_iter().for_each(|conn| self.tell_account(conn));
+    }
+
+    /// Tell `conn` which account it is signed in to, unless it knows.
+    fn tell_account(&mut self, conn: u64) {
+        let Some(visitor) = self.conns.get(&conn) else { return };
+        let Some(key) = visitor.pubkey.clone() else { return };
+        let devices = self.identities.get(&key).map_or(&[][..], |record| &record.linked_devices);
+        let view = |device: &LinkedDevice| DeviceView {
+            label: device.label.clone(),
+            added_unix: device.added_unix,
+            last_seen_unix: device.last_seen_unix,
+            this_one: visitor.device.as_ref().is_some_and(|own| own.eq_ignore_ascii_case(device.pubkey_hex.trim())),
+        };
+        let account = (key, devices.iter().map(view).collect::<Vec<_>>());
+        if visitor.account.as_ref() != Some(&account) {
+            let (account_key, devices) = account.clone();
+            self.send(conn, DirectoryMsg::Account { account_key, devices });
+            if let Some(visitor) = self.conns.get_mut(&conn) {
+                visitor.account = Some(account);
+            }
+        }
+    }
+
+    fn send_auth_result(&self, conn: u64, ok: bool, message: String, record: IdentityRecord) {
+        let who = Rated::new(record.claimed_name(), Some(record.pubkey_hex.as_str()).filter(|key| !key.is_empty()));
+        let reply = DirectoryMsg::AuthResult {
+            ok,
+            verified: self.pubkey_of(conn).is_some(),
+            steam_linked: record.steam_linked(),
+            global_elo: self.ladder.global_elo_for(who, record.coh2_imported_elo),
+            player_id: record.player_id.clone(),
+            message,
+        };
+        self.send(conn, reply);
+    }
+
+    /// A player searches once: whoever of `searching` is out of the queue now that `by` is in it had
+    /// the same player's search on another computer.
+    fn tell_replaced(&self, searching: &[u64], by: u64) {
+        for conn in searching.iter().filter(|conn| **conn != by && !self.queue.is_queued(**conn)) {
+            self.send(*conn, DirectoryMsg::QueueLeft);
+            let message = "The search goes on at another of your computers.".into();
+            self.send(*conn, DirectoryMsg::Error { message });
+        }
+    }
+
+    /// The key of the player `text` means, whichever of their keys it is.
+    fn player_key(&self, text: &str) -> Option<String> {
+        let key = normalize_pubkey(text)?;
+        Some(self.identities.successor_of(&key).map_or(key.clone(), str::to_string))
     }
 
     /// `Err` when `name` belongs to a verified player and `conn` has proved no key.
@@ -744,7 +863,12 @@ impl MatchmakerServer {
         };
         let friends = cfg.data_dir.as_deref().map_or_else(|| Ok(FriendStore::in_memory()), FriendStore::load_in)?;
         let messages = match &cfg.data_dir {
-            Some(dir) => DirectMessageStore::load_in(dir, |a, b| friends.are_friends(a, b))?,
+            // The server may have stopped after the friends of an added computer were moved to its
+            // account and before the messages were.
+            Some(dir) => DirectMessageStore::load_in(dir, |a, b| {
+                let account = |key: &str| identities.successor_of(key).unwrap_or(key).to_string();
+                friends.are_friends(a, b) || friends.are_friends(&account(a), &account(b))
+            })?,
             None => DirectMessageStore::in_memory(),
         };
         let seed = crate::session::entropy();
@@ -763,6 +887,8 @@ impl MatchmakerServer {
                 message_limits: BTreeMap::new(),
                 presence: BTreeMap::new(),
                 identity_trouble: None,
+                merged: None,
+                pairing: PairingRelay::new(),
                 let_down: BTreeMap::new(),
                 conns: BTreeMap::new(),
                 next_conn: 0,
@@ -941,12 +1067,15 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr, country: Option<S
             nonce: None,
             attempts: 0,
             pubkey: None,
+            device: None,
+            account: None,
             pulse: None,
             invites,
             messages_of: None,
             presence: None,
         };
         state.conns.insert(conn, visitor);
+        state.send(conn, DirectoryMsg::Features { features: vec![DEVICE_PAIRING_FEATURE.into()] });
         state.challenge(conn);
         conn
     };
@@ -999,6 +1128,7 @@ fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
     state.leave_party(conn);
     state.queue.cancel(conn);
     state.rooms.forget(conn);
+    state.pairing.forget(conn);
     if let Some(c) = state.conns.remove(&conn) {
         // The reason for closing, if any, is still on its way.
         c.outbox.finish(CLOSE_GRACE);
@@ -1011,7 +1141,7 @@ fn price(msg: &DirectoryMsg, bytes: usize) -> u32 {
     match msg {
         DirectoryMsg::Ping { .. } => 1,
         DirectoryMsg::QueryDirectMessages { friend_pubkey: Some(_) } => 40,
-        DirectoryMsg::QueryDirectMessages { friend_pubkey: None } => UNITS_PER_SEC,
+        DirectoryMsg::QueryDirectMessages { friend_pubkey: None } | DirectoryMsg::RedeemDevicePairing { .. } => UNITS_PER_SEC,
         _ => 10 + u32::try_from(bytes / 64).unwrap_or(u32::MAX - 10),
     }
 }
@@ -1191,6 +1321,36 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
             };
             state.send(conn, answer);
         }
+        // What is in these is a player's secret key, if only encrypted: nothing of them is logged.
+        DirectoryMsg::OfferDevicePairing { lookup_hex, sealed_hex } => {
+            let offered = match state.verified_player(conn, "A device code") {
+                Ok((owner, _)) => {
+                    let from = (conn, state.conns.get(&conn).and_then(|visitor| visitor.ip));
+                    state.pairing.offer(from, &owner, SealedBundle { lookup_hex: lookup_hex.clone(), sealed_hex }, now)
+                }
+                Err(_) => Err(DevicePairingRefusal::NotVerified),
+            };
+            let expires_in_secs = DEVICE_CODE_TTL.as_secs() as u32;
+            state.send(conn, match offered {
+                Ok(()) => DirectoryMsg::DevicePairingOffered { lookup_hex, expires_in_secs },
+                Err(reason) => DirectoryMsg::DevicePairingRefused { reason },
+            });
+        }
+        DirectoryMsg::WithdrawDevicePairing => {
+            if let Some(owner) = state.pubkey_of(conn) {
+                state.pairing.withdraw(&owner);
+            }
+        }
+        DirectoryMsg::RedeemDevicePairing { lookup_hex } => {
+            let from = (conn, state.conns.get(&conn).and_then(|visitor| visitor.ip));
+            match state.pairing.redeem(from, &lookup_hex, now) {
+                Ok((sealed_hex, offered_by)) => {
+                    state.send(offered_by, DirectoryMsg::DevicePairingTaken { lookup_hex: lookup_hex.clone() });
+                    state.send(conn, DirectoryMsg::DevicePairingBundle { lookup_hex, sealed_hex });
+                }
+                Err(reason) => state.send(conn, DirectoryMsg::DevicePairingRefused { reason }),
+            }
+        }
         DirectoryMsg::Ping { seq } => state.send(conn, DirectoryMsg::Pong { seq }),
         _ => state.send(
             conn,
@@ -1211,6 +1371,7 @@ fn search(
     now: u64,
 ) {
     let name = wanted.request.name.clone();
+    let searching = state.queue.conns();
     let queued = check_stats(cfg, state, &name, &wanted.request.stats_hash)
         .and_then(|()| state.check_name(conn, &name))
         .and_then(|()| state.check_matches(cfg, conn))
@@ -1227,6 +1388,7 @@ fn search(
             state.count_in(conn, &wanted.request.client_version);
             state.use_priority(conn, &name, now);
             state.tell_queue_status(conn, now);
+            state.tell_replaced(&searching, conn);
         }
         Err(message) => state.send(conn, DirectoryMsg::Error { message }),
     }
@@ -1265,33 +1427,29 @@ fn authenticate(state: &mut State, conn: u64, pubkey_hex: &str, signature_hex: &
     };
     if signed {
         // The claim may also have read what `poz2-web` wrote.
+        let news = state.merged != Some(state.identities.revision());
         state.settle();
+        if news {
+            state.recognise_players();
+        }
     }
-    let known = normalize_pubkey(pubkey_hex).and_then(|key| state.identities.get(&key)).cloned();
+    let device = normalize_pubkey(pubkey_hex).filter(|_| signed);
+    let known = device.as_deref().and_then(|key| state.identities.account_of(key)).cloned();
     // A refused name does not make the key any less proven, a withdrawn key proves nothing.
-    if signed
-        && !known.as_ref().is_some_and(|record| record.revoked)
+    let unknown = device.as_deref().filter(|key| state.identities.get(key).is_none());
+    let account = device.as_deref().and_then(|key| state.identities.account_key_of(key)).or(unknown).map(str::to_string);
+    if let Some(account) = account
         && let Some(visitor) = state.conns.get_mut(&conn)
     {
-        visitor.pubkey = normalize_pubkey(pubkey_hex);
+        visitor.pubkey = Some(account);
+        visitor.device = device;
     }
     let (ok, message) = match &claimed {
         Ok(record) => (true, format!("Signed in as {}.", record.display_name)),
         Err(why) => (false, why.clone()),
     };
-    let record = claimed.ok().or(known.filter(|_| signed)).unwrap_or_default();
-    let reply = DirectoryMsg::AuthResult {
-        ok,
-        verified: state.pubkey_of(conn).is_some(),
-        steam_linked: record.steam_linked(),
-        global_elo: state.ladder.global_elo_for(
-            Rated::new(record.claimed_name(), Some(record.pubkey_hex.as_str()).filter(|key| !key.is_empty())),
-            record.coh2_imported_elo,
-        ),
-        player_id: record.player_id,
-        message,
-    };
-    state.send(conn, reply);
+    state.send_auth_result(conn, ok, message, claimed.ok().or(known).unwrap_or_default());
+    state.tell_account(conn);
     state.greet_with_messages(conn);
     state.challenge(conn);
 }
@@ -1439,7 +1597,7 @@ fn invite(
     mut profile: PartyProfile,
 ) -> Result<(), String> {
     let (from_pubkey, from_name) = state.verified_player(conn, "Inviting somebody")?;
-    let target = normalize_pubkey(target).ok_or("That is not a player key.")?;
+    let target = state.player_key(target).ok_or("That is not a player key.")?;
     if target == from_pubkey {
         return Err("You cannot invite yourself.".into());
     }
@@ -1543,14 +1701,14 @@ fn handle_friends(state: &mut State, conn: u64, msg: DirectoryMsg) -> Result<(),
             }
         }
         DirectoryMsg::RespondFriendRequest { requester_pubkey, accept } => {
-            let requester = normalize_pubkey(&requester_pubkey).ok_or("That is not a player key.")?;
+            let requester = state.player_key(&requester_pubkey).ok_or("That is not a player key.")?;
             let answered = state.friends.respond(&me, &requester, accept);
             state.friends_saved(answered)??;
             let both = [me.as_str(), &requester];
             state.tell_friends(if accept { &both } else { &both[..1] });
         }
         DirectoryMsg::RemoveFriend { pubkey_hex } => {
-            let friend = normalize_pubkey(&pubkey_hex).ok_or("That is not a player key.")?;
+            let friend = state.player_key(&pubkey_hex).ok_or("That is not a player key.")?;
             let removed = state.friends.remove(&me, &friend);
             let removed = state.friends_saved(removed)?;
             if removed {
@@ -1606,7 +1764,7 @@ fn with_friend(state: &mut State, conn: u64, friend: &str) -> Result<(String, St
     let signed_in = state.verified_player(conn, "Messaging friends");
     let (me, name) = signed_in.map_err(|why| (DirectMessageRefusal::NotVerified, why))?;
     let stranger = |why: &str| (DirectMessageRefusal::NotFriends, why.to_string());
-    let friend = normalize_pubkey(friend).ok_or_else(|| stranger("That is not a player key."))?;
+    let friend = state.player_key(friend).ok_or_else(|| stranger("That is not a player key."))?;
     if friend == me {
         return Err(stranger("You cannot send messages to yourself."));
     }
@@ -1711,7 +1869,9 @@ fn queue_party(
             rated.push((member, req, elo));
         }
     }
+    let searching = state.queue.conns();
     state.queue.enqueue_party(&code, rated, now)?;
+    state.tell_replaced(&searching, conn);
     if !extra.allow_spectators {
         state.queue.forbid_spectators(conn);
     }
@@ -1792,6 +1952,7 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         }
         state.refresh_identities();
         state.rooms.expire(now);
+        state.pairing.expire(now);
         state.let_down.retain(|_, until| now < *until);
         state.message_limits.retain(|_, sent| sent.count_within(now, DIRECT_MESSAGE_WINDOW_MS) > 0);
         for conn in state.queue.conns() {
@@ -2078,6 +2239,11 @@ fn seats(state: &State, pairing: &AutomatchPairing) -> Vec<ReservedSeat> {
                 team: team as u8,
                 faction_code: p.faction.clone(),
                 pubkey_hex: p.pubkey_hex.clone(),
+                device_keys: p
+                    .pubkey_hex
+                    .as_deref()
+                    .and_then(|key| state.identities.get(key))
+                    .map_or_else(Vec::new, IdentityRecord::device_keys),
                 card: Some(card),
                 client_version: p.client_version.clone(),
                 ai_difficulty: None,
