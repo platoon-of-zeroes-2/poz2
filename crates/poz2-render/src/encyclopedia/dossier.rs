@@ -4,9 +4,11 @@
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_sim::SquadRole;
+use poz2_sim::duel_sim::goes_indoors;
 
 use crate::accessibility::Health;
 use crate::gui::VET_STAR_ICON;
+use crate::lobby::hints::Hint;
 use crate::lobby::widgets::{row, text};
 use crate::lobby::{BRASS, GO_EDGE, MUTED, PAPER};
 use crate::ui_theme::{DarkGround, Face, Ink, Skin, ThemedButton, sheet};
@@ -14,7 +16,7 @@ use crate::ui_theme::{DarkGround, Face, Ink, Skin, ThemedButton, sheet};
 use super::catalog::{EntryId, UnitEntry};
 use super::compare::{StatRow, stat_rows};
 use super::loadout::{
-    AbilityState, Cover, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, takes_cover, takes_over, takes_pickups, vet_steps,
+    AbilityState, Buff, Cover, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, moves, takes_cover, takes_over, takes_pickups, vet_steps,
 };
 use super::page::Page;
 use super::pieces::{
@@ -27,11 +29,15 @@ use super::{ARMIES, BookButton, CardButton, DpsBar, PickupLedge, PickupMenu, Sid
 /// One unit of the sheet as it is fitted out.
 pub(super) struct Pane<'a> {
     side: Side,
-    id: EntryId,
-    unit: &'a UnitEntry,
-    load: Loadout,
-    fielded: Fielded,
+    pub(super) id: EntryId,
+    pub(super) unit: &'a UnitEntry,
+    pub(super) load: Loadout,
+    pub(super) fielded: Fielded,
 }
+
+/// On the ADVANCED tab of a unit while something there is set.
+#[derive(Component)]
+pub(super) struct AdvancedBadge;
 
 /// The word on a unit's sheet for what it is.
 fn role_name(role: SquadRole) -> &'static str {
@@ -126,38 +132,121 @@ impl Page<'_> {
         self.passives(p, pane);
     }
 
-    /// How the squad stands, in one line: the men left, their cover, and what they picked up.
+    /// How the unit stands, under two tabs: what it brings along itself, and what it takes from
+    /// others or from the ground. The second says how much of it is set while it is not on show.
     fn standing(&self, p: &mut ChildSpawnerCommands, pane: &Pane, narrow: bool) {
-        let (models, most) = (pane.fielded.models, pane.fielded.max_models);
-        let (covers, picks) = (takes_cover(&pane.unit.unit), takes_pickups(pane.unit));
-        if most <= 1 && !covers && !picks {
-            return;
-        }
+        let bp = &pane.unit.unit;
+        let advanced = self.book.advanced[pane.side as usize];
+        let set = pane.load.advanced();
+        p.spawn(row(2.0)).with_children(|r| {
+            let kind = |on| CardButton(BookButton::Advanced(pane.side, on));
+            tab(r, kind(false), !advanced, "STANDARD", 28.0, 16.0);
+            let node = Node { height: Val::Px(28.0), border: UiRect::bottom(Val::Px(2.0)), padding: UiRect::horizontal(Val::Px(8.8)), ..default() };
+            press_box(r, kind(true), ThemedButton::Segment, if advanced { LIT } else { PLAIN }, node, |b| {
+                line(b, "ADVANCED", 16.0, PAPER, Face::Display);
+                if set > 0 {
+                    let dot = Node { width: Val::Px(9.0), height: Val::Px(9.0), flex_shrink: 0.0, ..default() };
+                    b.spawn((AdvancedBadge, Skin::Bar(Ink::Accent), dot, BackgroundColor(Color::NONE), FocusPolicy::Pass, Pickable::IGNORE));
+                    line(b, &format!("{set} ON"), 14.0, GO_EDGE, Face::Strong);
+                }
+            });
+        });
         let tight = narrow || self.book.floats;
         let gap = if tight { 16.0 } else { 34.0 };
-        p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..row(gap) }).with_children(|r| {
-            if most > 1 {
-                let ends = (LoadChange::FewerModels, models > 1);
-                self.stepper(r, pane, "MEN", 36.0, format!("{models}/{most}"), ends, (LoadChange::MoreModels, models < most));
-            }
-            if covers {
-                r.spawn(Node { width: Val::Auto, ..row(2.0) }).with_children(|r| {
-                    line_in(r, "COVER", 14.0, MUTED, 50.0, Face::Strong);
-                    for cover in Cover::ALL {
-                        tab(r, self.load(pane, LoadChange::Cover(cover)), pane.load.cover == cover, cover.label(), 28.0, 16.0);
+        let (models, most) = (pane.fielded.models, pane.fielded.max_models);
+        let (covers, picks) = (takes_cover(bp), takes_pickups(pane.unit));
+        let anything = if advanced { picks || moves(bp) || goes_indoors(bp) } else { most > 1 || covers };
+        if anything {
+            p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..row(gap) }).with_children(|r| match advanced {
+                false => {
+                    if most > 1 {
+                        let ends = (LoadChange::FewerModels, models > 1);
+                        self.stepper(r, pane, "MEN", 36.0, format!("{models}/{most}"), ends, (LoadChange::MoreModels, models < most));
                     }
-                });
+                    if covers {
+                        let choices = Cover::ALL.map(|cover| (LoadChange::Cover(cover), cover == pane.load.cover, cover.label()));
+                        self.choices(r, pane, "COVER", 50.0, &choices);
+                    }
+                }
+                true => {
+                    if picks {
+                        self.pickup_button(r, pane, tight);
+                    }
+                    if moves(bp) {
+                        let moving = pane.load.moving;
+                        let choices = [(LoadChange::Moving(false), !moving, "HALTED"), (LoadChange::Moving(true), moving, "MOVING")];
+                        self.choices(r, pane, "FIRES", 42.0, &choices);
+                    }
+                    if covers && goes_indoors(bp) {
+                        let inside = pane.load.cover == Cover::Building;
+                        let to = if inside { Cover::Open } else { Cover::Building };
+                        tab(r, self.load(pane, LoadChange::Cover(to)), inside, Cover::Building.label(), 28.0, 16.0);
+                    }
+                }
+            });
+        }
+        let list = if advanced { &pane.unit.support } else { &pane.unit.buffs };
+        // In a low window the list of pickups would lie on half of a row of them.
+        let covered = self.book.pickups == Some(pane.side) && picks;
+        if list.is_empty() || covered {
+            return;
+        }
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), ..row(if tight { 6.0 } else { 10.0 }) }).with_children(|r| {
+            for (at, buff) in list.iter().enumerate() {
+                let (on, why, change) = if advanced {
+                    (pane.load.supported(at), None, LoadChange::Support(at as u8))
+                } else {
+                    (pane.load.buffed(at), pane.load.buff_barred(pane.unit, at), LoadChange::Buff(at as u8))
+                };
+                let beside: Vec<String> = match &why {
+                    Some(why) => vec![why.clone()],
+                    None => buff.told_apart(list).into_iter().chain(buff.lasts()).collect(),
+                };
+                let beside = clip_words(&beside.join(" \u{b7} "), if tight { 26 } else { 44 });
+                self.switch(r, pane, buff, (on, why.is_some()), change, &beside);
             }
-            if picks {
-                let held = pane.load.picked_up();
-                let node = Node { height: Val::Px(30.0), padding: UiRect::horizontal(Val::Px(8.0)), border: UiRect::bottom(Val::Px(2.0)), ..default() };
-                let look = if held.is_empty() { QUIET } else { LIT };
-                press_box(r, CardButton(BookButton::Pickups(Some(pane.side))), ThemedButton::Pick, look, node, |b| {
-                    line(b, "WEAPON PICKUPS", 16.0, PAPER, Face::Display);
-                    let said = if held.is_empty() { "none".into() } else { clip_words(&held, if tight { 22 } else { 40 }) };
-                    line(b, &said, 15.0, if held.is_empty() { MUTED } else { GO_EDGE }, Face::Strong);
-                });
+        });
+    }
+
+    /// `LABEL  ONE | TWO | THREE`, the one that holds lit.
+    fn choices(&self, p: &mut ChildSpawnerCommands, pane: &Pane, label: &str, wide: f32, choices: &[(LoadChange, bool, &str)]) {
+        p.spawn(Node { width: Val::Auto, ..row(2.0) }).with_children(|r| {
+            line_in(r, label, 14.0, MUTED, wide, Face::Strong);
+            for (change, on, label) in choices {
+                tab(r, self.load(pane, *change), *on, label, 28.0, 16.0);
             }
+        });
+    }
+
+    /// A buff to switch on: its picture and its name, and how long it lasts or what it waits for.
+    /// What it does is said under the pointer, and under the controls while it is on.
+    fn switch(&self, p: &mut ChildSpawnerCommands, pane: &Pane, buff: &Buff, (on, barred): (bool, bool), change: LoadChange, beside: &str) {
+        let look = match (on, barred) {
+            (true, _) => LIT,
+            (false, true) => BARRED,
+            (false, false) => QUIET,
+        };
+        let rank = buff.option.vet.max(pane.load.vet);
+        let said = [buff.giver(), Some(buff.words(rank))].into_iter().flatten().collect::<Vec<_>>().join(": ");
+        let kind = (self.load(pane, change), Hint::new(buff.option.name.clone(), said));
+        let node = Node { column_gap: Val::Px(7.0), ..list_line(Val::Auto, 30.0) };
+        press_box(p, kind, ThemedButton::Line, look, node, |b| {
+            self.icon(b, &buff.option.icon, 24.0);
+            line(b, &clip_words(&buff.option.name, 30), 15.0, if barred { MUTED } else { PAPER }, Face::Strong);
+            if !beside.is_empty() {
+                line(b, beside, 13.0, MUTED, Face::Body);
+            }
+        });
+    }
+
+    fn pickup_button(&self, r: &mut ChildSpawnerCommands, pane: &Pane, tight: bool) {
+        let held = pane.load.picked_up();
+        let node = Node { height: Val::Px(30.0), padding: UiRect::horizontal(Val::Px(8.0)), border: UiRect::bottom(Val::Px(2.0)), ..default() };
+        let look = if held.is_empty() { QUIET } else { LIT };
+        press_box(r, CardButton(BookButton::Pickups(Some(pane.side))), ThemedButton::Pick, look, node, |b| {
+            line(b, "WEAPON PICKUPS", 16.0, PAPER, Face::Display);
+            let said = if held.is_empty() { "none".into() } else { clip_words(&held, if tight { 22 } else { 40 }) };
+            line(b, &said, 15.0, if held.is_empty() { MUTED } else { GO_EDGE }, Face::Strong);
         });
     }
 
@@ -359,8 +448,10 @@ impl Page<'_> {
             Cover::Open => " and in the open",
             Cover::Light => " and in light cover",
             Cover::Heavy => " and in heavy cover",
+            Cover::Building => " and in a building (where only those at its windows do)",
         };
-        text(card, &format!("Everyone who stands fires, at a halt{from}, at targets without cover."), 13.0, MUTED, None, Face::Body);
+        let pace = if pane.load.moving { "on the move" } else { "at a halt" };
+        text(card, &format!("Everyone who stands fires, {pace}{from}, at targets without cover."), 13.0, MUTED, None, Face::Body);
     }
 
     // ------------------------------------------------------------------------- comparison
@@ -380,6 +471,8 @@ impl Page<'_> {
         if held.id == shown.id && held.load == shown.load {
             text(card, "Pick the other unit from the list or the search, or fit this one out differently.", 16.0, GO_EDGE, None, Face::Strong);
         }
+        ledge(card);
+        self.duel(card, held, shown);
         ledge(card);
         card.spawn(Node { flex_shrink: 0.0, padding: UiRect::vertical(Val::Px(6.0)), ..column(3.0) }).with_children(|table| {
             for stat in &stat_rows(&held.fielded, &shown.fielded, &self.catalog.targets) {

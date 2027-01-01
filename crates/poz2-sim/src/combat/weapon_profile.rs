@@ -18,12 +18,15 @@ pub const PROFILE_CLOSE_M: f32 = 10.0;
 /// At range (m): where line infantry trades shots, short of the 35 m all small arms reach.
 pub const PROFILE_FAR_M: f32 = 30.0;
 /// An automatic weapon that keeps less than this of its damage at [`PROFILE_FAR_M`] is made for
-/// close quarters. In patch 4.0.24336.0 submachine guns keep 0 to 0.07 of it, the assault rifles
-/// 0.11 to 0.40 (Volksgrenadiers' StG 44), and then come the Vickers K (0.48), the BAR (0.49),
-/// the FG 42 (0.60) and the light machine guns (over 1).
-pub const CLOSE_GUN_KEEPS: f32 = 0.45;
+/// close quarters. In patch 4.0.24336.0 submachine guns keep 0 to 0.07 of it and the
+/// Sturmpioneers' StG 44 0.11. The other assault rifles still do their work at medium range and
+/// are standard infantry's: the Panzergrenadiers' StG 44 (0.27), the Obersoldaten's infrared one
+/// (0.36) and the Volksgrenadiers' (0.40). Then come the Vickers K (0.48), the BAR (0.49), the
+/// FG 42 (0.60) and the light machine guns (over 1). The line stands in the middle of the gap
+/// between the Sturmpioneers' rifle and the Panzergrenadiers' (issue #73).
+pub const CLOSE_GUN_KEEPS: f32 = 0.20;
 /// A squad that owes at least this share of its damage close up to such weapons fights close up:
-/// two StG 44 in five Volksgrenadiers bring 0.51, a Captain's own Thompson 0.41 of his section.
+/// a Captain's own Thompson brings 0.41 of what his section does, and they stay riflemen.
 pub const CLOSE_GUNS_SHARE: f32 = 0.45;
 
 /// Every weapon of the squad at full strength, and how many of its soldiers carry it: the slot
@@ -62,8 +65,8 @@ fn falls_short(w: &WeaponStats) -> bool {
     w.range_far < PROFILE_FAR_M && dps(w, PROFILE_CLOSE_M) > 0.0
 }
 
-/// Whether the squad, as it is armed now, fights close up: submachine guns, assault rifles and
-/// flamethrowers. Team weapons and vehicles do not.
+/// Whether the squad, as it is armed now, fights close up: submachine guns, the assault rifles
+/// that fade like them, and flamethrowers. Team weapons and vehicles do not.
 pub fn fights_close_up(sq: &Squad) -> bool {
     if sq.role.is_vehicle() || sq.role.is_team_weapon() {
         return false;
@@ -81,9 +84,8 @@ pub fn fights_close_up(sq: &Squad) -> bool {
 }
 
 /// How near (m) a squad on Smart close-in goes to men on foot. [`close_range_standoff`] knows
-/// the squads that carry short weapons in half their hands. Two StG 44 among five men are fewer
-/// and still do most of the work, so those squads too go to just outside the near band of the
-/// guns they close in for.
+/// the squads that carry short weapons in half their hands. Fewer may still do most of the work,
+/// so those squads too go to just outside the near band of the guns they close in for.
 pub fn smart_standoff(sq: &Squad) -> Option<f32> {
     close_range_standoff(sq).or_else(|| {
         let guns = guns_in_hand(sq).into_iter().map(|(_, w)| w).filter(|w| is_close_gun(w) || falls_short(w));

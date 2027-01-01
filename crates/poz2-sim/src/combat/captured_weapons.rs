@@ -34,10 +34,17 @@ pub fn crew_captured_weapon(gun: &mut Squad, crew_faction: Faction, crew_bp: &Un
 
 /// BUG-409: the OKW Raketenwerfer, the one AT gun retail lets into a building.
 pub fn is_raketenwerfer(sq: &Squad) -> bool {
-    sq.retail_squad.contains("raketenwerfer")
+    sq.retail_squad.contains(RAKETENWERFER)
 }
+
+const RAKETENWERFER: &str = "raketenwerfer";
 
 /// BUG-409: an AT gun that may not garrison: every one but the Raketenwerfer.
 pub fn at_gun_kept_out_of_buildings(sq: &Squad) -> bool {
-    sq.role == crate::SquadRole::AtGun && !is_raketenwerfer(sq)
+    gun_kept_out_of_buildings(sq.role, &sq.retail_squad)
+}
+
+/// [`at_gun_kept_out_of_buildings`] for a unit that nobody has fielded yet.
+pub(crate) fn gun_kept_out_of_buildings(role: crate::SquadRole, retail_squad: &str) -> bool {
+    role == crate::SquadRole::AtGun && !retail_squad.contains(RAKETENWERFER)
 }

@@ -1,6 +1,6 @@
 //! What a unit card says about a unit, as numbers and words, before anything is drawn.
 
-use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_dps_against, fielded_dps_on_foot};
+use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_dps_against, fielded_dps_on_foot, fielded_dps_on_the_move};
 use poz2_sim::penetration_ratio;
 use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats, WeaponStats};
 
@@ -23,9 +23,9 @@ pub(crate) struct Targets {
     pub(super) armor: Vec<(ArmorClass, f32)>,
     /// `(size, front armor)` of a medium tank.
     pub(super) tank: Option<(f32, f32)>,
-    /// What light and heavy cover leave of the hits and of their damage: the `cover_table` of the
-    /// weapons that squads on foot carry.
-    cover: Option<[(f32, f32); 2]>,
+    /// What light cover, heavy cover and a building leave of the hits and of their damage: the
+    /// `cover_table` of the weapons that squads on foot carry.
+    cover: Option<[(f32, f32); 3]>,
 }
 
 impl Targets {
@@ -38,18 +38,20 @@ impl Targets {
         let tank = of(ArmorClass::Medium, |u| u.target_size).zip(of(ArmorClass::Medium, |u| u.armor_front));
         let rifles = || units.iter().filter(|u| !u.role.is_vehicle() && !u.role.is_team_weapon()).map(|u| &u.weapon);
         let behind = |cover: Cover| {
-            let mods = || rifles().map(|w| w.received_cover_mods(false, cover.level()));
+            let mods = || rifles().map(|w| w.received_cover_mods(cover == Cover::Building, cover.level()));
             Some((median(mods().map(|m| m.0).collect())?, median(mods().map(|m| m.1).collect())?))
         };
-        let cover = behind(Cover::Light).zip(behind(Cover::Heavy)).map(|(light, heavy)| [light, heavy]);
+        let all = [Cover::Light, Cover::Heavy, Cover::Building].map(behind);
+        let cover = all.iter().all(Option::is_some).then(|| all.map(Option::unwrap_or_default));
         Self { armor, tank, cover }
     }
 
     /// The share of the hits, and of their damage, that reaches a man behind `cover`.
     pub(super) fn shelter(&self, cover: Cover) -> (f32, f32) {
         match (cover, self.cover) {
-            (Cover::Light, Some([light, _])) => light,
-            (Cover::Heavy, Some([_, heavy])) => heavy,
+            (Cover::Light, Some([light, ..])) => light,
+            (Cover::Heavy, Some([_, heavy, _])) => heavy,
+            (Cover::Building, Some([.., house])) => house,
             _ => (1.0, 1.0),
         }
     }
@@ -61,8 +63,13 @@ pub(super) const SOLDIER: (f32, f32) = (1.0, 1.0);
 /// What a unit does to `(size, armor)` at `dist` m, everything firing. [`SOLDIER`] is the one
 /// target on foot: a weapon's own row against infantry counts there, as it does in a match.
 fn dps_at(unit: &Fielded, target: (f32, f32), dist: f32) -> f32 {
-    let one = if target == SOLDIER { fielded_dps_on_foot } else { fielded_dps_against };
-    unit.arms.iter().map(|(count, w)| *count as f32 * one(w, dist, target.0, target.1)).sum()
+    let one = |w: &WeaponStats| match (unit.moving, target == SOLDIER) {
+        (false, true) => fielded_dps_on_foot(w, dist, target.0, target.1),
+        (false, false) => fielded_dps_against(w, dist, target.0, target.1),
+        (true, true) => fielded_dps_on_the_move(w, dist, target.0 * w.infantry_acc_mult, target.1) * w.infantry_dmg_mult,
+        (true, false) => fielded_dps_on_the_move(w, dist, target.0, target.1),
+    };
+    unit.arms.iter().map(|(count, w)| *count as f32 * one(w)).sum()
 }
 
 /// [`dps_at`] each band of its main weapon.
@@ -242,7 +249,9 @@ pub(crate) fn unit_card(bp: &UnitBlueprintStats, unit: &Fielded, targets: &Targe
     dps.extend(targets.tank.map(|tank| group("AGAINST A MEDIUM TANK", tank)));
     let aimed = dps.iter().any(|group| group.dps.iter().any(|d| *d >= 0.05));
     let area = (!aimed).then(|| {
-        if w.damage > 0.0 && w.aoe_radius > 0.0 {
+        if unit.moving {
+            "Nothing it has fires on the move.".into()
+        } else if w.damage > 0.0 && w.aoe_radius > 0.0 {
             format!("Fires at an area: {} damage within {} m of each shell.", number(w.damage), number(w.aoe_radius))
         } else {
             "No aimed fire of its own.".into()

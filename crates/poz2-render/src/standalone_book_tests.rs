@@ -175,3 +175,21 @@ fn an_archive_that_cannot_be_opened_is_named() {
     let said = words(&mut app);
     assert!(said.iter().any(|line| line.contains("half-loaded.sga")), "{said:?}");
 }
+
+/// Two units fight it out without a match, on the numbers the window has, and the window goes on.
+#[test]
+fn two_units_fight_it_out_without_a_match() {
+    let mut app = app();
+    app.world_mut().resource_scope(|world, mut book: Mut<Encyclopedia>| book.stage_rivals(world.resource::<Shelf>()));
+    frames(&mut app, 2);
+    assert!(app.world().resource::<Encyclopedia>().duel_runs());
+    let begun = Instant::now();
+    while app.world().resource::<Encyclopedia>().duel_runs() {
+        assert!(begun.elapsed().as_secs() < 120, "the duel never ends");
+        app.update();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    frames(&mut app, 3);
+    let said = words(&mut app);
+    assert!(said.iter().any(|line| line.contains("s a fight")), "{said:?}");
+}

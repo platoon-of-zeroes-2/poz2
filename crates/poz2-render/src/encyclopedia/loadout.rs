@@ -12,6 +12,8 @@ use poz2_sim::combat::flamethrowers::sapper_flamethrower;
 use poz2_sim::combat::weapon_pickups::DEFAULT_PICKUP_SLOT_CAP;
 use poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad;
 use poz2_sim::doctrine::sbps_stem;
+use poz2_sim::duel_sim::buffs::{BuffOption, BuffSource};
+use poz2_sim::duel_sim::{DuelCover, DuelSide, goes_indoors};
 use poz2_sim::protocol::RetailUnitIdentity;
 use poz2_sim::squad_kits::{RetailAbilitySpec, RetailSquadKit, RetailSquadUpgradeSpec, UpgradeArchetype};
 use poz2_sim::squads::conditional_passives::{ConditionalPassive, PassiveWhen, Standing, passives_of, sum_of};
@@ -94,7 +96,7 @@ pub(super) struct UpgradeOption {
     /// What it does to the sight of a unit that has come to a halt.
     halted: VetRankModifiers,
     /// What it does in cover, and out of it.
-    covered: [VetRankModifiers; 2],
+    pub(super) covered: [VetRankModifiers; 2],
     /// The gun every soldier (or the vehicle) fires instead of its own.
     pub(super) main: Option<WeaponStats>,
     /// Further weapons: how many of each.
@@ -345,14 +347,17 @@ pub(super) fn gains_of(m: &VetRankModifiers) -> Vec<(Part, String)> {
     mult(Body, m.rotation_mult, "turn rate");
     mult(Body, m.sight_mult, "sight");
     mult(Body, m.capture_rate_mult, "capture rate");
+    mult(Body, m.live.received_suppression_mult, "suppression taken");
     mult(Body, m.squad_cost_mp_mult, "reinforcement cost");
     mult(Body, m.received_xp_mult, "experience gained");
     mult(Reinforce, m.reinforce_radius_mult, "reinforcement radius");
     for (part, v, what) in [
         (Gun, m.damage_add, "damage"),
+        (Gun, m.live.penetration_add, "penetration"),
         (Gun, m.range_add, "m range"),
         (Body, m.bonus_hp, "HP"),
         (Body, m.armor_add, "armor"),
+        (Body, m.live.speed_add, "m/s speed"),
         (Body, m.sight_add, "m sight"),
         (Body, m.detect_camo_add, "m camouflage detection"),
     ] {
@@ -360,6 +365,10 @@ pub(super) fn gains_of(m: &VetRankModifiers) -> Vec<(Part, String)> {
             let sign = if v > 0.0 { "+" } else { "" };
             out.push((part, format!("{sign}{} {what}", number(v))));
         }
+    }
+    // A round of suppression is a small figure: one decimal would round it away.
+    if m.live.suppression_add.abs() > 1e-4 {
+        out.push((Gun, format!("{:+.3} suppression a round", m.live.suppression_add)));
     }
     out
 }
@@ -591,6 +600,68 @@ fn kit_option(
     fit
 }
 
+/// Something that can be switched on for a unit: an ability of its own, or what an officer, a
+/// commander or a unit beside it gives it. Each is one the simulation runs
+/// ([`poz2_sim::duel_sim::buffs`]).
+#[derive(Debug, Clone)]
+pub(super) struct Buff {
+    pub(super) option: BuffOption,
+    /// The gun it mounts, when it is another shell or belt.
+    gun: Option<WeaponStats>,
+}
+
+pub(super) fn buffs_of(stats: &ArmyStatsDb, options: Vec<BuffOption>) -> Vec<Buff> {
+    let gun = |option: &BuffOption| option.parts.iter().find_map(|p| p.gun).and_then(|stem| slot_weapon(stats, stem));
+    options.into_iter().take(u32::BITS as usize).map(|option| Buff { gun: gun(&option), option }).collect()
+}
+
+impl Buff {
+    /// Who gives it, where that is not the unit itself.
+    pub(super) fn giver(&self) -> Option<String> {
+        let rank = if self.option.vet > 0 { format!(", Vet {}", self.option.vet) } else { String::new() };
+        match &self.option.source {
+            BuffSource::Own => None,
+            BuffSource::Squad(name) => Some(format!("{name}{rank}")),
+            BuffSource::Order => Some("Commander".into()),
+            BuffSource::Aura => Some("Near one of its own".into()),
+        }
+    }
+
+    /// What tells it from another one of `list` with its name: the officer, or his rank where it is
+    /// the same one.
+    pub(super) fn told_apart(&self, list: &[Self]) -> Option<String> {
+        let twin = list.iter().find(|b| b.option.name == self.option.name && b.option.key != self.option.key)?;
+        if twin.option.source == self.option.source { Some(format!("Vet {}", self.option.vet)) } else { self.giver() }
+    }
+
+    /// How long it lasts.
+    pub(super) fn lasts(&self) -> Option<String> {
+        (self.option.secs > 0.0).then(|| format!("{} s", number(self.option.secs)))
+    }
+
+    /// What it changes on a unit of veterancy `vet`, in words.
+    pub(super) fn words(&self, vet: u8) -> String {
+        let say = |mods: &VetRankModifiers| gains_of(mods).into_iter().map(|(_, words)| words).collect::<Vec<_>>();
+        let mut out = say(&self.option.mods(vet));
+        out.extend(self.gun.as_ref().filter(|_| self.option.gun(vet).is_some()).map(|gun| {
+            format!("fires {}, {} damage a hit, {} penetration", weapon_name(gun), number(gun.damage), number(gun.pen_near))
+        }));
+        let mut foe = VetRankModifiers::default();
+        for part in self.option.foe.iter().filter(|p| vet >= p.vet) {
+            foe.combine(&part.mods);
+        }
+        let foe = say(&foe);
+        if !foe.is_empty() {
+            let whom = if self.option.foe_vehicles { "an enemy vehicle" } else { "the enemy" };
+            out.push(format!("on {whom}: {}", foe.join(", ")));
+        }
+        if self.option.still {
+            out.push("the unit stays where it is".into());
+        }
+        out.join(", ")
+    }
+}
+
 /// What the soldiers stand behind.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Cover {
@@ -598,6 +669,8 @@ pub(crate) enum Cover {
     Open,
     Light,
     Heavy,
+    /// Inside a building: a switch of its own, beside the other three.
+    Building,
 }
 
 impl Cover {
@@ -608,6 +681,7 @@ impl Cover {
             Self::Open => "OPEN",
             Self::Light => "LIGHT",
             Self::Heavy => "HEAVY",
+            Self::Building => "IN A BUILDING",
         }
     }
 
@@ -616,7 +690,16 @@ impl Cover {
         match self {
             Self::Open => CoverLevel::Open,
             Self::Light => CoverLevel::Light,
-            Self::Heavy => CoverLevel::Heavy,
+            Self::Heavy | Self::Building => CoverLevel::Heavy,
+        }
+    }
+
+    fn staged(self) -> DuelCover {
+        match self {
+            Self::Open => DuelCover::Open,
+            Self::Light => DuelCover::Light,
+            Self::Heavy => DuelCover::Heavy,
+            Self::Building => DuelCover::Building,
         }
     }
 }
@@ -624,6 +707,11 @@ impl Cover {
 /// Soldiers who can get behind something: a hull and an emplacement stand as they are.
 pub(super) fn takes_cover(unit: &UnitBlueprintStats) -> bool {
     !unit.role.is_vehicle() && !stays_put(unit)
+}
+
+/// Whether the unit can keep moving while it fights, or at least be moved.
+pub(super) fn moves(unit: &UnitBlueprintStats) -> bool {
+    !stays_put(unit) && unit.speed > 0.0
 }
 
 /// What the reader has set on one unit card.
@@ -643,6 +731,12 @@ pub(crate) struct Loadout {
     /// Conscripts among the soldiers.
     pub(super) merged: u8,
     pub(super) cover: Cover,
+    /// Bit `n`: the `n`-th of the unit's own buffs is on.
+    pub(super) buffs: u32,
+    /// The same of what others give it.
+    pub(super) support: u32,
+    /// It keeps moving.
+    pub(super) moving: bool,
 }
 
 /// One click on the calculator.
@@ -661,11 +755,82 @@ pub(crate) enum LoadChange {
     Crew(u16),
     MoreMerged,
     FewerMerged,
+    /// One of the unit's own buffs, on or off.
+    Buff(u8),
+    /// One that others give it.
+    Support(u8),
+    Moving(bool),
+}
+
+/// Whether bit `at` of `bits` is set.
+fn bit(bits: u32, at: usize) -> bool {
+    at < u32::BITS as usize && bits & (1 << at) != 0
 }
 
 impl Loadout {
     pub(super) fn has(&self, at: usize) -> bool {
-        at < u32::BITS as usize && self.upgrades & (1 << at) != 0
+        bit(self.upgrades, at)
+    }
+
+    pub(super) fn buffed(&self, at: usize) -> bool {
+        bit(self.buffs, at)
+    }
+
+    pub(super) fn supported(&self, at: usize) -> bool {
+        bit(self.support, at)
+    }
+
+    /// The buffs in force: its own, then those of others.
+    pub(super) fn switched_on<'a>(&'a self, unit: &'a UnitEntry) -> impl Iterator<Item = &'a Buff> {
+        let own = unit.buffs.iter().enumerate().filter(|(at, _)| self.buffed(*at));
+        own.chain(unit.support.iter().enumerate().filter(|(at, _)| self.supported(*at))).map(|(_, buff)| buff)
+    }
+
+    /// How many of the settings of the ADVANCED tab are not as the unit comes.
+    pub(super) fn advanced(&self) -> u32 {
+        let guns = self.pickups.iter().map(|n| u32::from(*n)).sum::<u32>();
+        guns + self.support.count_ones() + u32::from(self.moving) + u32::from(self.cover == Cover::Building)
+    }
+
+    /// Why the unit's own buff `at` cannot be switched on now.
+    pub(super) fn buff_barred(&self, unit: &UnitEntry, at: usize) -> Option<String> {
+        let option = &unit.buffs.get(at)?.option;
+        if option.vet > self.vet {
+            return Some(format!("needs Vet {}", option.vet));
+        }
+        gates_shut(unit, self, &option.gates, &option.forbidden).map(|shut| match shut {
+            AbilityState::Barred(why) => why,
+            AbilityState::Needs(what) => format!("needs {what}"),
+            AbilityState::Ready | AbilityState::Vet(_) => String::new(),
+        })
+    }
+
+    /// The first upgrade that lets a unit of veterancy `vet` use its buff `at`, when that waits for
+    /// one.
+    pub(super) fn upgrade_for(unit: &UnitEntry, catalog: &Catalog, vet: u8, at: usize) -> Option<u8> {
+        let with = |upgrade: u8| {
+            let mut load = Self { vet, ..Self::default() };
+            load.change(LoadChange::Upgrade(upgrade), unit, catalog);
+            load
+        };
+        (0..unit.options.len() as u8).find(|upgrade| with(*upgrade).buff_barred(unit, at).is_none())
+    }
+
+    /// The unit as it is set up here, for a fight in the simulation.
+    pub(super) fn duellist(&self, unit: &UnitEntry, catalog: &Catalog) -> DuelSide {
+        let held = self.pickups.iter().zip(&PICKUPS);
+        DuelSide {
+            vet: self.vet,
+            upgrades: self.fitted(unit).map(|o| o.stem.clone()).collect(),
+            pickups: held.flat_map(|(n, pickup)| std::iter::repeat_n(pickup.stem.to_string(), usize::from(*n))).collect(),
+            fallen: u32::from(self.fallen),
+            merged: u32::from(self.merged),
+            crew: self.crew_of(catalog).map(|crew| crew.unit.clone()),
+            cover: self.cover.staged(),
+            buffs: self.switched_on(unit).map(|buff| buff.option.key.clone()).collect(),
+            moving: self.moving,
+            ..DuelSide::stock(unit.army, unit.unit.clone())
+        }
     }
 
     pub(super) fn fitted<'a>(&'a self, unit: &'a UnitEntry) -> impl Iterator<Item = &'a UpgradeOption> {
@@ -790,7 +955,45 @@ impl Loadout {
                 }
             }
             LoadChange::ClearPickups => self.pickups = Default::default(),
-            LoadChange::Cover(cover) => self.cover = cover,
+            LoadChange::Cover(cover) => {
+                self.cover = cover;
+                self.moving &= cover != Cover::Building;
+            }
+            LoadChange::Buff(at) => {
+                let at = at as usize;
+                if self.buffed(at) {
+                    self.buffs &= !(1 << at);
+                } else if let Some(buff) = unit.buffs.get(at).filter(|_| self.buff_barred(unit, at).is_none()) {
+                    self.buffs |= 1 << at;
+                    self.moving &= !buff.option.still;
+                }
+            }
+            LoadChange::Support(at) => {
+                let at = at as usize;
+                if self.supported(at) {
+                    self.support &= !(1 << at);
+                } else if let Some(buff) = unit.support.get(at) {
+                    for (i, _) in unit.support.iter().enumerate().filter(|(_, other)| other.option.same_order(&buff.option)) {
+                        self.support &= !(1 << i);
+                    }
+                    self.support |= 1 << at;
+                    self.moving &= !buff.option.still;
+                }
+            }
+            LoadChange::Moving(moving) => {
+                self.moving = moving && moves(&unit.unit);
+                if self.moving {
+                    if self.cover == Cover::Building {
+                        self.cover = Cover::Open;
+                    }
+                    // Nobody digs in and walks on.
+                    for (bits, list) in [(&mut self.buffs, &unit.buffs), (&mut self.support, &unit.support)] {
+                        for (at, _) in list.iter().enumerate().filter(|(_, buff)| buff.option.still) {
+                            *bits &= !(1 << at);
+                        }
+                    }
+                }
+            }
             LoadChange::MoreModels => self.fallen = self.fallen.saturating_sub(1),
             LoadChange::FewerModels => self.fallen = self.fallen.saturating_add(1),
             LoadChange::CrewArmy(army) => {
@@ -812,9 +1015,11 @@ impl Loadout {
         if !unit.unit.role.is_team_weapon() {
             (self.crew, self.crew_army) = (None, None);
         }
-        if !takes_cover(&unit.unit) {
+        let roofless = self.cover == Cover::Building && !goes_indoors(&unit.unit);
+        if !takes_cover(&unit.unit) || roofless {
             self.cover = Cover::Open;
         }
+        self.moving &= moves(&unit.unit);
         // One flamethrower or sweeper: what was fitted stays, what lies on the ground can wait.
         let most = u8::from(takes_pickups(unit) && !self.fitted(unit).any(UpgradeOption::specialist));
         self.pickups[flamethrower()] = self.pickups[flamethrower()].min(most);
@@ -826,6 +1031,14 @@ impl Loadout {
                 if why.is_some_and(|why| why.starts_with("needs") || why == ONE_SPECIALIST) {
                     *self = rest;
                 }
+            }
+        }
+        for at in 0..u32::BITS as usize {
+            if self.buffed(at) && (at >= unit.buffs.len() || self.buff_barred(unit, at).is_some()) {
+                self.buffs &= !(1 << at);
+            }
+            if self.supported(at) && at >= unit.support.len() {
+                self.support &= !(1 << at);
             }
         }
         // Weapons that no longer have a slot are dropped, the last kind first.
@@ -963,22 +1176,28 @@ pub(super) enum AbilityState {
 }
 
 pub(super) fn ability_state(unit: &UnitEntry, load: &Loadout, ability: &RetailAbilitySpec) -> AbilityState {
-    let off = |o: &&UpgradeOption| ability.forbidden.iter().any(|f| f.strip_prefix("squad:") == Some(o.stem.as_str()));
-    if let Some(option) = load.fitted(unit).find(off) {
-        return AbilityState::Barred(format!("not with the {}", option.name));
+    let shut = gates_shut(unit, load, &ability.gates, &ability.forbidden);
+    match shut {
+        Some(AbilityState::Barred(why)) => AbilityState::Barred(why),
+        _ if ability.vet_required > load.vet => AbilityState::Vet(ability.vet_required),
+        shut => shut.unwrap_or(AbilityState::Ready),
     }
-    if ability.vet_required > load.vet {
-        return AbilityState::Vet(ability.vet_required);
-    }
-    let kin = |gate: &String| {
-        let stem = gate.strip_prefix("squad:")?;
-        unit.options.iter().position(|o| o.stem == stem)
+}
+
+/// What the fitted upgrades leave shut of something with these `gates` and `forbidden`: an
+/// upgrade that bars it, or else one of those it asks for, itself or for the gun it hands out.
+fn gates_shut(unit: &UnitEntry, load: &Loadout, gates: &[String], forbidden: &[String]) -> Option<AbilityState> {
+    let means = |gate: &String, o: &UpgradeOption| match gate.split_once(':') {
+        Some(("squad", stem)) => o.stem == stem,
+        Some(("slot", item)) => o.grants.iter().any(|g| g == item),
+        _ => false,
     };
-    let asked: Vec<usize> = ability.gates.iter().filter_map(kin).collect();
-    if !asked.is_empty() && !asked.iter().any(|at| load.has(*at)) {
-        return AbilityState::Needs(unit.options[asked[0]].name.clone());
+    if let Some(option) = load.fitted(unit).find(|o| forbidden.iter().any(|f| means(f, o))) {
+        return Some(AbilityState::Barred(format!("not with the {}", option.name)));
     }
-    AbilityState::Ready
+    let asked = || (0..unit.options.len()).filter(|at| gates.iter().any(|gate| means(gate, &unit.options[*at])));
+    let first = asked().next()?;
+    (!asked().any(|at| load.has(at))).then(|| AbilityState::Needs(unit.options[first].name.clone()))
 }
 
 /// A passive of the unit, and what it does as the unit stands.
@@ -1060,6 +1279,8 @@ pub(super) struct Fielded {
     pub(super) speed: f32,
     /// An emplacement: it never leaves the place it was built on.
     pub(super) immobile: bool,
+    /// It fires on the move, if it can.
+    pub(super) moving: bool,
     pub(super) sight: f32,
     /// What it sees once it has come to a halt, where that is another figure.
     pub(super) sight_halted: Option<f32>,
@@ -1076,21 +1297,39 @@ pub(super) struct Fielded {
     pub(super) passives: Vec<PassiveLine>,
 }
 
-/// `w` in the hands of a squad with the bonuses `m`; a flat damage bonus is the main gun's.
-fn drilled(w: &WeaponStats, m: &VetRankModifiers, main: bool) -> WeaponStats {
+/// Whose hands a weapon is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mount {
+    Main,
+    /// A soldier's slot weapon.
+    Slot,
+    /// A vehicle's other guns.
+    Hull,
+}
+
+/// `w` of a squad with the bonuses `m`, as the simulation gives them out: everything that reshapes
+/// the gun itself is the main gun's, and a hull's other guns share the damage.
+fn drilled(w: &WeaponStats, m: &VetRankModifiers, mount: Mount, moving: bool) -> WeaponStats {
     let mut w = w.clone();
-    w.damage = w.damage * m.damage_mult + if main { m.damage_add } else { 0.0 };
-    for acc in [&mut w.acc_near, &mut w.acc_mid, &mut w.acc_far] {
-        *acc *= m.accuracy_mult;
+    if mount != Mount::Slot {
+        w.damage = (w.damage + if mount == Mount::Main { m.damage_add } else { 0.0 }) * m.damage_mult;
     }
+    let accuracy = m.accuracy_mult * if moving { m.moving_accuracy_mult } else { 1.0 };
+    for acc in [&mut w.acc_near, &mut w.acc_mid, &mut w.acc_far] {
+        *acc *= accuracy;
+    }
+    let more = if mount == Mount::Main { m.live.penetration_add } else { 0.0 };
     for pen in [&mut w.pen_near, &mut w.pen_mid, &mut w.pen_far] {
-        *pen *= m.penetration_mult;
+        *pen = (*pen + more) * m.penetration_mult;
     }
     w.cooldown_secs *= m.cooldown_mult;
     w.reload_secs *= m.reload_mult;
+    w.suppression_per_shot *= m.suppression_mult;
+    if mount != Mount::Main {
+        return w;
+    }
     w.burst_duration_secs *= m.burst_length_mult;
     w.burst_rate_of_fire *= m.burst_rof_mult;
-    w.suppression_per_shot *= m.suppression_mult;
     let far = m.weapon_range(w.range_far);
     if (far - w.range_far).abs() > 0.01 {
         // The bands stay where they are: it only reaches further.
@@ -1113,8 +1352,10 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     // What the squad's passives and its cover come to as it stands.
     let (models, max_models) = (load.models(unit, catalog), load.max_models(unit, catalog));
     let gun = load.fitted(unit).filter_map(|o| o.main.as_ref()).last().unwrap_or(&bp.weapon);
+    let loaded = load.switched_on(unit).filter(|buff| buff.option.gun(load.vet).is_some()).filter_map(|buff| buff.gun.as_ref()).last();
+    let gun = loaded.unwrap_or(gun);
     let in_cover = load.cover != Cover::Open;
-    let standing = Standing { vet: load.vet, members: models as u8, in_cover, halted: true };
+    let standing = Standing { vet: load.vet, members: models as u8, in_cover, halted: !load.moving };
     let list = passives_of(sbps_stem(&bp.retail_squad), &gun.weapon_stem, |stem| load.fitted(unit).any(|o| o.stem == stem));
     let mut passives = passive_lines(unit, &list, &standing, max_models - models);
     let mut now = sum_of(&list, &standing);
@@ -1135,6 +1376,12 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
             }
         }
     }
+    for buff in load.switched_on(unit) {
+        now.combine(&buff.option.mods(load.vet));
+        let from = [buff.giver(), buff.lasts()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let name = if from.is_empty() { buff.option.name.clone() } else { format!("{} ({from})", buff.option.name) };
+        passives.push(PassiveLine { name, words: buff.words(load.vet), on: true, ability: "" });
+    }
     let shelter = if takes_cover(bp) { catalog.targets.shelter(load.cover) } else { (1.0, 1.0) };
 
     for option in load.fitted(unit) {
@@ -1148,7 +1395,9 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
             *sum += part;
         }
         fits.combine(m);
-        halted.combine(&option.halted);
+        if !load.moving {
+            halted.combine(&option.halted);
+        }
         let counted = [(&option.halted, AT_A_HALT), (&option.covered[0], IN_COVER), (&option.covered[1], OUT_OF_COVER)];
         let shown: Vec<String> =
             counted.into_iter().flat_map(|(mods, when)| gains_of(mods).into_iter().map(move |(_, words)| format!("{words} ({when})"))).collect();
@@ -1166,8 +1415,11 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     sight = vet.sight_radius(sight);
     hp = hp * now.max_hp_mult + now.bonus_hp;
     armor = (now.armor(armor.0), now.armor(armor.1));
-    speed *= now.speed_mult;
+    speed = speed * now.speed_mult + now.live.speed_add;
     sight = now.sight_radius(sight);
+    if load.moving {
+        size *= vet.moving_received_accuracy_mult * now.moving_received_accuracy_mult;
+    }
 
     let mut squad_hp = hp * models as f32;
     if load.merged > 0 && models > 1 {
@@ -1200,7 +1452,7 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         all.combine(&now);
         all
     };
-    let main = drilled(gun, &drill, true);
+    let main = drilled(gun, &drill, Mount::Main, load.moving);
     let mut arms: Vec<(u32, WeaponStats)> = Vec::new();
     for (at, count) in load.pickups.iter().enumerate().filter(|(_, n)| **n > 0) {
         arms.extend(catalog.pickups[at].iter().map(|(w, _)| (u32::from(*count), w.clone())));
@@ -1221,13 +1473,22 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     } else {
         hands = 1;
     }
-    if !load.fitted(unit).any(|o| o.strips) {
+    let mut hull: Vec<(u32, WeaponStats)> = Vec::new();
+    if bp.role.is_vehicle() {
+        std::mem::swap(&mut hull, &mut arms);
+    }
+    if !load.fitted(unit).any(|o| o.strips) && !drill.live.secondaries_disarmed {
         // One that has to be bought is not part of the unit as it arrives.
-        arms.extend(bp.secondary_weapons.iter().filter(|w| w.required_upgrade.is_none()).map(|w| (1, w.weapon.clone())));
+        hull.extend(bp.secondary_weapons.iter().filter(|w| w.required_upgrade.is_none()).map(|w| (1, w.weapon.clone())));
     }
     let mut fire = vec![(hands, main.clone())];
-    fire.extend(arms.into_iter().map(|(count, w)| (count, drilled(&w, &drill, false))));
-    fire.retain(|(count, w)| *count > 0 && w.damage > 0.0);
+    let mounts = [(arms, Mount::Slot), (hull, Mount::Hull)];
+    fire.extend(mounts.into_iter().flat_map(|(arms, mount)| arms.into_iter().map(move |arm| (arm, mount))).map(|((count, w), mount)| {
+        (count, drilled(&w, &drill, mount, load.moving))
+    }));
+    // A crew that carries its gun along does not fire it.
+    let packed = load.moving && bp.role.is_team_weapon();
+    fire.retain(|(count, w)| *count > 0 && w.damage > 0.0 && !packed);
     Fielded {
         models,
         max_models,
@@ -1238,6 +1499,7 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         damage_taken: vet.received_damage_mult * fits.received_damage_mult * now.received_damage_mult * shelter.1,
         speed,
         immobile: stays_put(bp),
+        moving: load.moving,
         sight,
         sight_halted: Some(halted.sight_radius(sight)).filter(|far| (far - sight).abs() > 0.05),
         cost,

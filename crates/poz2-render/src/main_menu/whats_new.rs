@@ -12,15 +12,15 @@ use crate::ui_button::Interaction;
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.99.2";
+const RELEASE: &str = "v0.99.3";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Multi-Faction Random Queue", "Check multiple Allied or Axis armies in the War Room to roll one at match start."),
-    ("AI Rank Bracket Selector", "Pick vs. AI difficulty with 1-5, 6-10, 11-15 & 16-20 brackets in the War Room."),
-    ("SMG / CQC Infantry Stance", "Separate default stance for close-quarters squads, auto-switching on SMG upgrades."),
-    ("AI Teammate Ping Orders", "Direct allied AI with Attack, Defend & Capture pings, plus team stance & chat acks."),
-    ("Mod-Friendly Weapon Detection", "CQC squads are classified from live weapon DPS curves, never hardcoded unit names."),
+    ("Instant Unit Duel Simulator", "Fight any two units 20 times in Encyclopedia Compare, from 5m to 50m or closing in."),
+    ("Standard & Advanced Tabs", "A unit's own abilities in Standard; pickups, garrison, moving & auras in Advanced."),
+    ("Exact War Room AI Ranks", "Lock any AI rank from 1 to 20, or a range like 18-20, alongside the four brackets."),
+    ("StG 44 Medium-Range Stance", "Panzergrenadiers, Volks & Obers StG squads hold range; Sturmpioneers & SMGs close in."),
+    ("Every Theme & Standalone", "The duel simulator and tabs work in all 3 UI themes and with --encyclopedia."),
 ];
 
 /// One button of the link strip.

@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_map::MapCatalogEntry;
 use poz2_net::{
-    AI_BRACKETS, DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_DIRECT_MESSAGE_CHARS, MAX_PARTY, MatchKind, MatchListing, MatchPlayer,
+    DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_DIRECT_MESSAGE_CHARS, MAX_PARTY, MatchKind, MatchListing, MatchPlayer,
     MatchRecord, MatchStatus, PARTY_CODE_LEN, PartyMember, PartyView, SearchOptions, TeamSize, faction_label, normalize_party_code,
     position_label, session_addr_on, split_tag,
 };
@@ -35,7 +35,7 @@ use crate::lobby::online::{
     AiLevelRow, BAD, BrowserRow, GOOD, M78Button, M78Text, OFF_BG, OnlineState, STOP_BG, VETO_BUTTONS, ask_own_card, chosen,
     ensure_matchmaker, keep_matchmaker, look_up_card, map_title, other_side, refresh_browser, request_session, search_begins, send_mm,
 };
-use crate::lobby::war_room::{bracket_label, segment};
+use crate::lobby::war_room::{segment, spawn_ranks};
 use crate::lobby::friends_ui::{self, Covers, DrawerTab, FriendsState, leave_other_fields};
 use crate::lobby::widgets::{button, row, set_color, set_text, text};
 use crate::lobby::{
@@ -1127,11 +1127,7 @@ fn spawn_party_search(v: &mut ChildSpawnerCommands<'_>) {
         r.spawn((AiLevelRow, Node { display: Display::None, ..default() }))
             .with_children(|level| text(level, "", 15.0, MUTED, None, (M78Text::AmAiLevel, Face::Strong)));
     });
-    v.spawn((AiLevelRow, Node { display: Display::None, ..row(2.0) })).with_children(|r| {
-        for i in 0..AI_BRACKETS {
-            segment(r, M78Button::AmAiBracket(i as u8), &bracket_label(i), Val::Auto, 28.0, 17.0);
-        }
-    });
+    v.spawn((AiLevelRow, Node { display: Display::None, ..row(2.0) })).with_children(|r| spawn_ranks(r, false));
     v.spawn(row(4.0)).with_children(|r| {
         for (side, label, width) in [(Side::Allies, "ALLIES", 84.0), (Side::Axis, "AXIS", 64.0)] {
             segment(r, M78Button::AmSide(side), label, Val::Px(width), 34.0, 20.0);
@@ -1502,15 +1498,15 @@ pub(crate) fn find_party_match(online: &mut OnlineState) {
 fn party_search(online: &OnlineState) -> DirectoryMsg {
     let vetoes = online.vetoes_of(online.am_mode).to_vec();
     let extra_modes: Vec<TeamSize> = online.modes().into_iter().filter(|mode| *mode != online.am_mode).collect();
-    let also_vs_ai = online.am_also_ai.then(|| online.am_ai_brackets.stand_in());
+    let also_vs_ai = online.am_also_ai.then(|| online.am_ai_levels.stand_in());
     let options = online.search_options();
     if options != SearchOptions::default() {
-        let vs_ai = online.am_vs_ai.then(|| online.am_ai_brackets.stand_in());
+        let vs_ai = online.am_vs_ai.then(|| online.am_ai_levels.stand_in());
         // Against the AI alone there is one queue, the party's own.
         let (extra_modes, also_vs_ai) = if vs_ai.is_some() { (Vec::new(), None) } else { (extra_modes, also_vs_ai) };
         DirectoryMsg::PartySearchWith { vetoes, extra_modes, also_vs_ai, vs_ai, options }
     } else if online.am_vs_ai {
-        DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty: online.am_ai_brackets.stand_in() }
+        DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty: online.am_ai_levels.stand_in() }
     } else if extra_modes.is_empty() && also_vs_ai.is_none() {
         DirectoryMsg::PartyQueue { vetoes }
     } else {
@@ -2358,7 +2354,7 @@ pub(crate) mod tests {
         friend.send(DirectoryMsg::PartyReady { ready: true }).unwrap();
         run_until(&mut app, "Ben is ready", |app| online(app).social.party.as_ref().is_some_and(|p| p.blocked.is_none()));
         online(&mut app).am_vs_ai = true;
-        online(&mut app).am_ai_brackets = poz2_net::AiBrackets::of_level(20);
+        online(&mut app).am_ai_levels = poz2_net::AiLevels::span(18, 20);
         settle(&mut app);
         click(&mut app, SocialButton::PartyFind);
         run_until(&mut app, "the search", |app| online(app).can_launch_with_ai());
@@ -2373,7 +2369,7 @@ pub(crate) mod tests {
         let levels: Vec<Option<u8>> = peer.lobby().unwrap().seats.iter().map(|s| s.ai_difficulty).collect();
         let computers: Vec<u8> = levels.iter().flatten().copied().collect();
         assert_eq!(computers.len(), 4, "{levels:?}");
-        assert!(computers.iter().all(|level| *level == computers[0] && (16..=20).contains(level)), "{levels:?}");
+        assert!(computers.iter().all(|level| *level == computers[0] && (18..=20).contains(level)), "{levels:?}");
     }
 
     /// Without a server the panel explains and stays usable.

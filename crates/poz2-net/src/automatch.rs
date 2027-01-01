@@ -24,7 +24,7 @@
 //! the mean of their ratings, and which of them the player gets is drawn when the match is made.
 //!
 //! A search against the AI ([`AutomatchRequest::vs_ai`]) never meets the others: players of one
-//! side who would take the same level ([`AiBrackets`]) play together, and once their team is full, or the first of them
+//! side who would take the same level ([`AiLevels`]) play together, and once their team is full, or the first of them
 //! has waited [`AutomatchConfig::vs_ai_fill_ms`], the AI takes every place left.
 //!
 //! Players whose match was called off by somebody else come back to the front
@@ -46,7 +46,7 @@ use poz2_sim::AiLevel;
 use poz2_version::{same_name, split_tag, tag_is_of, tell_apart};
 use serde::{Deserialize, Serialize};
 
-use crate::ai_brackets::{AiBrackets, draw_level};
+use crate::ai_brackets::{AiBrackets, AiLevels};
 use crate::draft::{MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool, splitmix64};
 use crate::ladder::{LADDER_FACTIONS, Rated, faction_is_allied, normalize_faction};
 use crate::stats_check::clean_hash;
@@ -85,9 +85,10 @@ pub struct AutomatchRequest {
     /// [`AutomatchSearch::axis_pool`]; it is never on the wire.
     #[serde(skip)]
     pub pool: Vec<PoolArmy>,
-    /// The levels the player would take, from [`SearchOptions::ai_brackets`] in the same way.
+    /// The levels the player would take, from [`SearchOptions::ai_levels`] in the same way. Empty:
+    /// `ai_difficulty`.
     #[serde(skip)]
-    pub ai_brackets: AiBrackets,
+    pub ai_levels: AiLevels,
 }
 
 /// One of the armies a player may be given.
@@ -141,7 +142,7 @@ impl Default for AutomatchRequest {
             vs_ai: false,
             ai_difficulty: default_ai_difficulty(),
             pool: Vec::new(),
-            ai_brackets: AiBrackets::NONE,
+            ai_levels: AiLevels::NONE,
         }
     }
 }
@@ -189,24 +190,49 @@ pub struct SearchOptions {
     /// Watch Live list and to turn spectators away.
     #[serde(default = "default_true")]
     pub allow_spectators: bool,
-    /// Issue #116: for a search against the AI, the levels to draw from. Empty: the one level of
-    /// [`AutomatchRequest::ai_difficulty`] or [`AutomatchSearch::also_vs_ai`], which is also what a
-    /// server from before v0.99.2 goes by.
+    /// Issue #116: for a search against the AI, the levels to draw from, as a server of v0.99.2
+    /// takes them: the brackets that are in [`Self::ai_level_mask`] from end to end. Read only
+    /// where there is no mask. Empty: the one level of [`AutomatchRequest::ai_difficulty`] or
+    /// [`AutomatchSearch::also_vs_ai`], which is also what a server from before v0.99.2 goes by.
     #[serde(default, skip_serializing_if = "AiBrackets::is_empty")]
     pub ai_brackets: AiBrackets,
+    /// The same levels one by one, since v0.99.3. [`Self::with_ai_levels`] says both.
+    #[serde(default, skip_serializing_if = "AiLevels::is_empty")]
+    pub ai_level_mask: AiLevels,
 }
 
 fn default_true() -> bool {
     true
 }
 
+/// The levels one by one, or from a build of v0.99.2 its brackets.
+fn said_levels(mask: AiLevels, brackets: AiBrackets) -> AiLevels {
+    if mask.is_empty() { brackets.into() } else { mask }
+}
+
 impl Default for SearchOptions {
     fn default() -> Self {
-        Self { mode_vetoes: Vec::new(), allow_spectators: true, ai_brackets: AiBrackets::NONE }
+        Self {
+            mode_vetoes: Vec::new(),
+            allow_spectators: true,
+            ai_brackets: AiBrackets::NONE,
+            ai_level_mask: AiLevels::NONE,
+        }
     }
 }
 
 impl SearchOptions {
+    /// With these levels to draw the AI's from, said to servers of every version. The one level
+    /// beside the options is [`AiLevels::stand_in`].
+    pub fn with_ai_levels(self, levels: AiLevels) -> Self {
+        Self { ai_brackets: levels.whole_brackets(), ai_level_mask: levels, ..self }
+    }
+
+    /// The levels to draw from, whichever version named them. Empty: the one level said elsewhere.
+    pub fn ai_levels(&self) -> AiLevels {
+        said_levels(self.ai_level_mask, self.ai_brackets)
+    }
+
     /// The vetoes chosen for `mode` alone, checked against its pool. `None` without an entry.
     fn vetoes_for(&self, mode: TeamSize) -> Result<Option<Vec<String>>, String> {
         let mut entries = self.mode_vetoes.iter().filter(|(of, _)| *of == mode).peekable();
@@ -325,7 +351,7 @@ impl AutomatchSearch {
                     faction,
                     vetoes: struck.clone(),
                     pool: pool.into_iter().map(|faction| PoolArmy { faction, elo: None }).collect(),
-                    ai_brackets: extra.ai_brackets,
+                    ai_levels: extra.ai_levels(),
                     ..self.request.clone()
                 });
             }
@@ -401,11 +427,12 @@ pub struct QueuedPlayer {
     /// Empty when `faction` is the only one. Then `elo` is the mean of theirs.
     #[serde(default)]
     pub pool: Vec<PoolArmy>,
-    /// Searching for a match against the AI of this level, or of one of `ai_brackets`.
+    /// Searching for a match against the AI, of this level or another of `ai_levels`.
     #[serde(default)]
     pub ai_difficulty: Option<u8>,
+    /// The levels of the AI the player would take. None for an entry that looks for players.
     #[serde(default)]
-    pub ai_brackets: AiBrackets,
+    pub ai_levels: AiLevels,
     /// Do not wait for more players against the AI.
     #[serde(default)]
     pub launch_now: bool,
@@ -439,11 +466,6 @@ impl QueuedPlayer {
             (Some(mine), Some(theirs)) => mine.eq_ignore_ascii_case(theirs),
             _ => same_name(&self.name, &other.name),
         }
-    }
-
-    /// The levels of the AI the player would take. None for an entry that looks for players.
-    fn ai_levels(&self) -> u32 {
-        self.ai_difficulty.map_or(0, |level| self.ai_brackets.mask_or(level))
     }
 
     /// Give the player one of the armies in their pool, drawn with the seed of the match.
@@ -494,6 +516,21 @@ pub struct SearchStatus {
     /// The brackets that level is drawn from ([`SearchOptions::ai_brackets`]).
     #[serde(default, skip_serializing_if = "AiBrackets::is_empty")]
     pub ai_brackets: AiBrackets,
+    /// The levels it is drawn from ([`SearchOptions::ai_level_mask`]).
+    #[serde(default, skip_serializing_if = "AiLevels::is_empty")]
+    pub ai_level_mask: AiLevels,
+}
+
+impl SearchStatus {
+    /// The levels of the AI searched for, as exactly as the server says. Empty without the AI.
+    pub fn ai_levels(&self) -> AiLevels {
+        let said = said_levels(self.ai_level_mask, self.ai_brackets);
+        match self.vs_ai {
+            None => AiLevels::NONE,
+            Some(level) if said.is_empty() => AiLevels::only(level),
+            Some(_) => said,
+        }
+    }
 }
 
 /// How many players wait for other players in one queue, by the sides they would take. Nobody is
@@ -777,7 +814,7 @@ impl AutomatchQueue {
             return Err("a party fights on one side: all Allies, all Axis, or everybody ready for both".into());
         }
         let queues = |conn: u64| -> BTreeSet<(TeamSize, u32, bool)> {
-            tickets.iter().filter(|t| t.conn == conn).map(|t| (t.mode, t.ai_levels(), t.allied)).collect()
+            tickets.iter().filter(|t| t.conn == conn).map(|t| (t.mode, u32::from(t.ai_levels), t.allied)).collect()
         };
         if conns.iter().any(|conn| queues(*conn) != queues(first.conn)) {
             return Err("a party searches in the same queues".into());
@@ -904,6 +941,7 @@ impl AutomatchQueue {
         let faction = normalize_faction(&req.faction).ok_or_else(|| format!("unknown army '{}'", req.faction))?;
         let allied = faction_is_allied(&faction).unwrap_or(true);
         let vetoes = clean_vetoes(req.mode, &req.vetoes)?;
+        let ai_levels = if req.ai_levels.is_empty() { AiLevels::only(req.ai_difficulty) } else { req.ai_levels };
         Ok(QueuedPlayer {
             conn,
             name,
@@ -919,7 +957,7 @@ impl AutomatchQueue {
             pubkey_hex: req.pubkey_hex,
             pool: req.pool,
             ai_difficulty: req.vs_ai.then(|| AiLevel::new(req.ai_difficulty).get()),
-            ai_brackets: if req.vs_ai { req.ai_brackets } else { AiBrackets::NONE },
+            ai_levels: if req.vs_ai { ai_levels } else { AiLevels::NONE },
             launch_now: false,
             priority_ms: 0,
             ai_opens_ms: 0,
@@ -986,10 +1024,11 @@ impl AutomatchQueue {
                 }
             }
             status.vs_ai = status.vs_ai.or(p.ai_difficulty);
-            if status.ai_brackets.is_empty() {
-                status.ai_brackets = p.ai_brackets;
+            if status.ai_level_mask.is_empty() {
+                status.ai_level_mask = p.ai_levels;
             }
         }
+        status.ai_brackets = status.ai_level_mask.whole_brackets();
         status.active_modes.sort();
         (!status.active_modes.is_empty()).then_some(status)
     }
@@ -1075,16 +1114,16 @@ impl AutomatchQueue {
         let (team, levels) = groups.iter().enumerate().find_map(|(at, anchor)| {
             let first = anchor.first();
             // What everybody in the team would take. Whoever joins may narrow it, never empty it.
-            let mut levels = first.ai_levels();
+            let mut levels = first.ai_levels;
             let mut team = anchor.players.clone();
             for group in groups.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, g)| g) {
                 let other = group.first();
-                if levels & other.ai_levels() != 0
+                if !levels.common(other.ai_levels).is_empty()
                     && other.allied == first.allied
                     && other.plays_like(first)
                     && team.len() + group.players.len() <= mode.per_team()
                 {
-                    levels &= other.ai_levels();
+                    levels = levels.common(other.ai_levels);
                     team.extend(group.players.iter().cloned());
                 }
             }
@@ -1092,7 +1131,7 @@ impl AutomatchQueue {
             (team.len() == mode.per_team() || done_waiting).then_some((team, levels))
         })?;
         let pairing = self.finish_pairing(mode, [team, Vec::new()]);
-        let ai_difficulty = draw_level(levels, pairing.seed);
+        let ai_difficulty = levels.draw(pairing.seed);
         Some(AutomatchPairing { ai_difficulty, ..pairing })
     }
 
@@ -2729,7 +2768,12 @@ mod tests {
 
     /// Issue #116: a search against the AI for these brackets, and for `level` with older servers.
     fn bracketed(name: &str, mode: TeamSize, bits: u8, level: u8) -> AutomatchRequest {
-        AutomatchRequest { ai_brackets: AiBrackets::from(bits), ..vs_ai(name, mode, "soviet", level) }
+        AutomatchRequest { ai_levels: AiBrackets::from(bits).into(), ..vs_ai(name, mode, "soviet", level) }
+    }
+
+    /// The same for any levels.
+    fn ranked(name: &str, mode: TeamSize, levels: AiLevels) -> AutomatchRequest {
+        AutomatchRequest { ai_levels: levels, ..vs_ai(name, mode, "soviet", levels.stand_in()) }
     }
 
     #[test]
@@ -2761,13 +2805,94 @@ mod tests {
     }
 
     #[test]
+    fn issue116_a_rank_by_itself_is_the_rank_that_is_fought() {
+        let drawn = |levels: AiLevels| -> BTreeSet<u8> {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), 7);
+            let mut once = || {
+                q.enqueue(1, ranked("Ann", OneVOne, levels), 1000.0, 0).unwrap();
+                q.try_match(0)[0].ai_difficulty.unwrap()
+            };
+            (0..300).map(|_| once()).collect()
+        };
+        assert_eq!(drawn(AiLevels::only(20)), BTreeSet::from([20]));
+        assert_eq!(drawn(AiLevels::span(18, 20)), (18..=20).collect());
+        assert_eq!(drawn(AiLevels::bracket(0).with(AiLevels::only(20))), BTreeSet::from([1, 2, 3, 4, 5, 20]));
+
+        // Somebody who takes 18 to 20 plays rank 20 with whoever wants that one, and nobody below.
+        for _ in 0..50 {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), 2);
+            q.enqueue(1, ranked("Ann", ThreeVThree, AiLevels::span(18, 20)), 1000.0, 0).unwrap();
+            q.enqueue(2, ranked("Low", ThreeVThree, AiLevels::span(16, 17)), 1000.0, 1).unwrap();
+            q.enqueue(3, ranked("Bob", ThreeVThree, AiLevels::only(20)), 1000.0, 2).unwrap();
+            assert!(q.try_match(3).is_empty());
+            q.enqueue(4, bracketed("Cid", ThreeVThree, 0b1000, 18), 1000.0, 3).unwrap();
+            let made = q.try_match(4).remove(0);
+            let names: BTreeSet<&str> = made.teams[0].iter().map(|p| p.name.as_str()).collect();
+            assert_eq!((names, made.ai_difficulty), (BTreeSet::from(["Ann", "Bob", "Cid"]), Some(20)));
+        }
+    }
+
+    /// What v0.99.2 knew of a search and of what the server says about it.
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Options0992 {
+        #[serde(default)]
+        mode_vetoes: Vec<(TeamSize, Vec<String>)>,
+        #[serde(default = "default_true")]
+        allow_spectators: bool,
+        #[serde(default, skip_serializing_if = "AiBrackets::is_empty")]
+        ai_brackets: AiBrackets,
+    }
+
+    #[test]
+    fn issue116_older_builds_and_this_one_read_each_others_ranks() {
+        let asked = |levels: AiLevels| SearchOptions::default().with_ai_levels(levels);
+        let old = |options: &SearchOptions| -> Options0992 {
+            serde_json::from_str(&serde_json::to_string(options).unwrap()).unwrap()
+        };
+        // To an old server: whole brackets where there are some, else the one level beside them.
+        for (levels, brackets, level) in [
+            (AiLevels::only(20), 0, 20),
+            (AiLevels::span(18, 20), 0, 19),
+            (AiLevels::bracket(0).with(AiLevels::span(18, 20)), 0b0001, 4),
+            (AiLevels::span(11, 20), 0b1100, 15),
+        ] {
+            let options = asked(levels);
+            assert_eq!((old(&options).ai_brackets, levels.stand_in()), (AiBrackets::from(brackets), level), "{levels:?}");
+            let back: SearchOptions = serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+            assert_eq!((back.ai_levels(), &back), (levels, &options));
+        }
+        // From an old client: its brackets, or the level of its request.
+        let text = r#"{"mode_vetoes":[],"allow_spectators":true,"ai_brackets":12}"#;
+        let options: SearchOptions = serde_json::from_str(text).unwrap();
+        assert_eq!(options.ai_levels(), AiLevels::span(11, 20));
+        let search = AutomatchSearch::from(vs_ai("Ann", OneVOne, "soviet", 17));
+        for (options, levels) in [(options, AiLevels::span(11, 20)), (SearchOptions::default(), AiLevels::only(17))] {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), 2);
+            let option = search.options_with(&options).unwrap().remove(0);
+            q.enqueue(1, option, 1000.0, 0).unwrap();
+            let status = q.search_status(1).unwrap();
+            assert_eq!((status.ai_levels(), status.vs_ai), (levels, Some(17)));
+        }
+        // Bits of levels there are not say nothing, and the brackets count.
+        let odd: SearchOptions = serde_json::from_str(r#"{"ai_brackets":1,"ai_level_mask":1048576}"#).unwrap();
+        assert_eq!(odd.ai_levels(), AiLevels::bracket(0));
+        assert!(!serde_json::to_string(&SearchOptions::default()).unwrap().contains("mask"));
+
+        // An old server's word on the search: brackets, one level, or no AI at all.
+        let said = |text: &str| serde_json::from_str::<SearchStatus>(text).unwrap().ai_levels();
+        assert_eq!(said(r#"{"vs_ai":13,"ai_brackets":12}"#), AiLevels::span(11, 20));
+        assert_eq!(said(r#"{"vs_ai":20}"#), AiLevels::only(20));
+        assert!(said("{}").is_empty());
+    }
+
+    #[test]
     fn issue116_the_brackets_reach_only_the_search_against_the_ai() {
         let search = AutomatchSearch { also_vs_ai: Some(8), ..wide("Ann", &[OneVOne], &["soviet"]) };
-        let extra = SearchOptions { ai_brackets: AiBrackets::from(0b0010), ..Default::default() };
+        let extra = SearchOptions::default().with_ai_levels(AiLevels::bracket(1));
         let options = search.options_with(&extra).unwrap();
         let mut q = AutomatchQueue::new(AutomatchConfig { vs_ai_fill_ms: 1_000, ..Default::default() }, 3);
         q.enqueue_options(1, options.into_iter().map(|r| (r, 1000.0)).collect(), 0).unwrap();
-        let for_players: Vec<_> = q.waiting.iter().map(|p| (p.ai_difficulty.is_some(), p.ai_brackets.is_empty())).collect();
+        let for_players: Vec<_> = q.waiting.iter().map(|p| (p.ai_difficulty.is_some(), p.ai_levels.is_empty())).collect();
         assert_eq!(for_players, [(false, true), (true, false)]);
         assert!((6..=10).contains(&q.try_match(1_000)[0].ai_difficulty.unwrap()));
     }

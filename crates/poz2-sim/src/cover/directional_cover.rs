@@ -264,6 +264,9 @@ impl SimWorld {
         if behind_gun_shield(defender, attacker_x, attacker_z) {
             return (CoverLevel::Heavy, false);
         }
+        if let Some(level) = self.staged_cover(defender) {
+            return (level, false);
+        }
         let shooter = (attacker_x, attacker_z);
         let (pw, ph) = (self.playable_width, self.playable_height);
         // A man may stand this far from the middle of the cover cell under him (m).

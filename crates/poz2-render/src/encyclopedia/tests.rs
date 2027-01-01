@@ -833,7 +833,7 @@ fn check_page(app: &mut App, w: f32, h: f32, what: &str) {
         assert_eq!(boxes.iter().find(|b| overlap(**b, rect)), None, "{what}: {rect:?} on another button");
         boxes.push(rect);
     }
-    let mut words: [Vec<Rect>; 2] = Default::default();
+    let mut words: [Vec<(Rect, String)>; 2] = Default::default();
     for e in with::<Text>(app) {
         let Some(rect) = rect_of(app.world(), e) else { continue };
         let line = &app.world().get::<Text>(e).unwrap().0;
@@ -841,8 +841,10 @@ fn check_page(app: &mut App, w: f32, h: f32, what: &str) {
         let words = &mut words[usize::from(under(app, e, card))];
         if !line.trim().is_empty() {
             let inner = Rect::from_center_half_size(rect.center(), (rect.half_size() - 1.0).max(Vec2::ZERO));
-            assert!(words.iter().all(|other| !overlap(*other, inner)), "{what}: {line:?} is written over another line");
-            words.push(inner);
+            if let Some((other, under)) = words.iter().find(|(other, _)| overlap(*other, inner)) {
+                panic!("{what}: {line:?} {inner:?} is written over {under:?} {other:?}");
+            }
+            words.push((inner, line.clone()));
         }
     }
     assert_eq!(cut_texts(app), Vec::<String>::new(), "{what}");
@@ -1278,6 +1280,7 @@ fn the_calculator_is_worked_with_clicks() {
             assert!(!shown.iter().any(|l| l == none), "{none}");
         }
         show(&mut app, unit_id(&catalog, Faction::Wehrmacht, GRENADIERS), Loadout::default());
+        click(&mut app, BookButton::Advanced(Side::Shown, true));
         click(&mut app, BookButton::Pickups(Some(Side::Shown)));
         for pickup in ["Bren", "Bazooka"] {
             click(&mut app, BookButton::Load(Side::Shown, LoadChange::Pickup(pickup_at(pickup))));
@@ -1294,6 +1297,7 @@ fn the_calculator_is_worked_with_clicks() {
         click(&mut app, BookButton::Load(Side::Shown, LoadChange::CrewArmy(Some(Faction::Soviet))));
         let EntryId::Unit(shock) = unit_id(&catalog, Faction::Soviet, SHOCK_TROOPS) else { unreachable!() };
         click(&mut app, BookButton::Load(Side::Shown, LoadChange::Crew(shock)));
+        click(&mut app, BookButton::Advanced(Side::Shown, false));
         click(&mut app, BookButton::Load(Side::Shown, LoadChange::FewerModels));
         assert!(lines(&mut app).iter().any(|l| l == "5/6"));
     }
@@ -2579,6 +2583,8 @@ fn cover_shelters_soldiers_and_steadies_infantry_sections() {
     }
 }
 
+mod duel_tests;
+
 /// Whatever is said to be in force is in the numbers, and nothing else is, on every card.
 #[test]
 fn passives_never_break_a_card() {
@@ -2647,7 +2653,7 @@ fn check_menu(app: &mut App, what: &str) {
     assert!((0.0..=PICKUP_GAP + 1.0).contains(&gap) || (gap < 0.0 && lowest), "{what}: {sheet:?} under {ledge:?}");
     // What was pressed, and what stands beside it, can still be pressed.
     let side = app.world().resource::<Encyclopedia>().pickups.unwrap();
-    for button in [BookButton::Pickups(Some(side)), BookButton::Load(side, LoadChange::Cover(Cover::Heavy))] {
+    for button in [BookButton::Pickups(Some(side)), BookButton::Load(side, LoadChange::Moving(true))] {
         let at = find_button(app, button).expect("it stays on the page");
         let rect = rect_of(app.world(), at).unwrap();
         assert!(!overlap(rect, sheet), "{what}: the list {sheet:?} covers {button:?} at {rect:?}");
@@ -2663,6 +2669,8 @@ fn the_pickups_have_a_list_of_their_own() {
     let mut app = book_app(1280.0, 720.0, stats);
     show(&mut app, grens, Loadout::default());
     let bren = LoadChange::Pickup(pickup_at("Bren"));
+    assert!(!lines(&mut app).iter().any(|l| l == "WEAPON PICKUPS"), "the plain tab does not speak of them");
+    click(&mut app, BookButton::Advanced(Side::Shown, true));
     assert_eq!(find_button(&mut app, BookButton::Load(Side::Shown, bren)), None, "nothing of it lies on the sheet");
     assert!(lines(&mut app).iter().any(|l| l == "WEAPON PICKUPS") && lines(&mut app).iter().any(|l| l == "none"));
 
@@ -2704,7 +2712,7 @@ fn the_pickups_fit_both_views_in_every_theme() {
         let mut app = book_app(w, h, stats.clone());
         for id in UiThemeId::ALL {
             app.insert_resource(UiTheme { id });
-            turn_to(&mut app, |b| b.pinned = None);
+            turn_to(&mut app, |b| (b.pinned, b.advanced) = (None, [true; 2]));
             show(&mut app, grens, Loadout { vet: 3, fallen: 2, ..Loadout::default() });
             check_page(&mut app, w, h, &format!("{w}x{h} {id:?}"));
             click(&mut app, BookButton::Pickups(Some(Side::Shown)));

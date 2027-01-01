@@ -809,6 +809,11 @@ impl SimWorld {
             );
     }
 
+    /// Lay the squad down in its Firing Positions (`stem`), without the order and its timers.
+    pub(crate) fn take_firing_positions(&mut self, squad_id: SquadId, stem: &str) {
+        self.start_kit_buff(squad_id, stem, stance_profile(stem, "", false), None);
+    }
+
     /// Keep an aura effect (Milestone 70) running on a squad for `secs` more seconds.
     pub(crate) fn refresh_aura_buff(
         &mut self,

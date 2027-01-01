@@ -10,7 +10,7 @@ use crate::TeamId;
 use crate::{CommanderAbilityKind, CommanderId, Faction, SquadRole};
 
 /// Cumulative or per-rank veterancy stat modifiers extracted directly from `squad_veterancy_ext`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VetRankModifiers {
     pub rank: u8,
     pub xp_required: f32,

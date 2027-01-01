@@ -8,9 +8,9 @@ use crate::{
     StanceUnitClass as C, WeaponStats,
 };
 
-/// An automatic weapon that keeps `far` of its accuracy at range.
+/// An automatic weapon that keeps `far` of its accuracy from its middle band on.
 fn automatic(like: &WeaponStats, far: f32) -> WeaponStats {
-    WeaponStats { rounds_per_burst: 8, acc_near: 0.5, acc_mid: 0.5 * (1.0 + far) / 2.0, acc_far: 0.5 * far, ..like.clone() }
+    WeaponStats { rounds_per_burst: 8, acc_near: 0.5, acc_mid: 0.5 * far, acc_far: 0.5 * far, ..like.clone() }
 }
 
 fn slot(weapon: WeaponStats, carriers: u32) -> SlotWeapon {
@@ -123,7 +123,6 @@ fn live_retail_squads_are_classed_by_what_they_carry() {
         ("shock_troops_mp", ""),
         ("assault_grenadier_squad_mp", ""),
         ("assault_pioneer_squad_mp", ""),
-        ("panzer_grenadier_squad_mp", ""),
         ("pioneer_squad_mp", ""),
         ("sapper_squad_mp", ""),
         ("assault_engineer_squad_mp", ""),
@@ -134,11 +133,10 @@ fn live_retail_squads_are_classed_by_what_they_carry() {
         ("stormtrooper_squad_mp", "stormtrooper_mp40_package_mp"),
         ("conscript_squad_mp", "conscript_assault_package_ingame"),
         ("guards_airbourne_mp", "ppsh-41_sub_airbourne_upgrade_mp"),
-        ("volksgrenadier_squad_mp", "volks_stg44_upgrade"),
+        ("volksgrenadier_squad_mp", "volks_cqc_upgrade"),
         ("paratrooper_squad_mp", "paratrooper_thompson_sub_machine_gun_upgrade_mp"),
         ("ranger_squad_commander_mp", "ranger_thompson_sub_machine_gun_upgrade_mp"),
         ("guards_troops_assault_mp", "guards_thompson_sub_machine_gun_upgrade_mp"),
-        ("obersoldaten_squad_mp", "waffen_infrared_stg44"),
         ("combat_engineer_squad_mp", "engineer_flamethrower_mp"),
         ("pioneer_squad_mp", "pioneer_flamethrower_mp"),
         ("sapper_squad_recovery_mp", "sapper_flamethrower"),
@@ -164,6 +162,10 @@ fn live_retail_squads_are_classed_by_what_they_carry() {
         ("sniper_team_mp", ""),
         ("grenadier_squad_mp", "grenadier_mg42_lmg_mp"),
         ("grenadier_squad_mp", "grenadier_veteran_squad_leader_mp"),
+        // Assault rifles that still do their work at medium range.
+        ("panzer_grenadier_squad_mp", ""),
+        ("volksgrenadier_squad_mp", "volks_stg44_upgrade"),
+        ("obersoldaten_squad_mp", "waffen_infrared_stg44"),
         ("panzer_grenadier_squad_mp", "light_infantry_panzergren_package"),
         ("conscript_squad_mp", "conscript_ptrs_package"),
         ("obersoldaten_squad_mp", "waffen_mg34_lmg_mp"),
@@ -181,7 +183,7 @@ fn live_retail_squads_are_classed_by_what_they_carry() {
             let sq = &w.squads[&id];
             let (near, far) = (squad_dps_on_foot(sq, PROFILE_CLOSE_M), squad_dps_on_foot(sq, PROFILE_FAR_M));
             let (got, goes_to) = (C::of_squad(sq), smart_standoff(sq));
-            println!("{stem:42} {up:50} {got:?} {near:5.1} {far:5.1} {goes_to:?}");
+            println!("{stem:42} {up:50} {got:?} {near:5.1} {far:5.1} {:.2} {goes_to:?}", far / near);
             // One StG 44 left among G43s still has a squad on Smart close-in walk up (BUG-170).
             if got != want || goes_to.is_none() && want == C::CloseInfantry {
                 bad.push(format!("{stem} {up}: {got:?}, stands off {goes_to:?}"));
@@ -243,14 +245,36 @@ fn live_an_upgrade_changes_the_stance_once_it_is_finished() {
     assert!(gap(&w) < from - 8.0, "from {from} m to {}", gap(&w));
 }
 
-/// Two StG 44 among five men: fewer than half, and still what the squad closes in for.
+/// Two StG 44 among five men make no close-quarters squad of them: they shoot from where they
+/// stand, and take up no other stance than they had with their rifles.
 #[test]
-fn live_volksgrenadiers_close_in_with_their_assault_rifles() {
+fn live_volksgrenadiers_keep_their_distance_with_their_assault_rifles() {
     let Some(l) = live() else { return };
     let mut w = range_world(&l.db, Faction::Okw, 7);
     let id = spawn(&mut w, &l, 0, "volksgrenadier_squad_mp", 0.0, 0.0, 0.0).unwrap();
-    assert_eq!(smart_standoff(&w.squads[&id]), None);
-    fit(&mut w, id, "volks_stg44_upgrade");
-    let to = smart_standoff(&w.squads[&id]).unwrap();
-    assert!((6.0..=12.0).contains(&to), "{to}");
+    let close_in = SimCommand::SetClassAttackStance { class: C::CloseInfantry, stance: Some(S::SmartCloseIn) };
+    w.apply_commands(0, &[close_in]);
+    for up in ["", "volks_stg44_upgrade"] {
+        if !up.is_empty() {
+            fit(&mut w, id, up);
+            assert!(!w.squads[&id].slot_weapons.is_empty());
+        }
+        assert_eq!((smart_standoff(&w.squads[&id]), w.effective_attack_stance(id)), (None, S::Classic), "{up}");
+    }
+}
+
+/// Four men with an StG 44 each on either side of the line, and both well clear of it: a small
+/// change to either weapon moves neither over.
+#[test]
+fn live_the_line_runs_between_the_assault_rifles() {
+    let Some(l) = live() else { return };
+    let keeps = |stem: &str| {
+        let mut w = range_world(&l.db, army_of(&l, stem), 7);
+        let id = spawn(&mut w, &l, 0, stem, 0.0, 0.0, 0.0).unwrap();
+        let sq = &w.squads[&id];
+        assert!(sq.slot_weapons.is_empty() && sq.weapon.rounds_per_burst > 1, "{stem}: {}", sq.weapon.name);
+        squad_dps_on_foot(sq, PROFILE_FAR_M) / squad_dps_on_foot(sq, PROFILE_CLOSE_M)
+    };
+    let (sturm, grenadiers) = (keeps("assault_pioneer_squad_mp"), keeps("panzer_grenadier_squad_mp"));
+    assert!(sturm < 0.75 * CLOSE_GUN_KEEPS && grenadiers > 1.25 * CLOSE_GUN_KEEPS, "{sturm} {grenadiers}");
 }

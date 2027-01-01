@@ -40,6 +40,10 @@ impl Hint {
     }
 }
 
+/// Room under a control (px) that its sheet leaves free: what belongs to the control stands there.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct HintClearance(pub f32);
+
 /// The sheet, while one is up.
 #[derive(Component)]
 pub(crate) struct HintSheet;
@@ -72,12 +76,12 @@ pub(crate) fn show_hints(
     mut commands: Commands,
     scale: Option<Res<UiScale>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    controls: Query<(Entity, &Hint, &Interaction, &ComputedNode, &UiGlobalTransform)>,
+    controls: Query<(Entity, &Hint, &Interaction, &ComputedNode, &UiGlobalTransform, Option<&HintClearance>)>,
     sheets: Query<Entity, With<HintSheet>>,
     mut shown: Local<Option<(Entity, Hint)>>,
 ) {
     // The focus pass takes the hover from whatever is hidden.
-    let on = controls.iter().find(|(_, hint, interaction, node, _)| {
+    let on = controls.iter().find(|(_, hint, interaction, node, ..)| {
         **interaction != Interaction::None && !hint.is_empty() && !node.is_empty()
     });
     let want = on.map(|(e, hint, ..)| (e, hint.clone()));
@@ -86,9 +90,10 @@ pub(crate) fn show_hints(
     }
     sheets.iter().for_each(|e| commands.entity(e).despawn());
     *shown = want;
-    let (Some((_, hint, _, node, at)), Ok(window)) = (on, windows.single()) else { return };
+    let (Some((_, hint, _, node, at, clearance)), Ok(window)) = (on, windows.single()) else { return };
     let k = node.inverse_scale_factor();
-    let control = Rect::from_center_size(at.translation * k, node.size() * k);
+    let mut control = Rect::from_center_size(at.translation * k, node.size() * k);
+    control.max.y += clearance.map_or(0.0, |room| room.0);
     let screen = window.size() / scale.map_or(1.0, |s| s.0).max(0.01);
     commands
         .spawn((

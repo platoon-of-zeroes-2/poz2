@@ -18,6 +18,7 @@
 //!   cover, crew and merged Conscripts the reader sets, and with the passives these switch on
 //!   ([`conditional_passives`](poz2_sim::squads::conditional_passives)). One that no match plays
 //!   yet says so.
+//! * [`duel`]: two units fight it out in the simulation ([`duel_sim`](poz2_sim::duel_sim)).
 //! * [`reinforce`]: what a soldier for a depleted squad costs.
 //! * [`unit_card`]: the numbers and words of a unit card. * [`compare`]: two units side by side.
 //! * [`page`]: how the window is drawn. * [`dossier`]: the sheet of a unit, and of two.
@@ -32,6 +33,7 @@ mod builds;
 mod catalog;
 mod compare;
 mod dossier;
+mod duel;
 mod loadout;
 mod page;
 mod pieces;
@@ -63,6 +65,8 @@ use crate::ui_button::Interaction;
 use crate::ui_theme::{DarkGround, Skin, ThemeRoot, Veil};
 
 use catalog::{Catalog, EntryId};
+use duel::Duel;
+pub(crate) use duel::DuelPress;
 use loadout::Loadout;
 pub(crate) use loadout::LoadChange;
 
@@ -391,6 +395,10 @@ pub(crate) struct Encyclopedia {
     squeeze: Option<u8>,
     /// The unit whose weapon pickups are listed over the sheet.
     pickups: Option<Side>,
+    /// Whether the controls of the held and of the shown unit are those of the ADVANCED tab.
+    advanced: [bool; 2],
+    /// The fight between the two units that are compared.
+    duel: Duel,
     /// The program is nothing but this window ([`crate::standalone_book`]), with so many mods on.
     alone: Option<u16>,
     /// How often the entries were read anew while it was open.
@@ -421,6 +429,7 @@ impl Encyclopedia {
         };
         self.typing = false;
         self.pickups = None;
+        (self.advanced, self.duel) = ([false; 2], Duel::default());
         self.pinned = against.and_then(|(army, role)| find(army, role)).map(|id| (id, Loadout::default()));
         self.view = View { nations: Nations::only(army), ..View::default() };
         let Some(id) = find(army, role) else { return };
@@ -434,20 +443,60 @@ impl Encyclopedia {
         let Some(catalog) = &shelf.0 else { return };
         let at = catalog.units.iter().position(|entry| entry.army == army && poz2_sim::doctrine::sbps_stem(&entry.unit.retail_squad) == stem);
         let Some(id) = at.map(|at| EntryId::Unit(at as u16)) else { return };
-        (self.typing, self.pinned) = (false, None);
+        (self.typing, self.pinned, self.duel) = (false, None, Duel::default());
         self.view = View { nations: Nations::only(army), ..View::default() };
         self.press(BookButton::Entry(id), catalog);
         for change in changes {
             self.press(BookButton::Load(Side::Shown, *change), catalog);
         }
-        self.pickups = listed.then_some(Side::Shown);
+        (self.advanced, self.pickups) = ([false, listed], listed.then_some(Side::Shown));
+    }
+
+    /// The tour opens the page of a squad that has bought what the first of its buffs needs, and has
+    /// that one on.
+    pub(crate) fn stage_buffed(&mut self, shelf: &Shelf, army: Faction, stem: &str) {
+        const VET: u8 = 2;
+        let Some(catalog) = &shelf.0 else { return };
+        self.stage_squad(shelf, army, stem, &[LoadChange::Vet(VET)], false);
+        let unit = self.view.entry.and_then(|id| catalog.unit(id));
+        let upgrade = unit.and_then(|unit| Loadout::upgrade_for(unit, catalog, VET, 0));
+        for change in upgrade.map(LoadChange::Upgrade).into_iter().chain([LoadChange::Buff(0)]) {
+            self.press(BookButton::Load(Side::Shown, change), catalog);
+        }
+    }
+
+    /// The tour turns to the ADVANCED tab of the unit it staged, and switches on the first `support`
+    /// of what others give it.
+    pub(crate) fn stage_advanced(&mut self, shelf: &Shelf, support: u8) {
+        let Some(catalog) = &shelf.0 else { return };
+        self.press(BookButton::Advanced(Side::Shown, true), catalog);
+        for at in 0..support {
+            self.press(BookButton::Load(Side::Shown, LoadChange::Support(at)), catalog);
+        }
+    }
+
+    /// The tour sets two squads against each other of which neither always wins, and lets them
+    /// fight.
+    pub(crate) fn stage_rivals(&mut self, shelf: &Shelf) {
+        let Some(catalog) = &shelf.0 else { return };
+        self.stage_squad(shelf, Faction::Soviet, "conscript_squad_mp", &[], false);
+        let held = self.view.entry.map(|id| (id, Loadout::default()));
+        self.stage_squad(shelf, Faction::Wehrmacht, "grenadier_squad_mp", &[], false);
+        self.pinned = held;
+        self.press(BookButton::Duel(DuelPress::Range(0)), catalog);
+        self.press(BookButton::Duel(DuelPress::Run), catalog);
+    }
+
+    /// Whether the two units are still fighting.
+    pub(crate) fn duel_runs(&self) -> bool {
+        self.duel.runs()
     }
 
     /// The tour opens the list of pickups of the page it staged, with one of them taken.
     pub(crate) fn list_pickups(&mut self, shelf: &Shelf) {
         let Some(catalog) = &shelf.0 else { return };
         self.press(BookButton::Load(Side::Shown, LoadChange::Pickup(0)), catalog);
-        self.pickups = Some(Side::Shown);
+        (self.advanced[1], self.pickups) = (true, Some(Side::Shown));
     }
 
     /// Escape: out of the search field, then out of the list of pickups, and out of the window
@@ -475,7 +524,13 @@ impl Encyclopedia {
             new.all(id.category()).find(same)
         };
         let kept = |id: EntryId, to: EntryId, load: Loadout| {
-            let fits = |catalog: &Catalog, id| catalog.unit(id).map(|u| u.options.iter().map(|o| o.stem.clone()).collect::<Vec<_>>());
+            let fits = |catalog: &Catalog, id| {
+                let of = |u: &catalog::UnitEntry| {
+                    let buffs = u.buffs.iter().chain(&u.support).map(|b| b.option.key.clone());
+                    u.options.iter().map(|o| o.stem.clone()).chain(buffs).collect::<Vec<_>>()
+                };
+                catalog.unit(id).map(of)
+            };
             // Its crew is known by its place in the old one.
             let Some(unit) = new.unit(to).filter(|_| fits(old, id) == fits(new, to) && load.crew.is_none()) else {
                 return Loadout::default();
@@ -490,6 +545,7 @@ impl Encyclopedia {
         (self.view.entry, self.view.load) = entry.map_or((None, Loadout::default()), |(id, load)| (Some(id), load));
         self.history.clear();
         self.pickups = None;
+        self.duel.forget();
         self.edition += 1;
     }
 
@@ -498,6 +554,7 @@ impl Encyclopedia {
         (self.open, self.floats, self.aside, self.pinned, self.room, self.squeeze)
             == (other.open, other.floats, other.aside, other.pinned, other.room, other.squeeze)
             && (self.pickups, self.alone, self.edition) == (other.pickups, other.alone, other.edition)
+            && (self.advanced, &self.duel) == (other.advanced, &other.duel)
             && self.view == other.view
             && self.history == other.history
     }
@@ -517,6 +574,12 @@ impl Encyclopedia {
     /// The entry on the card: the one picked, else the first of the list.
     fn shown(&self, list: &[EntryId]) -> Option<EntryId> {
         self.view.entry.or_else(|| list.first().copied())
+    }
+
+    /// The two units of the comparison as they are fitted out, the held one first.
+    fn opponents(&self, catalog: &Catalog) -> Option<[(EntryId, Loadout); 2]> {
+        let shown = self.shown(&catalog.list(&self.view)).filter(|id| catalog.unit(*id).is_some())?;
+        Some([self.pinned?, (shown, self.view.load)])
     }
 
     fn scroll_by(&mut self, rows: i32, count: usize) {
@@ -545,10 +608,21 @@ impl Encyclopedia {
         if !matches!(button, BookButton::Load(..)) {
             self.pickups = None;
         }
+        // Another unit starts on the plain tab.
+        if matches!(button, BookButton::Entry(_) | BookButton::Jump(_)) {
+            self.advanced[1] = false;
+        }
         let view = &mut self.view;
         match button {
             BookButton::Search | BookButton::Mods => {}
             BookButton::Pickups(side) => self.pickups = side,
+            BookButton::Advanced(side, on) => self.advanced[side as usize] = on,
+            BookButton::Duel(DuelPress::Range(range)) => self.duel.set_range(range),
+            BookButton::Duel(DuelPress::Run) => {
+                if let Some(sides) = self.opponents(catalog) {
+                    self.duel.ask(sides);
+                }
+            }
             // The menu's line shows beside the floating window: a second click closes it.
             BookButton::Open | BookButton::Close => self.open = false,
             BookButton::Category(category) => {
@@ -591,12 +665,14 @@ impl Encyclopedia {
             BookButton::Pin => {
                 let shown = self.shown(&catalog.list(&self.view));
                 self.pinned = shown.filter(|id| catalog.unit(*id).is_some()).map(|id| (id, self.view.load));
+                self.advanced[0] = self.advanced[1];
             }
             BookButton::Unpin => self.pinned = None,
             BookButton::Swap => {
                 let shown = self.shown(&catalog.list(&self.view)).filter(|id| catalog.unit(*id).is_some());
                 if let (Some(id), Some(held)) = (shown, self.pinned) {
                     self.pinned = Some((id, self.view.load));
+                    self.advanced.swap(0, 1);
                     (self.view.entry, self.view.load) = (Some(held.0), held.1);
                 }
             }
@@ -656,9 +732,9 @@ impl Encyclopedia {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     /// The one held on the left.
-    Pinned,
+    Pinned = 0,
     /// The one picked in the list.
-    Shown,
+    Shown = 1,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -686,6 +762,10 @@ pub(crate) enum BookButton {
     Unpin,
     Swap,
     Load(Side, LoadChange),
+    /// The controls of a unit: its own, or those of the ADVANCED tab.
+    Advanced(Side, bool),
+    /// Of the duel between two units.
+    Duel(DuelPress),
     /// List the weapon pickups of a unit over the sheet, or put the list away.
     Pickups(Option<Side>),
     /// Of the program that is nothing but this window: its mods.
@@ -807,11 +887,12 @@ impl Plugin for EncyclopediaPlugin {
         app.init_resource::<Encyclopedia>()
             .init_resource::<Shelf>()
             .init_resource::<PickupTop>()
+            .init_resource::<duel::Ring>()
             .add_systems(Startup, spawn_book)
             .add_systems(PostUpdate, hang_pickups.after(bevy::ui::UiSystems::Layout))
             .add_systems(
                 Update,
-                (press_book_buttons, type_search, stock_shelf, show_book, paint_search)
+                (press_book_buttons, type_search, stock_shelf, duel::fight_duels, show_book, paint_search)
                     .chain()
                     .before(crate::lobby::online::poll_online),
             );

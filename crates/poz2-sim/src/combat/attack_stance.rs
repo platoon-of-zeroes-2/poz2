@@ -67,8 +67,8 @@ pub enum StanceUnitClass {
     TankDestroyer,
     /// Rocket artillery, self-propelled and emplaced howitzers, mortar half-tracks.
     IndirectFire,
-    /// Infantry armed for close quarters: submachine guns, assault rifles, flamethrowers
-    /// ([`fights_close_up`]). Without a stance for it, it follows [`Self::Infantry`]'s.
+    /// Infantry armed for close quarters: submachine guns, assault rifles that fade like them,
+    /// flamethrowers ([`fights_close_up`]). Without a stance for it, it follows [`Self::Infantry`]'s.
     CloseInfantry,
 }
 

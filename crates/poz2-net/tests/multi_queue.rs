@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use poz2_net::{
-    AutomatchRequest, AutomatchSearch, DirectoryClient, DirectoryMsg, GamePeer, LadderKey, LadderStore,
-    MatchmakerConfig, MatchmakerServer, ModeQueueCount, PeerConfig, SearchStatus, SessionConfig, TeamSize,
-    query_matches, session_addr_on,
+    AiBrackets, AiLevels, AutomatchRequest, AutomatchSearch, DirectoryClient, DirectoryMsg, GamePeer, LadderKey,
+    LadderStore, MatchmakerConfig, MatchmakerServer, ModeQueueCount, PeerConfig, SearchOptions, SearchStatus,
+    SessionConfig, TeamSize, query_matches, session_addr_on,
 };
 
 use TeamSize::{OneVOne, ThreeVThree, TwoVTwo};
@@ -250,17 +250,27 @@ fn the_match_has_armies_out_of_the_pools_and_an_ai_out_of_the_brackets() {
     let own = seat.iter().find(|s| s.name == "Ann").unwrap();
     assert!(poz2_net::faction_is_allied(&own.faction_code) == Some(true), "{own:?}");
 
-    let mut cid = Player::new(&mm, "Cid");
-    let mut alone = search("Cid", "german", [&[], &["german", "west_german"]]);
-    alone.request.vs_ai = true;
-    alone.request.ai_difficulty = 18;
-    let options = poz2_net::SearchOptions { ai_brackets: poz2_net::AiBrackets::of_level(18), ..Default::default() };
-    cid.send(DirectoryMsg::search_with(alone, options));
-    let port = cid.found().0;
-    let seat = seats(port, "Cid", &|lobby| lobby.seats.len() == 2);
-    let level = seat.iter().find_map(|s| s.ai_difficulty).unwrap();
-    assert!((16..=20).contains(&level), "{level}");
-    let own = seat.iter().find(|s| s.name == "Cid").unwrap();
-    assert_eq!(poz2_net::faction_is_allied(&own.faction_code), Some(false));
+    // The brackets of a client of v0.99.2, one rank alone, and a few of them (issue #116).
+    let old = SearchOptions { ai_brackets: AiBrackets::from(0b1000), ..Default::default() };
+    let new = |levels: AiLevels| SearchOptions::default().with_ai_levels(levels);
+    for (name, options, range) in [
+        ("Cid", old, 16..=20),
+        ("Dee", new(AiLevels::only(20)), 20..=20),
+        ("Eve", new(AiLevels::span(18, 20)), 18..=20),
+    ] {
+        let mut player = Player::new(&mm, name);
+        let mut alone = search(name, "german", [&[], &["german", "west_german"]]);
+        alone.request.vs_ai = true;
+        alone.request.ai_difficulty = 18;
+        player.send(DirectoryMsg::search_with(alone, options));
+        let status = player.searching();
+        assert_eq!((status.vs_ai, status.ai_levels()), (Some(18), range.clone().collect()), "{name}");
+        let port = player.found().0;
+        let seat = seats(port, name, &|lobby| lobby.seats.len() == 2);
+        let level = seat.iter().find_map(|s| s.ai_difficulty).unwrap();
+        assert!(range.contains(&level), "{name}: {level}");
+        let own = seat.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(poz2_net::faction_is_allied(&own.faction_code), Some(false));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

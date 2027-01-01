@@ -1076,7 +1076,7 @@ pub struct GameOptions {
     /// `SimCommand::SetClassAttackStance` at match start and on every change
     /// ([`Self::stance_defaults`]).
     pub class_attack_stances: BTreeMap<StanceUnitClass, AttackStance>,
-    /// Issue #73: the same for infantry with submachine guns, assault rifles and flamethrowers.
+    /// Issue #73: the same for infantry armed for close quarters ([`StanceUnitClass::CloseInfantry`]).
     /// It stands apart from the others, as a client of before v0.99.2 reads its whole file as
     /// damaged for one kind of unit it does not know. Such a client's file has none: the stance
     /// the player chose for all infantry holds for these too, and where that is Classic they
@@ -1651,8 +1651,8 @@ impl GameOptions {
     /// The master volume of a fresh install. Full volume was far too loud next to everything
     /// else on a player's desk. A saved `options.json` always holds its own volume.
     pub const VOLUME_DEFAULT: f32 = 0.38;
-    /// What squads with submachine guns, assault rifles or flamethrowers do until the player says
-    /// otherwise: they close in on what they attack, as far as it is worth it.
+    /// What squads armed for close quarters do until the player says otherwise: they close in on
+    /// what they attack, as far as it is worth it.
     pub const CLOSE_INFANTRY_STANCE: AttackStance = AttackStance::SmartCloseIn;
     /// How far the brightness and contrast sliders go either side of the map's own grade.
     pub const GRADE_REACH: f32 = 0.2;

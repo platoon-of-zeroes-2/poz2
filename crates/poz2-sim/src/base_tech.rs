@@ -983,7 +983,7 @@ impl SimWorld {
             .cloned()
     }
 
-    fn step_commander_upgrades(&mut self) {
+    pub(crate) fn step_commander_upgrades(&mut self) {
         let mut packages = Vec::new();
         for sq in self.squads.values() {
             if let Some((upgrade, left)) = sq.pending_commander_upgrade

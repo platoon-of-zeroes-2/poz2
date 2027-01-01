@@ -148,10 +148,17 @@ pub enum UiShot {
     /// Both teams side by side for whoever watches. The last, for it empties the player's seat.
     CasterHud,
     OptionsGameplay,
+    /// What a unit brings along itself, and what others give it.
+    EncyclopediaStandard,
+    EncyclopediaAdvanced,
+    /// Two units that have fought it out, in every theme.
+    EncyclopediaDuel,
+    EncyclopediaDuelParchment,
+    EncyclopediaDuelGunmetal,
 }
 
 impl UiShot {
-    pub const ALL: [UiShot; 85] = [
+    pub const ALL: [UiShot; 90] = [
         UiShot::Lobby,
         UiShot::MatchHud,
         UiShot::PauseMenu,
@@ -237,6 +244,11 @@ impl UiShot {
         UiShot::MatchChat,
         UiShot::CasterHud,
         UiShot::OptionsGameplay,
+        UiShot::EncyclopediaStandard,
+        UiShot::EncyclopediaAdvanced,
+        UiShot::EncyclopediaDuel,
+        UiShot::EncyclopediaDuelParchment,
+        UiShot::EncyclopediaDuelGunmetal,
     ];
 
     /// Whether the pointer should rest on `action`'s tile in this shot.
@@ -337,6 +349,11 @@ impl UiShot {
             UiShot::MatchChat => "83_match_chat",
             UiShot::CasterHud => "84_caster_hud",
             UiShot::OptionsGameplay => "85_options_gameplay",
+            UiShot::EncyclopediaStandard => "86_encyclopedia_standard",
+            UiShot::EncyclopediaAdvanced => "87_encyclopedia_advanced",
+            UiShot::EncyclopediaDuel => "88_encyclopedia_duel",
+            UiShot::EncyclopediaDuelParchment => "89_encyclopedia_duel_parchment",
+            UiShot::EncyclopediaDuelGunmetal => "90_encyclopedia_duel_gunmetal",
         }
     }
 
@@ -353,6 +370,11 @@ impl UiShot {
                 | UiShot::EncyclopediaLastManTwo
                 | UiShot::EncyclopediaCompareParchment
                 | UiShot::EncyclopediaComparePickups
+                | UiShot::EncyclopediaStandard
+                | UiShot::EncyclopediaAdvanced
+                | UiShot::EncyclopediaDuel
+                | UiShot::EncyclopediaDuelParchment
+                | UiShot::EncyclopediaDuelGunmetal
         )
     }
 
@@ -367,6 +389,9 @@ impl UiShot {
             | UiShot::EncyclopediaLastManFull
             | UiShot::EncyclopediaLastManTwo
             | UiShot::EncyclopediaComparePickups
+            | UiShot::EncyclopediaStandard
+            | UiShot::EncyclopediaAdvanced
+            | UiShot::EncyclopediaDuel
             | UiShot::FriendsMessages
             | UiShot::FriendsDrawer
             | UiShot::UpdateDownload
@@ -379,9 +404,10 @@ impl UiShot {
             UiShot::WarRoomParchment
             | UiShot::EncyclopediaParchment
             | UiShot::EncyclopediaCompareParchment
+            | UiShot::EncyclopediaDuelParchment
             | UiShot::CustomLobbyParchment
             | UiShot::LoadoutsParchment => Some(UiThemeId::FieldManualParchment),
-            UiShot::WarRoomGunmetal | UiShot::EncyclopediaGunmetal => Some(UiThemeId::ClassicGunmetal),
+            UiShot::WarRoomGunmetal | UiShot::EncyclopediaGunmetal | UiShot::EncyclopediaDuelGunmetal => Some(UiThemeId::ClassicGunmetal),
             _ => None,
         }
     }
@@ -632,7 +658,12 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
         | UiShot::EncyclopediaLastManFull
         | UiShot::EncyclopediaLastManTwo
         | UiShot::EncyclopediaCompareParchment
-        | UiShot::EncyclopediaComparePickups => {
+        | UiShot::EncyclopediaComparePickups
+        | UiShot::EncyclopediaStandard
+        | UiShot::EncyclopediaAdvanced
+        | UiShot::EncyclopediaDuel
+        | UiShot::EncyclopediaDuelParchment
+        | UiShot::EncyclopediaDuelGunmetal => {
             lobby.open = true;
             ui.book.open(false);
         }
@@ -743,7 +774,8 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>, own_keys
         UiShot::SquadSearch => {
             lobby.open = true;
             crate::lobby::online::stage_war_room_demo(&mut ui.online);
-            ui.online.am_also_ai = true;
+            // A bracket, and a few ranks of another.
+            ui.online.am_ai_levels = poz2_net::AiLevels::bracket(0).with(poz2_net::AiLevels::span(18, 20));
             crate::lobby::friends_ui::stage_squad_demo(&mut ui.online, &lobby.player_name);
         }
         UiShot::UpdateDownload | UiShot::UpdateReady => {
@@ -834,6 +866,13 @@ fn stage_dossier(shot: UiShot, ui: &mut UiStates) {
                 book.list_pickups(shelf);
             }
         }
+        UiShot::EncyclopediaStandard | UiShot::EncyclopediaAdvanced => {
+            book.stage_buffed(shelf, Faction::UsForces, "paratrooper_squad_mp");
+            if shot == UiShot::EncyclopediaAdvanced {
+                book.stage_advanced(shelf, 1);
+            }
+        }
+        UiShot::EncyclopediaDuel | UiShot::EncyclopediaDuelParchment | UiShot::EncyclopediaDuelGunmetal => book.stage_rivals(shelf),
         _ => book.stage(shelf, (Faction::Wehrmacht, SquadRole::LineInfantry, 2), None), // data-driven-ok: which page is photographed
     }
 }
@@ -977,6 +1016,10 @@ pub fn run_ui_capture(
         return;
     }
     let settle = if capture.shot == 0 { FIRST_SETTLE_FRAMES } else { SETTLE_FRAMES };
+    // Two that still fight have no result to show, and its page is laid out after that.
+    if ui.book.duel_runs() {
+        capture.frames = capture.frames.min(settle - 10);
+    }
     // A room is not there at once.
     let settle = if ui.online.changes_host_mode() { SAVE_TIMEOUT_FRAMES } else { settle };
     if capture.frames < settle || (shaders.count() > 0 && capture.frames < settle + crate::CAPTURE_SHADER_FRAMES) {

@@ -106,23 +106,23 @@ const fn shells(secs: f32, gun: &'static str) -> Part {
 pub(crate) const ACC: &str = "accuracy_weapon_modifier";
 pub(crate) const RECV_ACC: &str = "received_accuracy_modifier";
 pub(crate) const RECV_DMG: &str = "received_damage_modifier";
-const RECV_SUPP: &str = "received_suppression_squad_modifier";
+pub(crate) const RECV_SUPP: &str = "received_suppression_squad_modifier";
 pub(crate) const COOLDOWN: &str = "cooldown_weapon_modifier";
 pub(crate) const RELOAD: &str = "reload_weapon_modifier";
 pub(crate) const DAMAGE: &str = "damage_weapon_modifier";
 pub(crate) const PEN: &str = "weapon_penetration_modifier";
 pub(crate) const RANGE: &str = "range_weapon_modifier";
-const SUPP: &str = "weapon_suppression_modifier";
+pub(crate) const SUPP: &str = "weapon_suppression_modifier";
 /// [`SUPP`] on the mounts after the main gun.
 pub const COAX_SUPP: &str = "weapon_suppression_modifier@secondary";
-const BURST: &str = "weapon_burst_length_modifier";
+pub(crate) const BURST: &str = "weapon_burst_length_modifier";
 const SCATTER: &str = "weapon_scatter_modifier";
 pub(crate) const POSTURE: &str = "posture_speed_modifier";
 pub(crate) const SPEED: &str = "speed_maximum_modifier";
 const ROTATION: &str = "rotation_speed_modifier";
 pub(crate) const SIGHT: &str = "sight_radius_modifier";
 pub(crate) const ARMOR: &str = "armor_modifier";
-const HEALTH: &str = "health_maximum_modifier";
+pub(crate) const HEALTH: &str = "health_maximum_modifier";
 const REGEN: &str = "health_regeneration_modifier";
 pub(crate) const CAPTURE: &str = "capture_rate_squad_modifier";
 pub(crate) const REVERT: &str = "capture_revert_rate_squad_modifier";
@@ -958,7 +958,7 @@ pub fn accessory_shot(stem: &str) -> Option<&'static AccessoryShot> {
 }
 
 /// The key part `i` of ability `stem` runs under.
-fn part_key(stem: &str, i: usize) -> String {
+pub(crate) fn part_key(stem: &str, i: usize) -> String {
     if i == 0 {
         stem.to_string()
     } else {

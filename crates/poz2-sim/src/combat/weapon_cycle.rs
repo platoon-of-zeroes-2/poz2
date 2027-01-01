@@ -292,13 +292,17 @@ pub fn fielded_band_distance(w: &WeaponStats, band: usize) -> f32 {
 /// [`RetailWeaponCycle::cyclic_dps`] on a loaded weapon at `dist` m, standing still,
 /// without veterancy: what one gun of the sim deals over a full clip.
 pub fn fielded_cyclic_dps(w: &WeaponStats, dist: f32) -> f32 {
+    cyclic_dps_at(w, dist, false)
+}
+
+fn cyclic_dps_at(w: &WeaponStats, dist: f32, moving: bool) -> f32 {
     let mag = w.mag_size.max(1) as f32;
-    let clip = (mag - 1.0) * w.effective_shot_cycle_secs(dist, false, 1.0)
+    let clip = (mag - 1.0) * w.effective_shot_cycle_secs(dist, moving, 1.0)
         + w.effective_reload_cycle_secs(dist, 1.0);
     if clip <= 1e-4 {
         return 0.0;
     }
-    w.damage * w.interp_accuracy(dist) * w.burst_rounds_exact(dist, false) * mag / clip
+    w.damage * w.interp_accuracy(dist) * w.burst_rounds_exact(dist, moving) * mag / clip
 }
 
 /// PT-28: [`fielded_cyclic_dps`] against a target of `size` behind `armor`: what the hit
@@ -308,14 +312,25 @@ pub fn fielded_cyclic_dps(w: &WeaponStats, dist: f32) -> f32 {
 /// through, however lucky. The Shock Troops' PPSh-41 (penetration 1) does nothing at all to a
 /// Panzer IV (armor 180): the encyclopedia divided the two and promised 0.7 a second.
 pub fn fielded_dps_against(w: &WeaponStats, dist: f32, size: f32, armor: f32) -> f32 {
+    dps_against_at(w, dist, size, armor, false)
+}
+
+/// [`fielded_dps_against`] from a gunner on the move: with the weapon's own accuracy, burst and
+/// cooldown there, and nothing from one that only fires at a halt.
+pub fn fielded_dps_on_the_move(w: &WeaponStats, dist: f32, size: f32, armor: f32) -> f32 {
+    dps_against_at(w, dist, size, armor, true)
+}
+
+fn dps_against_at(w: &WeaponStats, dist: f32, size: f32, armor: f32, moving: bool) -> f32 {
     let accuracy = w.interp_accuracy(dist);
-    if w.is_mortar || dist > w.range_far + 0.01 || accuracy <= 0.0 {
+    if w.is_mortar || dist > w.range_far + 0.01 || accuracy <= 0.0 || (moving && w.disable_moving_firing) {
         return 0.0;
     }
+    let size = size * if moving { w.moving_acc_mult } else { 1.0 };
     let hits = (accuracy * size).min(1.0) / accuracy;
     let through = crate::penetration_ratio(w.interp_penetration(dist), armor);
     let bounced = crate::deflection_chip_damage(1.0, w.deflection_damage_multiplier).min(1.0);
-    let dps = fielded_cyclic_dps(w, dist) * hits * (through + (1.0 - through) * bounced);
+    let dps = cyclic_dps_at(w, dist, moving) * hits * (through + (1.0 - through) * bounced);
     if dps.is_finite() { dps } else { 0.0 }
 }
 

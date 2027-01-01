@@ -90,8 +90,46 @@ fn sizes_sides_and_opponents_each_keep_at_least_one() {
     assert!(!online.wants_players() && online.am_vs_ai);
     for (bracket, label) in [(1, "6\u{2013}10"), (3, "6\u{2013}10, 16\u{2013}20"), (1, "16\u{2013}20"), (3, "16\u{2013}20")] {
         press(&mut online, M78Button::AmAiBracket(bracket));
-        assert_eq!(online.am_ai_brackets.label(), label);
+        assert_eq!(online.am_ai_levels.label(), format!("Ranks {label}"));
     }
+}
+
+/// Issue #116: one click for a rank by itself, two for a range, and brackets on top of either.
+#[test]
+fn a_rank_is_locked_with_one_click_and_a_range_with_two() {
+    let mm = matchmaker();
+    let (mut online, mut state) = (OnlineState::default(), lobby(&mm));
+    online.am_also_ai = true;
+    let lit = |online: &OnlineState| -> Vec<u8> { (1..=20).filter(|rank| chosen(online, M78Button::AmAiRank(*rank))).collect() };
+    let brackets = |online: &OnlineState| (0..4).filter(|i| chosen(online, M78Button::AmAiBracket(*i))).collect::<Vec<u8>>();
+    assert_eq!((lit(&online), brackets(&online)), ((6..=10).collect(), vec![1]));
+    for (button, label, whole) in [
+        (M78Button::AmAiRank(20), "Rank 20", vec![]),
+        (M78Button::AmAiRank(18), "Ranks 18\u{2013}20", vec![]),
+        (M78Button::AmAiBracket(0), "Ranks 1\u{2013}5, 18\u{2013}20", vec![0]),
+        (M78Button::AmAiBracket(3), "Ranks 1\u{2013}5, 16\u{2013}20", vec![0, 3]),
+        (M78Button::AmAiRank(20), "Rank 20", vec![]),
+    ] {
+        apply_online_button(&mut online, &mut state, button);
+        assert_eq!((online.am_ai_levels.label().as_str(), brackets(&online)), (label, whole));
+        assert_eq!(lit(&online), online.am_ai_levels.levels());
+    }
+    // The one rank reaches a server of any version.
+    let wanted = wanted_search(&online, &state);
+    let options = online.search_options();
+    assert_eq!((wanted.also_vs_ai, options.ai_brackets.is_empty(), options.ai_levels()), (Some(20), true, AiLevels::only(20)));
+    online.am_also_ai = false;
+    assert_eq!(online.search_options(), SearchOptions::default(), "nothing about the AI without it");
+
+    // And what that server says of it is told in the same words.
+    online.am_also_ai = true;
+    online.am_since = Some(Instant::now());
+    search_begins(&mut online);
+    assert!(online.search_line().unwrap().ends_with("players or AI Rank 20"), "{:?}", online.search_line());
+    online.searching_for = SearchStatus { ai_level_mask: AiLevels::NONE, ..online.searching_for.clone() };
+    assert!(online.search_line().unwrap().ends_with("players or AI Rank 20"), "{:?}", online.search_line());
+    apply_online_button(&mut online, &mut state, M78Button::AmAiRank(3));
+    assert_eq!(online.am_ai_levels, AiLevels::only(20), "a running search keeps its settings");
 }
 
 /// Whose loadout is shown is one thing, which armies are ticked another.
@@ -145,7 +183,7 @@ fn a_wide_search_says_everything_and_a_plain_one_stays_plain() {
     assert!(wide.side_factions.contains(&wide.request.faction));
     assert_eq!((wide.request.vs_ai, wide.also_vs_ai), (false, Some(8)), "the middle of 6 to 10, for a server without brackets");
     assert_eq!((wide.allied_pool.as_slice(), wide.axis_pool.len()), (&[][..], 2));
-    assert_eq!(online.search_options().ai_brackets.label(), "6\u{2013}10");
+    assert_eq!(online.search_options().ai_levels().label(), "Ranks 6\u{2013}10");
 
     // The server puts the player in all of those queues, and tells who waits in each.
     apply_online_button(&mut online, &mut state, M78Button::AmFind);
@@ -159,13 +197,13 @@ fn a_wide_search_says_everything_and_a_plain_one_stays_plain() {
     assert_eq!(online.searching_for.active_modes, [TeamSize::OneVOne, TeamSize::TwoVTwo]);
     let line = online.search_line().unwrap();
     assert!(line.contains("1v1, 2v2") && line.contains("Soviet") && line.contains("Random Axis (2)"), "{line}");
-    assert!(line.contains("players or AI 6\u{2013}10"), "{line}");
+    assert!(line.contains("players or AI Ranks 6\u{2013}10"), "{line}");
     // Nothing about it changes while it runs, and looking at another army is no change.
     for b in [M78Button::AmMode(3), M78Button::AmSide(Side::Allies), M78Button::AmFaction(army("aef")), M78Button::AmAiBracket(0), M78Button::AmKit(army("german"))] {
         apply_online_button(&mut online, &mut state, b);
     }
     assert_eq!((online.modes().len(), online.ticked_armies().len(), online.faction()), (2, 3, "german"));
-    assert!(!online.am_ai_brackets.has(0));
+    assert!(!online.am_ai_levels.has_bracket(0));
     assert!(online.searching());
 }
 
@@ -258,6 +296,13 @@ pub(crate) fn full_search() -> OnlineState {
         .map(|(mode, n)| ModeQueueCount { mode, allied: 10 * n, axis: 10 * n + 1, flex: 10 * n + 2 })
         .collect();
     online
+}
+
+/// The ranks of the AI with the longest name there is.
+fn longest_ranks() -> AiLevels {
+    let ranks = AiLevels::span(12, 14).with(AiLevels::bracket(0)).with(AiLevels::bracket(3));
+    assert_eq!(ranks.label(), "Ranks 1\u{2013}5, 12\u{2013}14, 16\u{2013}20");
+    ranks
 }
 
 fn link(online: &mut OnlineState) {
@@ -354,10 +399,9 @@ fn the_war_room_fits((w, h): (f32, f32), scale: HudScale) {
         {
             let mut online = app.world_mut().resource_mut::<OnlineState>();
             online.am_also_ai = true;
-            // The longest name a set of brackets has.
-            online.am_ai_brackets = AiBrackets::of_level(1).toggled(2);
-            online.searching_for.vs_ai = Some(online.am_ai_brackets.stand_in());
-            online.searching_for.ai_brackets = online.am_ai_brackets;
+            online.am_ai_levels = longest_ranks();
+            online.searching_for.vs_ai = Some(online.am_ai_levels.stand_in());
+            online.searching_for.ai_level_mask = online.am_ai_levels;
             assert!(online.can_launch_with_ai() && online.am_notice.is_some());
         }
         settle(&mut app);
@@ -515,6 +559,29 @@ fn a_bulletin_explains_itself_under_the_pointer() {
     }
 }
 
+/// What a bracket of ranks has to say leaves the ranks under it in sight.
+#[test]
+fn the_hint_of_a_bracket_keeps_off_its_ranks() {
+    use crate::lobby::hints::{HintSheet, show_hints};
+    for (w, h) in SIZES {
+        let mut online = full_search();
+        online.am_also_ai = true;
+        let mut app = war_room(w, h, online);
+        app.add_systems(PostUpdate, show_hints.after(bevy::ui::UiSystems::Stack));
+        settle(&mut app);
+        let bracket = button_of(&mut app, M78Button::AmAiBracket(3));
+        app.world_mut().entity_mut(bracket).insert(Interaction::Hovered);
+        (0..4).for_each(|_| app.world_mut().run_schedule(PostUpdate));
+        let sheet = with::<HintSheet>(&mut app)[0];
+        let sheet = rect_of(app.world(), sheet).unwrap();
+        for rank in 1..=20 {
+            let mark = button_of(&mut app, M78Button::AmAiRank(rank));
+            let mark = rect_of(app.world(), mark).unwrap();
+            assert!(!overlap(sheet, mark), "{w}x{h}: {sheet:?} over rank {rank}, {mark:?}");
+        }
+    }
+}
+
 /// Who has linked Steam is shown a badge; the button is for everybody else.
 #[test]
 fn a_linked_player_sees_a_badge_and_no_link_button() {
@@ -645,14 +712,25 @@ fn asking_for_the_ai_moves_nothing_in_the_rail() {
         assert!(before.len() >= 9, "{before:?}");
         app.world_mut().resource_mut::<OnlineState>().am_also_ai = true;
         settle(&mut app);
-        for i in 0..4 {
-            button_of(&mut app, M78Button::AmAiBracket(i));
+        // Each bracket stands over its own five ranks, which are large enough to hit.
+        for at in 0..4u8 {
+            let bracket = button_of(&mut app, M78Button::AmAiBracket(at));
+            let bracket = rect_of(app.world(), bracket).unwrap();
+            for rank in 5 * at + 1..=5 * at + 5 {
+                let mark = button_of(&mut app, M78Button::AmAiRank(rank));
+                let mark = rect_of(app.world(), mark).unwrap();
+                assert!(mark.min.x > bracket.min.x - 1.5 && mark.max.x < bracket.max.x + 1.5, "{w}x{h}: {rank}: {mark:?} under {bracket:?}");
+                assert!(mark.min.y >= bracket.max.y && mark.width() > 17.0 && mark.height() > 20.0, "{w}x{h}: {rank}: {mark:?}");
+            }
         }
         assert_eq!(rail_parts(&mut app), before, "{w}x{h}");
-        // Nor does a list of brackets as long as it gets.
-        app.world_mut().resource_mut::<OnlineState>().am_ai_brackets = AiBrackets::of_level(1).toggled(2);
-        settle(&mut app);
-        assert_eq!(rail_parts(&mut app), before, "{w}x{h}");
+        // Nor does any choice of them, as long as its name gets.
+        for levels in [AiLevels::only(20), AiLevels::span(18, 20), longest_ranks()] {
+            app.world_mut().resource_mut::<OnlineState>().am_ai_levels = levels;
+            settle(&mut app);
+            assert_eq!(line_of(&mut app, M78Text::AmAiLevel), levels.label());
+            assert_eq!(rail_parts(&mut app), before, "{w}x{h}");
+        }
     }
 }
 

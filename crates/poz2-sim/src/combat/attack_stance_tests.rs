@@ -62,8 +62,8 @@ fn every_role_of_every_army_has_its_class() {
 fn live_retail_units_have_their_class() {
     let Some(l) = live() else { return };
     let classes: [(C, &[&str]); 7] = [
-        (C::Infantry, &["conscript_squad_mp", "sniper_team_mp", "ranger_squad_commander_mp"]),
-        (C::CloseInfantry, &["panzer_grenadier_squad_mp", "assault_pioneer_squad_mp", "commando_squad_mp"]),
+        (C::Infantry, &["conscript_squad_mp", "sniper_team_mp", "ranger_squad_commander_mp", "panzer_grenadier_squad_mp"]),
+        (C::CloseInfantry, &["shock_troops_mp", "assault_pioneer_squad_mp", "commando_squad_mp"]),
         (C::TeamWeapon, &[
             "m1910_maxim_heavy_machine_gun_squad_mp", "hm-120_38_mortar_squad_mp", "pak40_75mm_at_gun_squad_mp",
             "m1_75mm_pack_howitzer_squad_mp", "le_ig_18_inf_support_gun_squad_mp",

@@ -150,21 +150,26 @@ pub fn command_aura(name: &str) -> Option<&'static CommandAura> {
 
 impl AuraFor {
     fn holds(self, s: &Squad) -> bool {
+        self.reaches(s.role, &s.retail_squad)
+    }
+
+    /// Whether it reaches a squad of this role and blueprint.
+    pub(crate) fn reaches(self, role: SquadRole, sbps: &str) -> bool {
         let is = |types: &[&str]| {
-            RetailUnitIdentity::by_sbps(&s.retail_squad).is_some_and(|u| {
+            RetailUnitIdentity::by_sbps(sbps).is_some_and(|u| {
                 u.unit_types
                     .iter()
                     .chain(u.squad_types)
                     .any(|t| types.contains(t))
             })
         };
-        let vehicle = s.role.is_vehicle();
+        let vehicle = role.is_vehicle();
         match self {
             AuraFor::Everyone => true,
             AuraFor::Vehicles => vehicle,
             AuraFor::Foot => !vehicle,
-            AuraFor::Fighters => !vehicle && s.role != SquadRole::Mortar && !is(&["officer"]),
-            AuraFor::Mortars => s.role == SquadRole::Mortar,
+            AuraFor::Fighters => !vehicle && role != SquadRole::Mortar && !is(&["officer"]),
+            AuraFor::Mortars => role == SquadRole::Mortar,
             AuraFor::Tanks => vehicle && is(&["heavy_tank", "medium_tank", "t_70"]),
         }
     }

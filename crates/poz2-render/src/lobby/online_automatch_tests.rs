@@ -153,26 +153,26 @@ fn messages_under_the_players_name_wait_and_others_do_not() {
 fn a_match_against_the_ai_launches_with_computers_of_the_chosen_ranks() {
     let mm = matchmaker();
     let (mut online, mut state) = (OnlineState::default(), player(&mm, "Anna"));
-    assert_eq!(online.am_ai_brackets.label(), "6\u{2013}10");
+    assert_eq!(online.am_ai_levels.label(), "Ranks 6\u{2013}10");
     let press = |online: &mut OnlineState, state: &mut LobbyState, b| apply_online_button(online, state, b);
     press(&mut online, &mut state, M78Button::AmMode(1));
     press(&mut online, &mut state, M78Button::AmMode(0));
     press(&mut online, &mut state, M78Button::AmOpponents(true));
     press(&mut online, &mut state, M78Button::AmOpponents(false));
     press(&mut online, &mut state, M78Button::AmAiBracket(1));
-    assert_eq!(online.am_ai_brackets.label(), "6\u{2013}10", "the last bracket stays");
+    assert_eq!(online.am_ai_levels.label(), "Ranks 6\u{2013}10", "the last bracket stays");
     for bracket in [2, 3, 1] {
         press(&mut online, &mut state, M78Button::AmAiBracket(bracket));
     }
-    assert_eq!((online.am_mode, online.am_ai_brackets.label().as_str()), (TeamSize::TwoVTwo, "11\u{2013}20"));
+    assert_eq!((online.am_mode, online.am_ai_levels.label().as_str()), (TeamSize::TwoVTwo, "Ranks 11\u{2013}20"));
     assert!(!online.can_launch_with_ai(), "nothing to launch before the search");
     press(&mut online, &mut state, M78Button::AmFind);
     poll_until(&mut online, &mut state, |online, _| online.queue.is_some());
     press(&mut online, &mut state, M78Button::AmOpponents(false));
     press(&mut online, &mut state, M78Button::AmAiBracket(0));
-    assert!(online.am_vs_ai && !online.am_ai_brackets.has(0), "a running search keeps its settings");
+    assert!(online.am_vs_ai && !online.am_ai_levels.has_bracket(0), "a running search keeps its settings");
     let line = online.search_line().unwrap();
-    assert!(line.contains("vs. AI 11\u{2013}20"), "{line}");
+    assert!(line.contains("vs. AI Ranks 11\u{2013}20"), "{line}");
     press(&mut online, &mut state, M78Button::AmLaunchNow);
     poll_until(&mut online, &mut state, |_, state| state.pending_server_session.is_some());
 

@@ -14,6 +14,7 @@ use poz2_sim::commanders::commander_cards::{air_plan, army_effect};
 use poz2_sim::commanders::directional_air_strikes::doctrine_directional_air_strike;
 use poz2_sim::commanders::loiter_strikes::loiter_strike;
 use poz2_sim::doctrine::{DoctrineAbility, DoctrineEffect, DoctrineKind, StrikePayload, sbps_stem};
+use poz2_sim::duel_sim::buffs::{outside_buffs, own_buffs};
 use poz2_sim::indirect::retail_barrages::RetailBarrage;
 use poz2_sim::protocol::RetailUnitIdentity;
 use poz2_sim::squad_kits::{AbilityArchetype, RetailAbilitySpec, RetailSquadKit};
@@ -21,7 +22,7 @@ use poz2_sim::stats::{ArmyStatsDb, ReinforceTerms, UnitBlueprintStats, WeaponSta
 use poz2_sim::{BuildingTech, Faction, RetailCommander, RetailConstructionRow, SquadRole, UnitVariant, retail_roster};
 
 use super::builds::{builds_of, construction};
-use super::loadout::{Fielded, Loadout, UpgradeOption, field, options_of, pickup_weapons, slots_of};
+use super::loadout::{Buff, Fielded, Loadout, UpgradeOption, buffs_of, field, options_of, pickup_weapons, slots_of};
 use super::reinforce::{crew_terms, terms_of};
 use super::search::{Name, Search};
 use super::unit_card::{MEASURED, Targets, cost_line, measure};
@@ -64,6 +65,9 @@ pub(super) struct UnitEntry {
     /// What it can put up in the field, in the order of its build menu.
     pub(super) builds: Vec<RetailConstructionRow>,
     pub(super) build_ids: Vec<Option<EntryId>>,
+    /// The buffs it can switch on itself, and those that others can give it.
+    pub(super) buffs: Vec<Buff>,
+    pub(super) support: Vec<Buff>,
     pub(super) slots: u8,
     pub(super) max_vet: u8,
     /// One soldier for it before veterancy and upgrades, when it can be reinforced.
@@ -548,6 +552,8 @@ impl Catalog {
                     options,
                     build_ids: vec![None; builds.len()],
                     builds,
+                    buffs: buffs_of(stats, own_buffs(stats, &unit)),
+                    support: buffs_of(stats, outside_buffs(stats, army, &unit)),
                     slots: slots_of(&unit, kit),
                     // Offline the ranks are known, but not what they give.
                     max_vet: if ranks.is_some() || (stats.rgds_loaded == 0 && kit.is_some()) { of_army } else { 0 },

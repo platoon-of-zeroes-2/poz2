@@ -35,7 +35,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_map::MapCatalogEntry;
 use poz2_net::{
-    AiBrackets, AutomatchRequest, AutomatchSearch, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
+    AiLevels, AutomatchRequest, AutomatchSearch, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
     LadderStanding, MatchListing, MatchStatus, MatchmakerConfig, MatchmakerServer, ModeQueueCount, P2P_CONNECT_TIMEOUT, P2pNetwork,
     P2pTunnelGuest, P2pTunnelHost, PartyMember, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, SearchOptions, SearchStatus, ServerRoomCode, TeamSize, faction_label, matchmaker_addr_for,
     normalize_matchmaker_addr, rank_title, ranked_map_pool, session_addr_on,
@@ -248,12 +248,12 @@ pub struct OnlineState {
     pub am_ping_ms: Option<u32>,
     am_ping_sent: Option<(u32, Instant)>,
     pub am_status: String,
-    /// Search for a match against the AI only, at a level of [`Self::am_ai_brackets`].
+    /// Search for a match against the AI only, at a level of [`Self::am_ai_levels`].
     pub am_vs_ai: bool,
     /// Search for players, and take a match against the AI when none come.
     pub am_also_ai: bool,
     /// Issue #116: the levels to draw the AI's from.
-    pub am_ai_brackets: AiBrackets,
+    pub am_ai_levels: AiLevels,
     /// Who waits in each queue, as the server last said. Empty when it does not say.
     pub queue_pulse: Vec<ModeQueueCount>,
     /// What the running search is for.
@@ -363,7 +363,7 @@ impl Default for OnlineState {
             am_status: "Pick your match sizes, your armies and up to three maps to veto.".into(),
             am_vs_ai: false,
             am_also_ai: false,
-            am_ai_brackets: AiBrackets::of_level(AiLevel::DEFAULT),
+            am_ai_levels: AiLevels::bracket_of(AiLevel::DEFAULT),
             queue_pulse: Vec::new(),
             searching_for: SearchStatus::default(),
             searching_vs_ai: false,
@@ -500,8 +500,9 @@ impl OnlineState {
         SearchOptions {
             mode_vetoes: if apart { lists.collect() } else { Vec::new() },
             allow_spectators: self.allow_spectators,
-            ai_brackets: if self.wants_ai() { self.am_ai_brackets } else { AiBrackets::NONE },
+            ..SearchOptions::default()
         }
+        .with_ai_levels(if self.wants_ai() { self.am_ai_levels } else { AiLevels::NONE })
     }
 
     /// Look at `side`, whose army becomes the first choice. The other keeps its army.
@@ -804,7 +805,7 @@ impl OnlineState {
             true => vec![faction_label(self.faction())],
             false => armies_in_short(&search.active_factions),
         };
-        let levels = search.ai_brackets.label();
+        let levels = search.ai_levels().label();
         let ai = self.searching_vs_ai.then_some("vs. AI").or(search.vs_ai.map(|_| "players or AI"));
         let ai = ai.map(|ai| if levels.is_empty() { ai.to_string() } else { format!("{ai} {levels}") });
         [list(modes, ", "), list(armies, " / "), ai].into_iter().flatten().collect()
@@ -1741,13 +1742,13 @@ pub(crate) fn wanted_search(online: &OnlineState, lobby: &LobbyState) -> Automat
             stats_hash: lobby.stats_hash.clone(),
             pubkey_hex: lobby.pubkey_hex(),
             vs_ai: online.am_vs_ai,
-            ai_difficulty: online.am_ai_brackets.stand_in(),
+            ai_difficulty: online.am_ai_levels.stand_in(),
             ..Default::default()
         },
         extra_modes: online.modes().into_iter().filter(|mode| *mode != online.am_mode).collect(),
         // One army is said by the request alone, which every server understands.
         side_factions: if armies.len() > 1 { armies.iter().map(|a| a.to_string()).collect() } else { Vec::new() },
-        also_vs_ai: online.am_also_ai.then(|| online.am_ai_brackets.stand_in()),
+        also_vs_ai: online.am_also_ai.then(|| online.am_ai_levels.stand_in()),
         allied_pool: if online.side_on(Side::Allies) { online.pool_codes(Side::Allies) } else { Vec::new() },
         axis_pool: if online.side_on(Side::Axis) { online.pool_codes(Side::Axis) } else { Vec::new() },
     }
@@ -1773,12 +1774,14 @@ fn armies_in_short(codes: &[String]) -> Vec<&'static str> {
 
 /// The player starts a search of the kind the panel is set to.
 pub(crate) fn search_begins(online: &mut OnlineState) {
+    let options = online.search_options();
     online.searching_vs_ai = online.am_vs_ai;
     online.searching_for = SearchStatus {
         active_modes: online.modes(),
         active_factions: online.ticked_codes(),
-        vs_ai: online.wants_ai().then(|| online.am_ai_brackets.stand_in()),
-        ai_brackets: online.search_options().ai_brackets,
+        vs_ai: online.wants_ai().then(|| online.am_ai_levels.stand_in()),
+        ai_brackets: options.ai_brackets,
+        ai_level_mask: options.ai_level_mask,
     };
     online.am_notice = None;
     online.requeue_expected = false;
@@ -2249,8 +2252,10 @@ pub enum M78Button {
     AmSide(Side),
     /// Show the loadout and ladder of this one of the armies ticked.
     AmKit(u8),
-    /// One of the brackets of AI levels ([`AiBrackets`]).
+    /// A bracket of five ranks of the AI ([`AiLevels::toggled_bracket`]).
     AmAiBracket(u8),
+    /// One rank of the AI, `1..=20` ([`AiLevels::picked`]).
+    AmAiRank(u8),
     /// Computers take the seats of the teammates still missing.
     AmLaunchNow,
     LinkSteam,
@@ -2467,7 +2472,8 @@ pub(crate) fn chosen(online: &OnlineState, b: M78Button) -> bool {
         M78Button::AmOpponents(false) => online.wants_players(),
         M78Button::AmSide(side) => online.side_on(side),
         M78Button::AmKit(i) => usize::from(i) == online.am_faction,
-        M78Button::AmAiBracket(i) => online.am_ai_brackets.has(usize::from(i)),
+        M78Button::AmAiBracket(i) => online.am_ai_levels.has_bracket(usize::from(i)),
+        M78Button::AmAiRank(rank) => online.am_ai_levels.has(rank),
         M78Button::AmFaction(i) => {
             let i = usize::from(i);
             LADDER_FACTIONS.get(i).is_some_and(|code| {
@@ -2722,7 +2728,12 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         }
         M78Button::AmAiBracket(i) => {
             if !online.searching() {
-                online.am_ai_brackets = online.am_ai_brackets.toggled(usize::from(i));
+                online.am_ai_levels = online.am_ai_levels.toggled_bracket(usize::from(i));
+            }
+        }
+        M78Button::AmAiRank(rank) => {
+            if !online.searching() {
+                online.am_ai_levels = online.am_ai_levels.picked(rank);
             }
         }
         M78Button::AmLaunchNow => {
@@ -3076,7 +3087,7 @@ fn online_button_style(
         M78Button::AmServer => (ROW_BG, STEEL_EDGE, online.servers.len() > 1 && !online.searching()),
         M78Button::AmLoadout => (ROW_BG, BRASS, !online.searching()),
         // While a search runs, only what it searches for stays.
-        M78Button::AmOpponents(_) | M78Button::AmAiBracket(_) => picked(online, b),
+        M78Button::AmOpponents(_) | M78Button::AmAiBracket(_) | M78Button::AmAiRank(_) => picked(online, b),
         M78Button::AmLaunchNow => (GO, GO_EDGE, online.can_launch_with_ai()),
         M78Button::LinkSteam | M78Button::AmRefresh => (ROW_BG, BRASS, lobby.identity.is_some() && !online.steam_linked()),
         M78Button::OpenAutomatch => (BRASS_DIM, GO_EDGE, true),
@@ -3121,7 +3132,7 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             Some((notice, good)) => (notice.clone(), if *good { GO_EDGE } else { BAD }),
             None => (String::new(), GO_EDGE),
         },
-        M78Text::AmAiLevel => (format!("Ranks {}", online.am_ai_brackets.label()), PAPER),
+        M78Text::AmAiLevel => (online.am_ai_levels.label(), PAPER),
         // The badge says it all.
         M78Text::AmIdentity if online.steam_linked() && online.automatch_open => (String::new(), GOOD),
         M78Text::AmIdentity if !online.link_note.is_empty() => (online.link_note.clone(), PAPER),
@@ -3349,9 +3360,9 @@ pub fn stage_war_room_demo(online: &mut OnlineState) {
     // All three Allies and both Axis armies.
     online.am_ticked = (0..LADDER_FACTIONS.len()).collect();
     online.am_extra_modes = vec![TeamSize::TwoVTwo];
-    // Against the AI as well, at its upper two brackets.
+    // Against the AI as well, the hardest there is.
     online.am_also_ai = true;
-    online.am_ai_brackets = AiBrackets::NONE.toggled(2).toggled(3);
+    online.am_ai_levels = AiLevels::only(AiLevel::MAX);
     online.auth.finished(AuthState::Verified { steam_linked: true, global_elo: 1183.0 });
     let count = |mode, allied, axis, flex| ModeQueueCount { mode, allied, axis, flex };
     online.queue_pulse = vec![

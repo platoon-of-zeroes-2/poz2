@@ -315,16 +315,19 @@ enum Shot {
     Book,
     Pickups,
     Mods,
+    /// Two units that have fought it out.
+    Duel,
 }
 
 impl Shot {
-    const ALL: [Self; 3] = [Self::Book, Self::Pickups, Self::Mods];
+    const ALL: [Self; 4] = [Self::Book, Self::Pickups, Self::Mods, Self::Duel];
 
     fn name(self) -> &'static str {
         match self {
             Self::Book => "standalone_01_book",
             Self::Pickups => "standalone_02_pickups",
             Self::Mods => "standalone_03_mods",
+            Self::Duel => "standalone_04_duel",
         }
     }
 }
@@ -371,7 +374,15 @@ fn take_tour(mut commands: Commands, mut tour: ResMut<Tour>, mut book: ResMut<En
                 mod_manager::stage_mods_demo(&mut lobby, true, false);
                 lobby.mods_modal_open = true;
             }
+            Shot::Duel => {
+                lobby.mods_modal_open = false;
+                book.stage_rivals(&shelf);
+            }
         }
+    }
+    // Two that still fight have no result to show, and its page is laid out after that.
+    if book.duel_runs() {
+        tour.frames = tour.frames.min(SETTLE - 10);
     }
     if tour.frames < SETTLE {
         return;

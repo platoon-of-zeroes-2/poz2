@@ -2199,13 +2199,50 @@ Every value below is read from the installed game; none is copied here. The offl
 | Asked for | What was built | Its test |
 | --- | --- | --- |
 | Queue with several armies (#113) | A search carries a pool of armies for each side beside the one army older builds know. Ratings are matched by the mean of the pool; the army is drawn from the seed of the match and brings its own commanders and bulletins. | The `issue113_` tests of `automatch.rs`; `the_army_the_match_drew_brings_its_own_saved_loadout`. |
-| AI opponents by rank (#116) | Four brackets of five ranks, as many as the player ticks. One level is drawn for the whole AI team from what every player would take. | `ai_brackets.rs`, `online_search_tests.rs`. |
-| A stance of its own for submachine guns (#73) | `combat/weapon_profile.rs` compares what the weapons a squad holds do at 10 m and at 30 m. No unit is named. | `live_retail_squads_are_classed_by_what_they_carry`. |
+| AI opponents by rank (#116) | Four brackets of five ranks, as many as the player ticks. One level is drawn for the whole AI team from what every player would take. Single ranks came with Stage 7b. | `ai_brackets.rs`, `online_search_tests.rs`. |
+| A stance of its own for submachine guns (#73) | `combat/weapon_profile.rs` compares what the weapons a squad holds do at 10 m and at 30 m. No unit is named. Stage 7b moved the line. | `live_retail_squads_are_classed_by_what_they_carry`. |
 | AI teammates that follow pings (#151) | `match_play/team_calls.rs` keeps the calls in the match state, `ai_team_calls.rs` answers them. | `team_calls_tests.rs`. |
 
 **Not in retail, on purpose**
 
 - Stormtroopers count as standard infantry until they have their MP40 package: their files give them rifles.
-- Volksgrenadiers with StG 44 close in to 9 m under Smart close-in, and the AI's do so too when it orders an attack.
 - Capture is a ping retail does not have.
 - Attack, Defend and Capture pings keep their looks with Distinct Tactical Pings off, as the AI teammates tell them apart.
+
+### Unattended Stage 7: the duel simulator and the STANDARD and ADVANCED tabs of the Encyclopedia (#69)
+
+| Asked for | What was built | Its test |
+| --- | --- | --- |
+| Two units fight it out | `poz2-sim/src/duel_sim.rs` puts both, as they are fitted out, on flat ground in a real `SimWorld` and lets it run: 20 seeds, half of them with the sides turned, on up to four threads. The same setup gives the same result on any number of threads. Who is not hurt for a while, or is still fighting at the time limit, draws. | `duel_sim/tests.rs`; `live_report_duels` prints matchups and times. |
+| Buffs to switch on | `duel_sim/buffs.rs` reads them from the tables the match runs them by: command cards, officers, commander orders and auras. No unit is named, and a mod's squad has the buffs of the abilities it is given. | `live_every_buff_does_what_its_figures_say`. |
+| STANDARD and ADVANCED | The unit's own settings on one tab; pickups, moving, a building, orders and auras on the other, with a mark on it while any is set. | `the_advanced_tab_says_that_something_is_set`. |
+| The strip in Compare | `encyclopedia/duel.rs` fights on a thread of its own. A result belongs to both setups and the range: it greys when one changes and comes back when the change is undone. | `a_duel_is_fought_shown_and_outdated`, `a_duel_that_is_no_longer_wanted_is_given_up`. |
+
+`live_the_card_shows_the_squad_that_fights` compares the figures of every unit's sheet, under each of its settings, with those of the squad that goes into the duel.
+
+**What a duel leaves out, on purpose**
+
+- Nobody throws a grenade, retreats, reinforces or uses an ability beyond the buffs that are on.
+- A buff with a time to it starts with the fight and runs out in it. An order that only holds while nobody shoots is not offered.
+- Barrage weapons hold their fire: they wait for an order.
+- An order that asks for own ground, or for a vehicle near by, is taken to have it.
+
+**Different from retail**
+
+- Firing Positions of the Guards shortens the reload as well as the cooldown; the ability's file has the cooldown only. The sheet says what the match does.
+
+### Stage 7b: a rank of the AI by itself, and which assault rifles are for close quarters (#116, #73)
+
+| Asked for | What was built | Its test |
+| --- | --- | --- |
+| Lock one rank, or a narrow range (#116) | Under the four brackets of the War Room stands a scale of the twenty ranks. A click picks a rank alone, a click on another then picks every rank between the two, and a bracket can be added to either. A search carries the ranks one by one (`ai_level_mask`) beside the fields older builds know. | `ai_brackets.rs`, `issue116_a_rank_by_itself_is_the_rank_that_is_fought`, `a_rank_is_locked_with_one_click_and_a_range_with_two`. |
+| StG 44 squads fight at medium range (#73) | An automatic weapon is made for close quarters when it keeps less than 0.20 of its damage from 10 m to 30 m (`CLOSE_GUN_KEEPS`, 0.45 before). The Sturmpioneers' StG 44 keeps 0.11, the Panzergrenadiers' 0.27, the Obersoldaten's infrared one 0.36 and the Volksgrenadiers' 0.40. | `live_retail_squads_are_classed_by_what_they_carry`, `live_the_line_runs_between_the_assault_rifles`. |
+
+**With older builds**
+
+- A server of v0.99.2 is told the brackets that are in the choice from end to end. Where there is none it goes by the single level, as servers before it do: the rank itself when one is locked, a middle one of a range. So no server draws a rank the player did not pick, though an older one draws from fewer.
+- `automatch_search.json` of v0.99.2 reads as the brackets it names. That version reads a newer file as the brackets with any picked rank in them.
+
+**Not in retail, on purpose**
+
+- Panzergrenadiers, and Volksgrenadiers and Obersoldaten with their assault rifles, follow the stance of standard infantry (the maintainer's decision, 2027-01-01). Volksgrenadiers with StG 44 no longer close in under Smart close-in, for the player or the AI. Panzergrenadiers still do when they are given that stance, and on an attack-move (BUG-170): that rule goes by the bands of the weapon.

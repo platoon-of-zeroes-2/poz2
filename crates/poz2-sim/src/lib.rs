@@ -348,6 +348,7 @@ pub use ice::{
 };
 pub mod doctrine;
 pub mod doctrine_table;
+pub mod duel_sim;
 pub mod mod_overrides;
 pub mod pathing;
 pub mod protocol;
@@ -3068,6 +3069,9 @@ pub struct SimWorld {
     /// Sight-blocking props and houses (BUG-286), refreshed each tick.
     #[serde(skip)]
     pub(crate) m70_sight: visibility::true_sight::SightBlockCache,
+    /// Cover that a duel gives its two squads on bare ground ([`duel_sim`]); none in a match.
+    #[serde(skip)]
+    pub(crate) staged_covers: Vec<duel_sim::StagedCover>,
     /// Milestone 68 state (Pathfinder beacon scuttles).
     #[serde(default)]
     pub m68: abilities::radio_beacons::M68State,
@@ -3530,6 +3534,7 @@ impl SimWorld {
             hedgerow_los: Default::default(),
             m68_shot_blocks: Default::default(),
             m70_sight: Default::default(),
+            staged_covers: Vec::new(),
             m68: Default::default(),
             world_buildings: Vec::new(),
             match_stats: MatchStats {
@@ -13012,6 +13017,8 @@ impl SimWorld {
         // BUG-451 (M79): vehicles bend their routes round standing MGs and guns.
         self.m79_route_vehicles_around_team_weapons();
         let idle_cover = self.seat_idle_squads();
+        let staged_covers: Vec<(SquadId, CoverLevel)> =
+            self.staged_covers.iter().filter_map(|c| self.squads.get(&c.squad)).filter_map(|s| Some((s.id, self.staged_cover(s)?))).collect();
         self.m84_know_map_hulls();
         self.guns_skip_tiny_moves();
         let wedges_behind = self.wedges_apart();
@@ -13616,6 +13623,9 @@ impl SimWorld {
                 if snap != CoverLevel::Open {
                     sq.cover_facing = Some(sq.facing_yaw);
                 }
+            }
+            if let Some(level) = staged_covers.iter().find(|(id, _)| *id == sq.id).map(|(_, level)| *level) {
+                sq.cover = level;
             }
             // Open road surface is Negative (red) cover for infantry out in the open.
             sq.negative_cover = sq.cover == CoverLevel::Open

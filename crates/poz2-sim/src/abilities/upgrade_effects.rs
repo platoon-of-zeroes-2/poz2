@@ -536,6 +536,31 @@ fn fold_modifier(m: &UpgradeModifier, dst: &mut VetRankModifiers) {
     }
 }
 
+/// Everything a part of an ability changes, body and weapons, as one set of modifiers: what a
+/// unit's figures come to while it runs.
+pub(crate) fn modifiers_of(part: &crate::abilities::ability_effects::Part) -> VetRankModifiers {
+    let mut all = VetRankModifiers::default();
+    for m in crate::abilities::ability_effects::part_modifiers(part) {
+        fold_modifier(&m, &mut all);
+        let v = m.value;
+        match (m.name.as_str(), m.add) {
+            ("armor_modifier", false) => all.armor_mult *= v,
+            ("armor_modifier", true) => all.armor_add += v,
+            ("speed_maximum_modifier", false) => all.speed_mult *= v,
+            ("speed_maximum_modifier", true) => all.live.speed_add += v,
+            ("rotation_speed_modifier", false) => all.rotation_mult *= v,
+            ("acceleration_multiplier", false) => all.acceleration_mult *= v,
+            ("deceleration_multiplier", false) => all.deceleration_mult *= v,
+            ("sight_radius_modifier", false) => all.sight_mult *= v,
+            ("sight_radius_modifier", true) => all.sight_add += v,
+            ("health_maximum_modifier", false) => all.max_hp_mult *= v,
+            ("health_maximum_modifier", true) => all.bonus_hp += v,
+            _ => {}
+        }
+    }
+    all
+}
+
 /// Switch a body modifier on or off on the squad's own fields.
 pub(crate) fn apply_body(m: &UpgradeModifier, sq: &mut Squad, on: bool) {
     let k = if on { m.value } else { 1.0 / m.value.max(1e-3) };
@@ -586,7 +611,7 @@ pub(crate) fn take_back_weapons(sq: &mut Squad, removed: &[String]) {
 }
 
 /// Add `n` soldiers to the squad, on the field at once.
-fn add_soldiers(sq: &mut Squad, n: u8) {
+pub(crate) fn add_soldiers(sq: &mut Squad, n: u8) {
     for _ in 0..n {
         sq.max_models += 1;
         sq.models += 1;

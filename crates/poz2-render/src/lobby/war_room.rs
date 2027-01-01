@@ -17,11 +17,11 @@
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::ui::widget::NodeImageMode;
-use poz2_net::{AI_BRACKETS, AiBrackets, LADDER_FACTIONS, TeamSize, faction_label};
+use poz2_net::{AI_BRACKETS, LADDER_FACTIONS, TeamSize, ai_bracket, faction_label};
 use poz2_sim::{RetailBulletin, RetailCommander};
 
 use super::friends_ui::DOCK_H;
-use super::hints::Hint;
+use super::hints::{Hint, HintClearance};
 use super::online::{AiLevelRow, LEADER_ROWS, M78Button, M78Layer, M78Text, OnlineState, chosen};
 use super::widgets::{button, row, text};
 use super::{BRASS, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_BG, STEEL_EDGE};
@@ -46,6 +46,7 @@ const SIDES_HINT: &str = "With both sides on, the queue that pops first decides 
 const ARMIES_HINT: &str = "Tick several armies of a side to play one of them at random, with its own loadout.";
 const KIT_HINT: &str = "Show what you bring as";
 const RANKS_HINT: &str = "Tick as many as you like: the AI's rank is drawn from them when the match is made.";
+const RANK_HINT: &str = "Click a rank to play that one alone, then another for every rank between the two.";
 const PULSE_HINT: &str = "Flex plays either side. Whoever searches several sizes is counted in each.";
 /// From this height on (px) a bulletin's card has room for what it does, and the ladder for
 /// more names, with a search running over it and everything on. Below, the pointer brings a
@@ -53,8 +54,8 @@ const PULSE_HINT: &str = "Flex plays either side. Whoever searches several sizes
 const ROOMY_H: f32 = 1036.0;
 /// Below this height the parts of a rail stand closer.
 const TIGHT_H: f32 = 800.0;
-/// Between the parts of a rail, in a small window and in any other.
-const RAIL_GAP: [f32; 2] = [5.0, 14.0];
+/// Between the parts of a rail: under [`TIGHT_H`], under [`ROOMY_H`], and from there on.
+const RAIL_GAP: [f32; 3] = [5.0, 11.0, 13.0];
 /// The left rail in a small window and in one with room for a large one.
 const LEFT_W: [f32; 2] = [440.0, 560.0];
 /// A window as high as [`ROOMY_H`] has the large left rail from this width on (px).
@@ -194,7 +195,7 @@ pub(super) fn spawn_war_room(root: &mut ChildSpawnerCommands<'_>) {
 
 /// A column from the bar down to the dock. What a player does last stands at its foot.
 fn rail(rails: &mut ChildSpawnerCommands<'_>, which: Rail, width: [f32; 2], body: impl FnOnce(&mut ChildSpawnerCommands<'_>)) {
-    let node = Node { width: Val::Px(width[0]), max_height: Val::Percent(100.0), padding: UiRect::axes(Val::Px(18.0), Val::Px(14.0)), ..column(RAIL_GAP[1]) };
+    let node = Node { width: Val::Px(width[0]), max_height: Val::Percent(100.0), padding: UiRect::axes(Val::Px(18.0), Val::Px(14.0)), ..column(RAIL_GAP[2]) };
     let flat = (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE));
     rails.spawn((Skin::Rail, node, flat, which, ByRoom::Width(width))).with_children(body);
 }
@@ -315,10 +316,46 @@ fn air(rail: &mut ChildSpawnerCommands<'_>, height: [f32; 2]) {
     rail.spawn((Node { height: Val::Px(height[0]), flex_shrink: 1.0, min_height: Val::Px(0.0), ..default() }, ByRoom::Height(height)));
 }
 
-/// `6–10`: what stands on the switch of a bracket of AI levels.
-pub(crate) fn bracket_label(at: usize) -> String {
-    let range = AiBrackets::range(at);
-    format!("{}\u{2013}{}", range.start(), range.end())
+/// The switches of a bracket of the AI's ranks, and its ranks one by one, in a small window and in
+/// one with room.
+const BRACKET_H: [f32; 2] = [28.0, 38.0];
+const RANK_H: [f32; 2] = [22.0, 30.0];
+/// Between the brackets, between them and their ranks, and between those.
+const RANKS_GAP: f32 = 2.0;
+const RANKS_H: [f32; 2] = [BRACKET_H[0] + RANKS_GAP + RANK_H[0], BRACKET_H[1] + RANKS_GAP + RANK_H[1]];
+
+/// The ranks of the AI to draw from: a switch for each bracket of five, and under it, like the marks
+/// of a scale, those five by themselves. In a large window they are larger where that is `roomy`.
+pub(crate) fn spawn_ranks(r: &mut ChildSpawnerCommands<'_>, roomy: bool) {
+    let by = |sizes: [f32; 2]| if roomy { sizes } else { [sizes[0]; 2] };
+    for at in 0..AI_BRACKETS {
+        let (ranks, hint) = (ai_bracket(at), (Hint::line(RANKS_HINT), HintClearance(RANKS_GAP + by(RANK_H)[1])));
+        let node = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..column(RANKS_GAP) };
+        r.spawn(node).with_children(|bracket| {
+            let label = format!("{}\u{2013}{}", ranks.start(), ranks.end());
+            let kind = (M78Button::AmAiBracket(at as u8), hint);
+            bracket.spawn(row(0.0)).with_children(|r| tab(r, kind, &label, None, by(BRACKET_H), by([17.0, 23.0])));
+            bracket.spawn(row(RANKS_GAP)).with_children(|r| ranks.for_each(|rank| spawn_rank(r, rank, by(RANK_H), by([13.0, 17.0]))));
+        });
+    }
+}
+
+/// One mark of the scale.
+fn spawn_rank(r: &mut ChildSpawnerCommands<'_>, rank: u8, height: [f32; 2], letters: [f32; 2]) {
+    let node = Node {
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
+        height: Val::Px(height[0]),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border: UiRect::bottom(Val::Px(2.0)),
+        ..default()
+    };
+    let flat = (BackgroundColor(ROW_BG), BorderColor::all(STEEL_EDGE), FocusPolicy::Block);
+    let mark = (Button, M78Button::AmAiRank(rank), Hint::line(RANK_HINT), ThemedButton::Crest, ByRoom::Height(height));
+    r.spawn((mark, node, flat))
+        .with_children(|b| text(b, &rank.to_string(), letters[0], PAPER, None, (Face::Strong, ByRoom::Letters(letters))));
 }
 
 fn spawn_search(rail: &mut ChildSpawnerCommands<'_>) {
@@ -338,14 +375,8 @@ fn spawn_search(rail: &mut ChildSpawnerCommands<'_>) {
         });
     });
     // Its place is kept while no AI is asked for, so nothing under it moves.
-    let brackets = [28.0, 38.0];
-    rail.spawn((Node { height: Val::Px(brackets[0]), ..row(0.0) }, ByRoom::Height(brackets))).with_children(|place| {
-        place.spawn((AiLevelRow, Node { display: Display::None, ..row(2.0) })).with_children(|r| {
-            for i in 0..AI_BRACKETS {
-                let kind = (M78Button::AmAiBracket(i as u8), Hint::line(RANKS_HINT));
-                tab(r, kind, &bracket_label(i), None, brackets, [17.0, 23.0]);
-            }
-        });
+    rail.spawn((Node { height: Val::Px(RANKS_H[0]), ..row(0.0) }, ByRoom::Height(RANKS_H))).with_children(|place| {
+        place.spawn((AiLevelRow, Node { display: Display::None, ..row(RANKS_GAP) })).with_children(|r| spawn_ranks(r, true));
     });
     for (side, label, width) in [(Side::Allies, "ALLIES", [84.0, 116.0]), (Side::Axis, "AXIS", [64.0, 88.0])] {
         air(rail, [0.0, 12.0]);
@@ -713,7 +744,7 @@ pub(crate) fn dress_war_room(
     }
     let height = canvas(&windows, scale).y;
     let roomy = height >= ROOMY_H;
-    let gap = Val::Px(RAIL_GAP[usize::from(height >= TIGHT_H)]);
+    let gap = Val::Px(RAIL_GAP[usize::from(height >= TIGHT_H) + usize::from(roomy)]);
     for mut node in &mut rails {
         if node.row_gap != gap {
             node.row_gap = gap;

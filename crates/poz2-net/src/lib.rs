@@ -50,7 +50,7 @@ mod sides;
 mod start_countdown;
 mod stats_check;
 
-pub use ai_brackets::{AI_BRACKETS, AiBrackets};
+pub use ai_brackets::{AI_BRACKETS, AiBrackets, AiLevels, ai_bracket};
 pub use automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
     PARTY_CODE_LEN, PartyBook, PartyMember, PartyProfile, PartyView, PoolArmy, QueueStatus, QueuedPlayer, SearchOptions,

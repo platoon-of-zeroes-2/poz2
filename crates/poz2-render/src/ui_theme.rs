@@ -160,6 +160,8 @@ const fn rgba(hex: u32, alpha: f32) -> Color {
 const BRASS_MEAN: Color = rgb(0x94_7b4c);
 const CRIMSON_MEAN: Color = rgb(0x68_463b);
 const METAL_INK: Color = rgb(0x12_0e07);
+/// [`Ink::Rival`] on paper.
+const PAPER_RIVAL: Color = rgb(0x5c_7886);
 
 impl UiPalette {
     const fn smoked() -> Self {
@@ -499,6 +501,9 @@ pub(crate) enum Skin {
 pub(crate) enum Ink {
     Accent,
     Soft,
+    /// The second of two that share one bar: the soft ink, or on paper, where that is about as
+    /// dark and brown as the accent, a slate.
+    Rival,
     Good,
     Bad,
 }
@@ -508,6 +513,7 @@ impl Ink {
         match self {
             Ink::Accent => p.accent,
             Ink::Soft => p.ink_muted,
+            Ink::Rival => if p.paper { PAPER_RIVAL } else { p.ink_muted },
             // As the figures beside them, for whoever has chosen other colours to tell them by.
             Ink::Good => p.ink_for(Health::Good.color(GOOD)),
             Ink::Bad => p.ink_for(Health::Critical.color(BAD)),
@@ -577,7 +583,7 @@ pub(crate) enum ThemedButton {
     Row,
     /// Letters.
     Link,
-    /// An army: its crest, and the brass line.
+    /// An army or a rank to tick: its crest or number, and the brass line. No plate, even in steel.
     Crest,
     /// The one thing to press on its screen.
     Cta,

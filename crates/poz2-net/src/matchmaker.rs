@@ -1690,7 +1690,7 @@ fn queue_party(
     state.check_matches(cfg, conn)?;
     let (code, tickets) = state.parties.tickets(conn, vetoes)?;
     // The level of the AI is the same for everybody.
-    let for_all = SearchOptions { ai_brackets: extra.ai_brackets, ..Default::default() };
+    let for_all = SearchOptions::default().with_ai_levels(extra.ai_levels());
     let mut rated = Vec::new();
     let mut names = Vec::new();
     for (member, own) in tickets {

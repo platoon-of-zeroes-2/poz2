@@ -6,13 +6,17 @@
 //! last skirmish ticked and the bracket their computers' level is in. A file that names one army
 //! for a side, or one level for the AI, reads like a list with that one in it.
 //!
+//! v0.99.2 knew brackets of ranks only and wrote the lowest rank of each (`ai_levels`). Such a file
+//! still reads as those brackets. The ranks one by one stand beside them (`ai_ranks`), where that
+//! version leaves them alone.
+//!
 //! In a party the server has the last word about the armies, so nothing is kept until it is over.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use poz2_net::{AI_BRACKETS, AiBrackets, LADDER_FACTIONS, normalize_faction};
+use poz2_net::{AI_BRACKETS, AiLevels, LADDER_FACTIONS, ai_bracket, normalize_faction};
 use serde::{Deserialize, Serialize};
 
 use crate::lobby::LobbyState;
@@ -49,7 +53,9 @@ struct Written {
     /// The army whose loadout is shown.
     looked_at: String,
     both_sides: bool,
-    /// The lowest level of each bracket ticked.
+    /// The ranks of the AI, one by one.
+    ai_ranks: Vec<u8>,
+    /// For v0.99.2, the lowest level of each bracket with any of them in it.
     ai_levels: Vec<u8>,
 }
 
@@ -60,7 +66,7 @@ struct Kept {
     armies: BTreeSet<usize>,
     looked_at: Option<usize>,
     both_sides: Option<bool>,
-    ai: AiBrackets,
+    ai: AiLevels,
 }
 
 fn army_index(text: &str) -> Option<usize> {
@@ -75,7 +81,7 @@ impl Kept {
             armies: sides.into_iter().flat_map(|side| online.pool_of(side)).collect(),
             looked_at: Some(online.am_faction),
             both_sides: Some(online.am_both_sides),
-            ai: online.am_ai_brackets,
+            ai: online.am_ai_levels,
         }
     }
 
@@ -86,13 +92,13 @@ impl Kept {
             value.and_then(|v| serde_json::from_value::<OneOrMany<T>>(v).ok()).map_or_else(Vec::new, OneOrMany::list)
         }
         let armies: Vec<String> = ["allies", "axis"].into_iter().flat_map(|key| list(&file, key)).collect();
-        let levels: Vec<u8> = list(&file, "ai_levels");
-        let ai = levels.into_iter().map(|level| u8::from(AiBrackets::of_level(level))).fold(0, |all, one| all | one);
+        let ranks: AiLevels = list::<u8>(&file, "ai_ranks").into_iter().collect();
+        let brackets = list::<u8>(&file, "ai_levels").into_iter().map(AiLevels::bracket_of);
         Some(Self {
             armies: armies.iter().filter_map(|army| army_index(army)).collect(),
             looked_at: file.get("looked_at").and_then(|army| army_index(army.as_str()?)),
             both_sides: file.get("both_sides").and_then(serde_json::Value::as_bool),
-            ai: AiBrackets::from(ai),
+            ai: if ranks.is_empty() { brackets.fold(AiLevels::NONE, AiLevels::with) } else { ranks },
         })
     }
 
@@ -104,7 +110,7 @@ impl Kept {
             armies: army.into_iter().collect(),
             looked_at: army,
             both_sides: None,
-            ai: AiBrackets::of_level(lobby.profiles.cpu_ai_level),
+            ai: AiLevels::bracket_of(lobby.profiles.cpu_ai_level),
         }
     }
 
@@ -121,7 +127,7 @@ impl Kept {
         }
         online.am_both_sides = self.both_sides.unwrap_or(online.am_both_sides);
         if !self.ai.is_empty() {
-            online.am_ai_brackets = self.ai;
+            online.am_ai_levels = self.ai;
         }
     }
 
@@ -139,7 +145,11 @@ impl Kept {
             axis: of(Side::Axis),
             looked_at: self.looked_at.map(|i| LADDER_FACTIONS[i].to_string()).unwrap_or_default(),
             both_sides: self.both_sides.unwrap_or_default(),
-            ai_levels: (0..AI_BRACKETS).filter(|at| self.ai.has(*at)).map(|at| *AiBrackets::range(at).start()).collect(),
+            ai_ranks: self.ai.levels(),
+            ai_levels: (0..AI_BRACKETS)
+                .filter(|at| !self.ai.common(AiLevels::bracket(*at)).is_empty())
+                .map(|at| *ai_bracket(at).start())
+                .collect(),
         };
         // Renamed into place, so a crash mid-write leaves the old choice.
         let tmp = path.with_extension("json.tmp");
@@ -231,7 +241,7 @@ mod tests {
     fn searched(app: &App) -> (Vec<&'static str>, &'static str, String) {
         let online = app.world().resource::<OnlineState>();
         let armies = online.ticked_armies().into_iter().map(|i| LADDER_FACTIONS[i]).collect();
-        (armies, online.faction(), online.am_ai_brackets.label())
+        (armies, online.faction(), online.am_ai_levels.label())
     }
 
     #[test]
@@ -243,20 +253,20 @@ mod tests {
             online.am_both_sides = true;
             online.set_pool(Side::Allies, &[0, 2, 4], 4);
             online.set_pool(Side::Axis, &[1, 3], 3);
-            online.am_ai_brackets = AiBrackets::from(0b1100);
+            online.am_ai_levels = AiLevels::span(11, 20);
         }
         app.update();
         let app = start(&dir.file(), "german", 1);
         let (armies, looked_at, ranks) = searched(&app);
         assert_eq!(armies, ["soviet", "aef", "british", "german", "west_german"]);
-        assert_eq!((looked_at, ranks.as_str()), ("british", "11\u{2013}20"));
+        assert_eq!((looked_at, ranks.as_str()), ("british", "Ranks 11\u{2013}20"));
     }
 
     /// Nobody's first start with this version writes a file or loses a choice made elsewhere.
     #[test]
     fn issue113_the_first_start_goes_by_the_last_skirmish() {
         let dir = Folder::new("first");
-        for (own, level, ranks) in [("west_german", 17, "16\u{2013}20"), ("aef", 10, "6\u{2013}10"), ("soviet", 2, "1\u{2013}5")] {
+        for (own, level, ranks) in [("west_german", 17, "Ranks 16\u{2013}20"), ("aef", 10, "Ranks 6\u{2013}10"), ("soviet", 2, "Ranks 1\u{2013}5")] {
             let mut app = start(&dir.file(), own, level);
             assert_eq!(searched(&app), (vec![own], own, ranks.to_string()));
             app.update();
@@ -272,14 +282,53 @@ mod tests {
             std::fs::write(dir.file(), text).unwrap();
             searched(&start(&dir.file(), "soviet", 10))
         };
-        let six_to_ten = "6\u{2013}10".to_string();
+        let six_to_ten = "Ranks 6\u{2013}10".to_string();
         let old = r#"{"allies":"USF","axis":"OKW","looked_at":"OKW","ai_levels":14}"#;
-        assert_eq!(read(old), (vec!["west_german"], "west_german", "11\u{2013}15".into()));
+        assert_eq!(read(old), (vec!["west_german"], "west_german", "Ranks 11\u{2013}15".into()));
         // Damaged in places: what can be read counts.
         let odd = r#"{"allies":["british","martians","okw"],"axis":7,"ai_levels":"many","both_sides":true}"#;
         assert_eq!(read(odd), (vec!["west_german", "british"], "west_german", six_to_ten.clone()));
         assert_eq!(read("{}"), (vec!["soviet"], "soviet", six_to_ten.clone()));
         assert_eq!(read("{ not json"), (vec!["soviet"], "soviet", six_to_ten));
+    }
+
+    #[test]
+    fn issue116_the_ranks_outlive_the_program_one_by_one() {
+        let dir = Folder::new("ranks");
+        for (levels, label, for_0992) in [
+            (AiLevels::only(20), "Rank 20", vec![16]),
+            (AiLevels::span(18, 20), "Ranks 18\u{2013}20", vec![16]),
+            (AiLevels::bracket(0).with(AiLevels::only(20)), "Ranks 1\u{2013}5, 20", vec![1, 16]),
+            (AiLevels::span(6, 15), "Ranks 6\u{2013}15", vec![6, 11]),
+        ] {
+            let mut app = start(&dir.file(), "soviet", 10);
+            app.world_mut().resource_mut::<OnlineState>().am_ai_levels = levels;
+            app.update();
+            assert_eq!(searched(&start(&dir.file(), "soviet", 1)).2, label);
+            let file: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.file()).unwrap()).unwrap();
+            assert_eq!(file["ai_levels"], serde_json::json!(for_0992), "{label}");
+        }
+    }
+
+    #[test]
+    fn issue116_a_file_of_v0992_keeps_its_brackets() {
+        let dir = Folder::new("brackets");
+        std::fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
+        for (ranks, label) in [
+            (r#""ai_levels":[16]"#, "Ranks 16\u{2013}20"),
+            (r#""ai_levels":[1,11,16]"#, "Ranks 1\u{2013}5, 11\u{2013}20"),
+            (r#""ai_levels":[16],"ai_ranks":[20]"#, "Rank 20"),
+            (r#""ai_levels":[16],"ai_ranks":20"#, "Rank 20"),
+            (r#""ai_levels":[16],"ai_ranks":[0,77]"#, "Ranks 16\u{2013}20"),
+            (r#""ai_levels":[16],"ai_ranks":"all""#, "Ranks 16\u{2013}20"),
+        ] {
+            let text = format!(r#"{{"version":1,"allies":["soviet"],"axis":[],"looked_at":"soviet","both_sides":false,{ranks}}}"#);
+            std::fs::write(dir.file(), &text).unwrap();
+            let mut app = start(&dir.file(), "aef", 10);
+            assert_eq!(searched(&app), (vec!["soviet"], "soviet", label.to_string()), "{ranks}");
+            app.update();
+            assert_eq!(std::fs::read_to_string(dir.file()).unwrap(), text, "nothing was chosen");
+        }
     }
 
     #[test]

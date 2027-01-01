@@ -738,6 +738,12 @@ pub fn army_effect(key: &str) -> Option<&'static ArmyEffect> {
     ARMY_EFFECTS.iter().find(|e| e.key == key)
 }
 
+/// The standing effects and what each gives the squads round its source. The Command Vehicle's
+/// third part is the price the vehicle itself pays.
+pub(crate) fn standing_parts() -> impl Iterator<Item = (&'static str, &'static [ArmyPart])> {
+    STANDING.iter().map(|(name, parts)| (*name, if *name == "command_vehicle" { &parts[..2] } else { *parts }))
+}
+
 pub(crate) const ARMY_PREFIX: &str = "army:";
 
 /// Whether a running part belongs to an order of the player rather than to the squad itself.
@@ -1399,14 +1405,21 @@ fn is_gun(s: &Squad) -> bool {
 
 impl Who {
     fn holds(self, s: &Squad) -> bool {
-        let foot = !s.role.is_vehicle();
+        self.reaches(s.role, &s.retail_squad)
+    }
+
+    /// Whether it reaches a squad of this role and blueprint.
+    pub(crate) fn reaches(self, role: SquadRole, sbps: &str) -> bool {
+        let foot = !role.is_vehicle();
+        let gun = matches!(role, SquadRole::AtGun | SquadRole::Mortar);
         match self {
             Who::Infantry => foot,
-            Who::Light => foot && !is_gun(s),
-            Who::Guns => foot && is_gun(s),
-            Who::Hmg => s.role == SquadRole::MachineGun,
+            Who::Light => foot && !gun,
+            Who::Guns => foot && gun,
+            Who::Hmg => role == SquadRole::MachineGun,
             Who::Vehicles => !foot,
-            Who::Crews => !foot || s.retail_squad.contains("vehicle_crew"),
+            // data-driven-ok: the crews' own blueprints, as before
+            Who::Crews => !foot || sbps.contains("vehicle_crew"),
         }
     }
 }
