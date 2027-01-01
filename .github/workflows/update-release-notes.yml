@@ -18,7 +18,7 @@ jobs:
     name: Update GitHub Release notes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Apply docs/releases/v*.md to matching GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
