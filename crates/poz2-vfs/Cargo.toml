@@ -15,4 +15,4 @@ serde_json.workspace = true
 # Native mod packs (`mod_manifest`): the content hash and the TOML manifest format.
 sha2 = "0.10"
 thiserror.workspace = true
-toml = { version = "0.8", default-features = false, features = ["parse"] }
+toml = { version = "1.2", default-features = false, features = ["parse"] }
